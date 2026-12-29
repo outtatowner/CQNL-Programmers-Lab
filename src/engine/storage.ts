@@ -7,6 +7,7 @@ export interface SavedPreferences {
   code: string;
   completedLessonIds?: string[];
   completedChapterIds?: string[];
+  calcTextbookReadIds?: string[];
 }
 
 export function loadPreferences(): Partial<SavedPreferences> {

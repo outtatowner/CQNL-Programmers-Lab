@@ -62,6 +62,7 @@ const LANGS: Array<{ id: EmitTargetLang; label: string }> = [
 const NAV_LINKS: Array<{ id: Exclude<ActiveTab, 'landing'>; label: string }> = [
   { id: 'workbench', label: 'Workbench' },
   { id: 'lab', label: 'Teaching Lab' },
+  { id: 'esp32ide', label: 'ESP32 IDE' },
   { id: 'fb0', label: 'fb0 & HWA' },
   { id: 'memory', label: 'Memory' },
   { id: 'instructions', label: 'Instructions' },

@@ -1,6 +1,14 @@
 import { Play, Square } from 'lucide-react';
 
-export type ActiveTab = 'landing' | 'workbench' | 'lab' | 'fb0' | 'memory' | 'instructions' | 'examples';
+export type ActiveTab =
+  | 'landing'
+  | 'workbench'
+  | 'lab'
+  | 'esp32ide'
+  | 'fb0'
+  | 'memory'
+  | 'instructions'
+  | 'examples';
 
 interface TopBarProps {
   activeTab: ActiveTab;
@@ -13,6 +21,7 @@ interface TopBarProps {
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; mobileLabel: string }> = [
   { id: 'workbench', label: 'Workbench', mobileLabel: 'Bench' },
   { id: 'lab', label: 'Lab', mobileLabel: 'Lab' },
+  { id: 'esp32ide', label: 'ESP32 IDE', mobileLabel: 'IDE' },
   { id: 'fb0', label: 'fb0 & HWA', mobileLabel: 'fb0' },
   { id: 'memory', label: 'Memory', mobileLabel: 'Mem' },
   { id: 'instructions', label: 'Instructions', mobileLabel: 'ISA' },

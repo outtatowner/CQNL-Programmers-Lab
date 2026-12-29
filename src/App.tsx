@@ -11,6 +11,7 @@ import { loadPreferences, savePreferences } from './engine/storage';
 import { assemble, createInitialVMState, runVM, stepBackVM, stepVM } from './engine/vm';
 import type { AssembledProgram, CompileError, ExampleProgram, ReplEntry, VMState } from './engine/types';
 import { AssemblyPane } from './components/AssemblyPane';
+import { Esp32IdeView } from './components/Esp32IdeView';
 import { ExamplesView } from './components/ExamplesView';
 import { Fb0HwaView } from './components/Fb0HwaView';
 import { InstructionSetView } from './components/InstructionSetView';
@@ -43,6 +44,9 @@ export default function App() {
   const [completedChapterIds, setCompletedChapterIds] = useState<string[]>(
     saved.completedChapterIds ?? []
   );
+  const [calcTextbookReadIds, setCalcTextbookReadIds] = useState<string[]>(
+    saved.calcTextbookReadIds ?? []
+  );
   const [isRunning, setIsRunning] = useState(false);
 
   // Sync dark mode class on <html>
@@ -59,8 +63,9 @@ export default function App() {
       code,
       completedLessonIds,
       completedChapterIds,
+      calcTextbookReadIds,
     });
-  }, [theme, activeExampleId, mode, code, completedLessonIds, completedChapterIds]);
+  }, [theme, activeExampleId, mode, code, completedLessonIds, completedChapterIds, calcTextbookReadIds]);
 
   const handleCompleteLesson = useCallback((lessonId: string) => {
     setCompletedLessonIds((prev) => (prev.includes(lessonId) ? prev : [...prev, lessonId]));
@@ -68,6 +73,12 @@ export default function App() {
 
   const handleToggleChapterRead = useCallback((chapterId: string) => {
     setCompletedChapterIds((prev) =>
+      prev.includes(chapterId) ? prev.filter((id) => id !== chapterId) : [...prev, chapterId]
+    );
+  }, []);
+
+  const handleToggleCalcChapterRead = useCallback((chapterId: string) => {
+    setCalcTextbookReadIds((prev) =>
       prev.includes(chapterId) ? prev.filter((id) => id !== chapterId) : [...prev, chapterId]
     );
   }, []);
@@ -479,6 +490,18 @@ export default function App() {
             onLoadInWorkbench={handleLoadInWorkbench}
           />
         </main>
+      )}
+
+      {activeTab === 'esp32ide' && (
+        <div className="flex-1">
+          <Esp32IdeView
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            completedChapterIds={calcTextbookReadIds}
+            onToggleChapterRead={handleToggleCalcChapterRead}
+            onLoadInWorkbench={handleLoadInWorkbench}
+          />
+        </div>
       )}
 
       {activeTab === 'fb0' && (
