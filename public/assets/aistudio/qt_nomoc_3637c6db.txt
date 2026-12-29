@@ -1,0 +1,1820 @@
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\CMakeLists.txt__:
+cmake_minimum_required(VERSION 3.16)
+project(cqnl_qt6_mocless_holon LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+include_directories(include)
+add_executable(example_qt_T_only examples/example_qt_T_only.cpp)
+add_executable(example_holon_qt6_T examples/example_holon_qt6_T.cpp)
+find_package(Threads REQUIRED)
+target_link_libraries(example_holon_qt6_T PRIVATE Threads::Threads)
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\LICENSE__:
+MIT License
+
+Copyright (c) 2026 CQNL / O_EBBE contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\Makefile__:
+CXX ?= c++
+CXXFLAGS ?= -std=c++17 -Wall -Wextra -Werror -O2
+INCLUDES = -Iinclude
+.PHONY: test example clean
+
+example:
+	$(CXX) $(CXXFLAGS) $(INCLUDES) examples/example_qt_T_only.cpp -o /tmp/cqnl_ex_qt_T
+	$(CXX) $(CXXFLAGS) $(INCLUDES) examples/example_holon_qt6_T.cpp -o /tmp/cqnl_ex_holon -pthread
+	$(CXX) $(CXXFLAGS) $(INCLUDES) examples/example_qt6_parity_ui.cpp -o /tmp/cqnl_ex_parity
+	$(CXX) $(CXXFLAGS) $(INCLUDES) examples/example_webengine_native.cpp -o /tmp/cqnl_ex_web
+	/tmp/cqnl_ex_qt_T
+	/tmp/cqnl_ex_holon
+	/tmp/cqnl_ex_parity
+	/tmp/cqnl_ex_web
+
+test: example
+
+clean:
+	rm -f /tmp/cqnl_ex_qt_T /tmp/cqnl_ex_holon /tmp/cqnl_ex_parity /tmp/cqnl_ex_web
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\README.md__:
+# CQNL Qt6 moc-less `Qt<T>` + Holon — Stand-alone (parity surface)
+
+Header-only **Qt6 Widgets API surface** without `moc`, plus **`Qt<T>`** and **CQNL Holon**.
+
+```text
+HOLON === HWA === (. HWA p) === (. HWA HWA[]) === Qt<T>(.)
+```
+
+## Parity UI elements (moc-less)
+
+Layouts: `QVBoxLayout`, `QHBoxLayout`, `QGridLayout`  
+Display: `QLabel`, `QFrame`, `QProgressBar`, `QPixmap`/`QImage`/`QPainter` (stubs)  
+Input: `QLineEdit`, `QTextEdit`, `QPlainTextEdit`, `QSpinBox`, `QDoubleSpinBox`, `QSlider`  
+Buttons: `QPushButton`, `QToolButton`, `QCheckBox`, `QRadioButton`  
+Views: `QListWidget`, `QTreeWidget`, `QTableWidget`, `QTabWidget`, `QScrollArea`, `QSplitter`  
+Chrome: `QMainWindow`, `QMenu`/`QMenuBar`, `QToolBar`, `QStatusBar`  
+Dialogs: `QDialog`, `QFileDialog`, `QMessageBox` (airgap no native OS dialog)  
+App: `QApplication`, `QTimer`, `QThread`, events (`QMouseEvent`, `QKeyEvent`, …)
+
+Templates: **`Qt<T>`**, **`QtWidget<T>`**, **`QtShell<T>`**
+
+This is **API/shape parity for dual-build and templates**, not a full pixel toolkit or meta-object system.
+
+## Build
+
+```bash
+make test
+```
+
+Optional: `-DHAS_REAL_QT6` + link Qt6 Widgets for system kit.
+
+## Holon
+
+`include/cqnl/cqnl_holon_qt6_T.hpp` — `HolonQt6T<T>`, `HolonMesh<T,N>`, BAN3 rails, seal `HQ6T`.
+
+## License
+
+MIT
+
+## Native Qt WebEngine integration
+
+| Header | Role |
+|--------|------|
+| `include/qt6_mocless/qt6_webengine_native.hpp` | `NativeWebPane`, `EbbeWebBridge`, `HolonWebShell<T>` |
+| `include/cqnl/cqnl_holon_webengine.hpp` | `HolonWithWeb<T>` = HolonQt6T + web pane |
+
+**Build flags**
+
+- Default / airgap: stub pane (`STUB_WEBENGINE_AIRGAP`) — no Chromium
+- Real kit: `-DHAS_REAL_QT6 -DCQNL_HAS_WEBENGINE` and link `Qt6::WebEngineWidgets`
+
+```bash
+# stub (default)
+c++ -std=c++17 -Iinclude examples/example_webengine_native.cpp -o web_demo
+
+# native (when Qt WebEngine installed)
+c++ -std=c++17 -DHAS_REAL_QT6 -DCQNL_HAS_WEBENGINE ... -lQt6WebEngineWidgets
+```
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\docs\ARCHITECTURE.md__:
+# Architecture
+
+## moc-less path
+
+`Q_OBJECT`, `signals`, `slots`, `emit` are no-ops. Templates compile without moc.
+
+## Qt<T>
+
+Holds value `T`, notifies via `onChanged` (direct call).
+
+## HolonQt6T<T>
+
+Seal `HQ6T`, tag `0xA1C0`, quadbit Q16 rails clamped to BAN3 (±0.4375), epoch, HWA id, embedded `Qt<T>` surface.
+
+## HolonMesh<T,N>
+
+Spawn holons, tick, absorb peer rails (mesh fold). Member array named `hwa` (not `slots`) to avoid the moc-less `slots` macro.
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\examples\example_holon_qt6_T.cpp__:
+/* moc-less Qt6 Qt<T> + Holon mesh demo — no Qt SDK */
+#include "cqnl/cqnl_holon_qt6_T.hpp"
+#include <cassert>
+#include <cstdio>
+
+struct AppModel {
+	int counter = 0;
+	double resonance = 0.125;
+	char label[32] = "ebbe";
+};
+
+int main()
+{
+	std::printf("QT6_MOCLESS_LINK=%s\n", QT6_MOCLESS_LINK);
+
+	using namespace cqnl_holon_qt6;
+	using namespace qt6_mocless;
+
+	HolonMesh<AppModel, 4> mesh;
+	AppModel m0{};
+	m0.counter = 1;
+	auto &h0 = mesh.spawn(m0);
+	AppModel m1 = m0;
+	m1.counter = 2;
+	std::snprintf(m1.label, sizeof(m1.label), "peer");
+	mesh.spawn(m1);
+
+	assert(mesh.n_active == 2);
+	assert(h0.sealed_ok());
+
+	int notifies = 0;
+	h0.surface.onChanged = [&](const AppModel &m) {
+		(void)m;
+		notifies++;
+	};
+
+	for (int i = 0; i < 10; ++i) mesh.tick_all(100);
+
+	h0.set_model([&] {
+		AppModel x = h0.model();
+		x.counter += 5;
+		x.resonance = 0.25;
+		return x;
+	}());
+
+	assert(h0.model().counter == 6);
+	assert(h0.seal.epoch >= 11);
+	assert(notifies >= 1);
+
+	QtShell<AppModel> shell;
+	shell.setWindowTitle(QString("holon-qt6-T"));
+	shell.setModel(h0.model());
+	shell.show();
+
+	std::printf("[PASS] holons=%u epoch0=%u counter=%d notifies=%d title=%s\n",
+		    mesh.n_active, h0.seal.epoch, h0.model().counter, notifies,
+		    shell.windowTitle().c_str());
+	return 0;
+}
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\examples\example_qt6_parity_ui.cpp__:
+#include "qt6_mocless/qt6_mocless_T.hpp"
+#include <cassert>
+#include <cstdio>
+
+int main() {
+	using namespace qt6_mocless;
+	std::printf("link=%s parity=%d widgets~%d\n",
+		QT6_MOCLESS_LINK, QT6_MOCLESS_PARITY, qt6_parity_widget_count());
+
+	int argc = 0;
+	QApplication app(argc, nullptr);
+	app.setApplicationName(QString("parity"));
+
+	QMainWindow win;
+	win.setWindowTitle(QString("Qt6 moc-less parity"));
+	auto *central = new QWidget(&win);
+	auto *lay = new QVBoxLayout(central);
+	auto *label = new QLabel(QString("Hello"), central);
+	auto *edit = new QLineEdit(QString("type"), central);
+	auto *btn = new QPushButton(QString("Go"), central);
+	auto *check = new QCheckBox(QString("flag"), central);
+	auto *combo = new QComboBox(central);
+	combo->addItem(QString("A"));
+	combo->addItem(QString("B"));
+	combo->setCurrentIndex(1);
+	auto *spin = new QSpinBox(central);
+	spin->setRange(0, 10);
+	spin->setValue(7);
+	auto *slider = new QSlider(central);
+	slider->setRange(0, 100);
+	slider->setValue(42);
+	auto *prog = new QProgressBar(central);
+	prog->setValue(42);
+	auto *tabs = new QTabWidget(central);
+	tabs->addTab(new QTextEdit(central), QString("log"));
+	tabs->addTab(new QListWidget(central), QString("list"));
+	auto *list = static_cast<QListWidget *>(tabs->currentWidget());
+	(void)list;
+
+	lay->addWidget(label);
+	lay->addWidget(edit);
+	lay->addWidget(btn);
+	lay->addWidget(check);
+	lay->addWidget(combo);
+	lay->addWidget(spin);
+	lay->addWidget(slider);
+	lay->addWidget(prog);
+	lay->addWidget(tabs);
+	central->setLayout(lay);
+	win.setCentralWidget(central);
+
+	int clicks = 0;
+	btn->clicked = [&]() { clicks++; label->setText(edit->text()); };
+	btn->click();
+	check->click();
+	assert(check->isChecked());
+	assert(combo->currentText() == QString("B"));
+	assert(spin->value() == 7);
+	assert(slider->value() == 42);
+	assert(clicks == 1);
+	assert(label->text() == QString("type"));
+
+	win.menuBar()->addMenu(QString("File"))->addAction(QString("Quit"), [&]() { app.quit(); });
+	win.statusBar()->showMessage(QString("ready"));
+	win.show();
+
+	std::printf("[PASS] Qt6 parity UI surface app=%s status=%s\n",
+		app.applicationName().c_str(),
+		win.statusBar()->currentMessage().c_str());
+	return 0;
+}
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\examples\example_qt_T_only.cpp__:
+#include "qt6_mocless/qt6_mocless_T.hpp"
+#include <cassert>
+#include <cstdio>
+
+struct Model { int x = 0; double y = 1.0; };
+
+int main() {
+	std::printf("link=%s\n", QT6_MOCLESS_LINK);
+	qt6_mocless::Qt<Model> q;
+	int n = 0;
+	q.onChanged = [&](const Model &m) { (void)m; n++; };
+	q.set(Model{3, 2.5});
+	assert(q.get().x == 3 && n == 1);
+	qt6_mocless::QtShell<Model> shell;
+	shell.setModel(q.get());
+	shell.setWindowTitle(qt6_mocless::QString("standalone"));
+	std::printf("[PASS] Qt<T> only x=%d y=%.1f\n", q->x, q->y);
+	return 0;
+}
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\examples\example_webengine_native.cpp__:
+#include "cqnl/cqnl_holon_webengine.hpp"
+#include <cassert>
+#include <cstdio>
+
+struct DashModel {
+	int frames = 0;
+	char title[32] = "cqnl-web";
+};
+
+int main()
+{
+	std::printf("webengine_link=%s\n", cqnl_webengine::webengine_link());
+	std::printf("qt_link=%s\n", QT6_MOCLESS_LINK);
+
+	cqnl_holon_web::HolonWithWeb<DashModel> hw;
+	assert(hw.web_ready());
+	assert(hw.web.pane.hasBridge(qt6_mocless::QString("ebbeBridge")));
+
+	for (int i = 0; i < 5; ++i) hw.tick(50);
+	assert(hw.holon.seal.epoch == 5);
+	assert(hw.web.bridge.tick >= 5);
+
+	hw.web.pane.load(qt6_mocless::QString("https://example.invalid/airgap"));
+	assert(hw.web.pane.isLoaded());
+
+	std::printf("[PASS] native webengine integration mode=%s epoch=%u bridge_ticks=%d\n",
+		    cqnl_webengine::webengine_link(),
+		    hw.holon.seal.epoch,
+		    hw.web.bridge.tick);
+	return 0;
+}
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\include\cqnl\cqnl_holon_qt6_T.hpp__:
+/*
+ * cqnl_holon_qt6_T.hpp — HOLON carrier for moc-less Qt<T>
+ *
+ * Identity:
+ *   HOLON === HWA === (. HWA p) === (. HWA HWA[]) === Qt<T>(.)
+ *
+ * Freestanding · airgap · header-only · BAN3 clamp on Q16 rails
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef CQNL_HOLON_QT6_T_HPP
+#define CQNL_HOLON_QT6_T_HPP
+
+#include <cstdint>
+#include <cstring>
+#include <array>
+#include <string>
+
+#include "qt6_mocless/qt6_mocless_T.hpp"
+
+namespace cqnl_holon_qt6 {
+
+using q16_t = int32_t;
+using u16   = uint16_t;
+using u32   = uint32_t;
+
+static constexpr q16_t BAN3_Q16 = 0x00007000; /* ±0.4375 */
+static constexpr u16 TAG_HOLON_QT6_T = 0xA1C0;
+static constexpr u32 MAGIC_HQ6T = 0x48513654u; /* 'HQ6T' */
+
+inline q16_t ban3(q16_t v)
+{
+	if (v > BAN3_Q16) return BAN3_Q16;
+	if (v < -BAN3_Q16) return -BAN3_Q16;
+	return v;
+}
+
+struct HolonSeal {
+	u32 magic = MAGIC_HQ6T;
+	u16 tag = TAG_HOLON_QT6_T;
+	u16 flags = 0;
+	u32 epoch = 0;
+	u32 lineage = 0;
+};
+
+/** Quadbit rails in Q16.16 — layout / model / tick / sanctuary */
+struct Quadbit {
+	q16_t a0 = 0, a1 = 0, aU = 0, aX = 0;
+	q16_t norm_sq() const
+	{
+		/* approximate without overflow: sum of squares >> 16 not applied; clamp inputs */
+		long long s = 0;
+		s += (long long)a0 * a0;
+		s += (long long)a1 * a1;
+		s += (long long)aU * aU;
+		s += (long long)aX * aX;
+		return static_cast<q16_t>(s >> 16);
+	}
+	void clamp_sanctuary()
+	{
+		a0 = ban3(a0); a1 = ban3(a1); aU = ban3(aU); aX = ban3(aX);
+	}
+};
+
+/**
+ * HolonQt6T<T> — bounded entity: HWA slot + Qt<T> surface + seal
+ */
+template <typename T>
+struct HolonQt6T {
+	HolonSeal seal{};
+	Quadbit rails{};
+	qt6_mocless::Qt<T> surface;
+	u32 hwa_id = 0;
+	uint8_t active = 1;
+
+	HolonQt6T() { seal.magic = MAGIC_HQ6T; seal.tag = TAG_HOLON_QT6_T; }
+
+	explicit HolonQt6T(const T &v, u32 id = 1) : surface(v), hwa_id(id)
+	{
+		seal.magic = MAGIC_HQ6T;
+		seal.tag = TAG_HOLON_QT6_T;
+		rails.a0 = ban3(static_cast<q16_t>(id * 256));
+	}
+
+	void tick(q16_t delta = 1)
+	{
+		if (!active) return;
+		rails.aU = ban3(rails.aU + delta);
+		rails.a1 = ban3(rails.a1 + (delta >> 1));
+		rails.clamp_sanctuary();
+		seal.epoch++;
+		/* nudge model optional hooks via surface.changed */
+		surface.changed();
+	}
+
+	void set_model(const T &v)
+	{
+		surface.set(v);
+		rails.a0 = ban3(rails.a0 + 16);
+		seal.epoch++;
+	}
+
+	const T &model() const { return surface.get(); }
+	T &model() { return surface.get(); }
+
+	bool sealed_ok() const
+	{
+		return seal.magic == MAGIC_HQ6T && seal.tag == TAG_HOLON_QT6_T;
+	}
+
+	/** Mesh product (. HWA HWA[]) fold: absorb peer rail U into self */
+	void absorb_peer(const Quadbit &peer)
+	{
+		rails.aU = ban3(rails.aU + (peer.aU >> 2));
+		rails.aX = ban3(rails.aX - (peer.aX >> 3));
+		rails.clamp_sanctuary();
+		seal.epoch++;
+	}
+};
+
+/** Fixed mesh of N holons sharing type T */
+template <typename T, unsigned N>
+struct HolonMesh {
+	std::array<HolonQt6T<T>, N> hwa{};
+	u32 n_active = 0;
+
+	HolonQt6T<T> &spawn(const T &v)
+	{
+		if (n_active >= N) return hwa[0];
+		hwa[n_active] = HolonQt6T<T>(v, n_active + 1);
+		return hwa[n_active++];
+	}
+
+	void tick_all(q16_t d = 1)
+	{
+		for (u32 i = 0; i < n_active; ++i) hwa[i].tick(d);
+		/* fold peer 0 into others */
+		for (u32 i = 1; i < n_active; ++i)
+			hwa[i].absorb_peer(hwa[0].rails);
+	}
+};
+
+} /* namespace cqnl_holon_qt6 */
+
+#endif /* CQNL_HOLON_QT6_T_HPP */
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\include\cqnl\cqnl_holon_webengine.hpp__:
+/*
+ * cqnl_holon_webengine.hpp — HOLON + native/stub WebEngine pane
+ * (. HWA web_pane) under Qt<T> / HolonQt6T
+ */
+#ifndef CQNL_HOLON_WEBENGINE_HPP
+#define CQNL_HOLON_WEBENGINE_HPP
+
+#include "cqnl_holon_qt6_T.hpp"
+#include "qt6_mocless/qt6_webengine_native.hpp"
+
+namespace cqnl_holon_web {
+
+template <typename T>
+struct HolonWithWeb {
+	cqnl_holon_qt6::HolonQt6T<T> holon;
+	cqnl_webengine::HolonWebShell<T> web;
+
+	explicit HolonWithWeb(const T &v = T{}, cqnl_holon_qt6::u32 id = 1)
+		: holon(v, id)
+	{
+		web.setModel(v);
+		web.mountDefaultHtml();
+	}
+
+	void tick(cqnl_holon_qt6::q16_t d = 1)
+	{
+		holon.tick(d);
+		web.pushStatus(qt6_mocless::QString("epoch=") +
+			       qt6_mocless::QString::number(static_cast<int>(holon.seal.epoch)));
+	}
+
+	bool web_ready() const { return web.pane.isLoaded(); }
+};
+
+} /* namespace cqnl_holon_web */
+
+#endif
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\include\qt6_mocless\qt6_mocless_T.hpp__:
+/*
+ * qt6_mocless_T.hpp — Qt6-parity moc-less surface + Qt<T>
+ *
+ * Goal: API-level parity with common Qt6 Widgets for dual-build / templates.
+ * Not a pixel-perfect toolkit. No moc. Define HAS_REAL_QT6 for system Qt6.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef QT6_MOCLESS_T_HPP
+#define QT6_MOCLESS_T_HPP
+
+#include <cstdint>
+#include <cstdio>
+#include <cmath>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include <chrono>
+#include <utility>
+#include <algorithm>
+
+#if defined(HAS_REAL_QT6)
+#  include <QtWidgets>
+#  define QT6_MOCLESS_LINK "SYSTEM_QT6"
+#  define QT6_MOCLESS_PARITY 0
+#else
+#  define QT6_MOCLESS_LINK "QT6_MOCLESS_PARITY_C++17"
+#  define QT6_MOCLESS_PARITY 1
+
+#ifndef Q_OBJECT
+#  define Q_OBJECT
+#endif
+#ifndef Q_PROPERTY
+#  define Q_PROPERTY(...)
+#endif
+#ifndef Q_INVOKABLE
+#  define Q_INVOKABLE
+#endif
+#ifndef signals
+#  define signals public
+#endif
+#ifndef slots
+#  define slots
+#endif
+#ifndef emit
+#  define emit
+#endif
+#ifndef Q_UNUSED
+#  define Q_UNUSED(x) (void)(x)
+#endif
+#ifndef Q_ARG
+#  define Q_ARG(type, data) data
+#endif
+
+namespace qt6_mocless {
+
+/* ===== integer aliases (Qt style) ===== */
+using quint64 = unsigned long long;
+using quint32 = unsigned int;
+using quint16 = unsigned short;
+using quint8  = unsigned char;
+using qint64  = long long;
+using qint32  = int;
+using qint16  = short;
+using qint8   = signed char;
+using qreal   = double;
+using qsizetype = std::ptrdiff_t;
+
+/* ===== geometry / color / font ===== */
+struct QSize {
+	int w = 0, h = 0;
+	QSize() = default;
+	QSize(int W, int H) : w(W), h(H) {}
+	bool isEmpty() const { return w <= 0 || h <= 0; }
+	QSize expandedTo(const QSize &o) const {
+		return QSize(std::max(w, o.w), std::max(h, o.h));
+	}
+};
+struct QPoint {
+	int x = 0, y = 0;
+	QPoint() = default;
+	QPoint(int X, int Y) : x(X), y(Y) {}
+};
+struct QPointF {
+	qreal x = 0, y = 0;
+	QPointF() = default;
+	QPointF(qreal X, qreal Y) : x(X), y(Y) {}
+};
+struct QRect {
+	int x = 0, y = 0, w = 0, h = 0;
+	QRect() = default;
+	QRect(int X, int Y, int W, int H) : x(X), y(Y), w(W), h(H) {}
+	int width() const { return w; }
+	int height() const { return h; }
+	bool contains(const QPoint &p) const {
+		return p.x >= x && p.y >= y && p.x < x + w && p.y < y + h;
+	}
+};
+struct QRectF {
+	qreal x = 0, y = 0, w = 0, h = 0;
+	QRectF() = default;
+	QRectF(qreal X, qreal Y, qreal W, qreal H) : x(X), y(Y), w(W), h(H) {}
+};
+
+class QColor {
+public:
+	int r = 0, g = 0, b = 0, a = 255;
+	QColor() = default;
+	QColor(int R, int G, int B, int A = 255) : r(R), g(G), b(B), a(A) {}
+	static QColor fromRgb(int R, int G, int B, int A = 255) { return QColor(R, G, B, A); }
+	static QColor fromRgba(quint32 rgba) {
+		return QColor((rgba >> 16) & 255, (rgba >> 8) & 255, rgba & 255, (rgba >> 24) & 255);
+	}
+};
+
+class QFont {
+public:
+	std::string family_ = "Sans";
+	int pointSize_ = 10;
+	bool bold_ = false;
+	QFont() = default;
+	explicit QFont(const std::string &family, int pointSize = -1)
+		: family_(family), pointSize_(pointSize > 0 ? pointSize : 10) {}
+	void setFamily(const std::string &f) { family_ = f; }
+	void setPointSize(int s) { pointSize_ = s; }
+	void setBold(bool b) { bold_ = b; }
+	std::string family() const { return family_; }
+	int pointSize() const { return pointSize_; }
+};
+
+class QIcon {
+public:
+	std::string path_;
+	QIcon() = default;
+	explicit QIcon(const std::string &path) : path_(path) {}
+	bool isNull() const { return path_.empty(); }
+};
+
+class QPixmap {
+public:
+	int w_ = 0, h_ = 0;
+	QPixmap() = default;
+	QPixmap(int w, int h) : w_(w), h_(h) {}
+	int width() const { return w_; }
+	int height() const { return h_; }
+	bool isNull() const { return w_ <= 0 || h_ <= 0; }
+};
+
+class QImage {
+public:
+	enum Format { Format_Invalid, Format_RGB32, Format_ARGB32 };
+	int w_ = 0, h_ = 0;
+	Format fmt_ = Format_Invalid;
+	std::vector<quint8> bytes_;
+	QImage() = default;
+	QImage(int w, int h, Format f) : w_(w), h_(h), fmt_(f) {
+		bytes_.assign(static_cast<size_t>(w * h * 4), 0);
+	}
+	int width() const { return w_; }
+	int height() const { return h_; }
+};
+
+class QPainter {
+public:
+	void fillRect(const QRect &r, const QColor &c) { Q_UNUSED(r); Q_UNUSED(c); }
+	void fillRect(int x, int y, int w, int h, const QColor &c) {
+		fillRect(QRect(x, y, w, h), c);
+	}
+	void drawText(const QRect &r, int flags, const std::string &t) {
+		Q_UNUSED(r); Q_UNUSED(flags); Q_UNUSED(t);
+	}
+	void drawText(int x, int y, const std::string &t) { Q_UNUSED(x); Q_UNUSED(y); Q_UNUSED(t); }
+	void drawLine(int x1, int y1, int x2, int y2) {
+		Q_UNUSED(x1); Q_UNUSED(y1); Q_UNUSED(x2); Q_UNUSED(y2);
+	}
+	void drawRect(const QRect &r) { Q_UNUSED(r); }
+	void setPen(const QColor &c) { pen_ = c; }
+	void setBrush(const QColor &c) { brush_ = c; }
+	void setFont(const QFont &f) { font_ = f; }
+private:
+	QColor pen_, brush_;
+	QFont font_;
+};
+
+/* ===== strings / variants ===== */
+class QByteArray : public std::string {
+public:
+	QByteArray() = default;
+	QByteArray(const char *s) : std::string(s ? s : "") {}
+	QByteArray(const std::string &s) : std::string(s) {}
+	const char *constData() const { return c_str(); }
+	int size() const { return static_cast<int>(std::string::size()); }
+	bool isEmpty() const { return empty(); }
+};
+
+class QString : public std::string {
+public:
+	QString() = default;
+	QString(const char *s) : std::string(s ? s : "") {}
+	QString(const std::string &s) : std::string(s) {}
+	static QString fromUtf8(const char *s, qsizetype n = -1) {
+		if (!s) return QString();
+		if (n < 0) return QString(s);
+		return QString(std::string(s, static_cast<size_t>(n)));
+	}
+	static QString number(int v) { return QString(std::to_string(v)); }
+	static QString number(qint64 v) { return QString(std::to_string(v)); }
+	static QString number(double v, char f = 'g', int prec = 6) {
+		Q_UNUSED(f);
+		char buf[64];
+		std::snprintf(buf, sizeof(buf), "%.*f", prec < 0 ? 6 : prec, v);
+		return QString(buf);
+	}
+	QByteArray toUtf8() const { return QByteArray(*this); }
+	QString toLower() const {
+		std::string r = *this;
+		for (char &c : r) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+		return QString(r);
+	}
+	bool isEmpty() const { return empty(); }
+	int size() const { return static_cast<int>(std::string::size()); }
+	QString arg(const QString &a) const {
+		std::string r = *this;
+		size_t p = r.find("%1");
+		if (p != std::string::npos) r.replace(p, 2, a);
+		return QString(r);
+	}
+	QString arg(int a) const { return arg(QString::number(a)); }
+	QString arg(double a) const { return arg(QString::number(a)); }
+	bool contains(const QString &s) const { return find(s) != npos; }
+};
+
+
+inline std::string qcolor_name(const QColor &c) {
+	char buf[16];
+	std::snprintf(buf, sizeof(buf), "#%02x%02x%02x", c.r, c.g, c.b);
+	return std::string(buf);
+}
+
+class QStringList : public std::vector<QString> {
+public:
+	using std::vector<QString>::vector;
+	QString join(const QString &sep) const {
+		QString out;
+		for (size_t i = 0; i < size(); ++i) {
+			if (i) out += sep;
+			out += (*this)[i];
+		}
+		return out;
+	}
+};
+
+class QVariant {
+public:
+	enum Type { Invalid, Bool, Int, UInt, LongLong, Double, String, ByteArray, User = 1024 };
+	Type type = Invalid;
+	double d = 0;
+	QString s;
+	bool b = false;
+	QVariant() = default;
+	QVariant(int v) : type(Int), d(v) {}
+	QVariant(uint32_t v) : type(UInt), d(v) {}
+	QVariant(double v) : type(Double), d(v) {}
+	QVariant(const QString &v) : type(String), s(v) {}
+	QVariant(bool v) : type(Bool), b(v) {}
+	int toInt() const { return static_cast<int>(d); }
+	double toDouble() const { return d; }
+	QString toString() const { return type == String ? s : QString::number(d); }
+	bool toBool() const { return b || d != 0; }
+	bool isValid() const { return type != Invalid; }
+	bool isNull() const { return type == Invalid; }
+};
+using QVariantList = std::vector<QVariant>;
+using QVariantMap  = std::map<std::string, QVariant>;
+
+/* ===== events ===== */
+class QEvent {
+public:
+	enum Type {
+		None = 0, Timer = 1, MouseButtonPress = 2, MouseButtonRelease = 3,
+		MouseMove = 4, KeyPress = 5, KeyRelease = 6, Paint = 7,
+		Resize = 8, Close = 9, Show = 10, Hide = 11,
+		UpdateRequest = 12, User = 1000
+	};
+	explicit QEvent(Type t) : type_(t) {}
+	virtual ~QEvent() = default;
+	Type type() const { return type_; }
+	void accept() { acc_ = true; }
+	void ignore() { acc_ = false; }
+	bool isAccepted() const { return acc_; }
+private:
+	Type type_;
+	bool acc_ = true;
+};
+
+class QMouseEvent : public QEvent {
+public:
+	QMouseEvent(Type t, const QPoint &pos) : QEvent(t), pos_(pos) {}
+	QPoint pos() const { return pos_; }
+	QPoint globalPos() const { return pos_; }
+private:
+	QPoint pos_;
+};
+
+class QKeyEvent : public QEvent {
+public:
+	QKeyEvent(Type t, int key) : QEvent(t), key_(key) {}
+	int key() const { return key_; }
+	QString text() const { return text_; }
+private:
+	int key_;
+	QString text_;
+};
+
+class QResizeEvent : public QEvent {
+public:
+	QResizeEvent(const QSize &size, const QSize &old)
+		: QEvent(Resize), size_(size), old_(old) {}
+	QSize size() const { return size_; }
+	QSize oldSize() const { return old_; }
+private:
+	QSize size_, old_;
+};
+
+class QPaintEvent : public QEvent {
+public:
+	explicit QPaintEvent(const QRect &r) : QEvent(Paint), rect_(r) {}
+	QRect rect() const { return rect_; }
+private:
+	QRect rect_;
+};
+
+class QCloseEvent : public QEvent {
+public:
+	QCloseEvent() : QEvent(Close) {}
+};
+
+/* ===== core object / thread ===== */
+class QObject {
+public:
+	explicit QObject(QObject *parent = nullptr) : parent_(parent) {}
+	virtual ~QObject() {
+		for (QObject *c : children_) delete c;
+	}
+	QObject *parent() const { return parent_; }
+	void setParent(QObject *p) { parent_ = p; }
+	void setObjectName(const QString &n) { name_ = n; }
+	QString objectName() const { return name_; }
+	const std::vector<QObject *> &children() const { return children_; }
+	virtual bool event(QEvent *) { return false; }
+protected:
+	void addChild(QObject *c) { if (c) children_.push_back(c); }
+	QObject *parent_ = nullptr;
+	QString name_;
+	std::vector<QObject *> children_;
+};
+
+class QMutex {
+public:
+	void lock() { m_.lock(); }
+	void unlock() { m_.unlock(); }
+	bool tryLock() { return m_.try_lock(); }
+	std::mutex m_;
+};
+class QMutexLocker {
+public:
+	explicit QMutexLocker(QMutex *m) : m_(m) { if (m_) m_->lock(); }
+	~QMutexLocker() { if (m_) m_->unlock(); }
+private:
+	QMutex *m_;
+};
+
+class QThread : public QObject {
+public:
+	explicit QThread(QObject *parent = nullptr) : QObject(parent) {}
+	~QThread() override { requestInterruption(); wait(); }
+	void start() {
+		running_ = true;
+		th_ = std::thread([this] { run(); running_ = false; });
+	}
+	void wait() { if (th_.joinable()) th_.join(); }
+	void requestInterruption() { running_ = false; }
+	bool isRunning() const { return running_; }
+	bool isInterruptionRequested() const { return !running_; }
+	static void msleep(unsigned long ms) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+	}
+	static void yieldCurrentThread() { std::this_thread::yield(); }
+protected:
+	virtual void run() {}
+	bool running_ = false;
+private:
+	std::thread th_;
+};
+
+class QTimer : public QObject {
+public:
+	explicit QTimer(QObject *parent = nullptr) : QObject(parent) {}
+	void setInterval(int ms) { interval_ = ms; }
+	int interval() const { return interval_; }
+	void setSingleShot(bool s) { single_ = s; }
+	void start(int ms) { interval_ = ms; active_ = true; }
+	void start() { active_ = true; }
+	void stop() { active_ = false; }
+	bool isActive() const { return active_; }
+	std::function<void()> timeout;
+	void tick() {
+		if (!active_) return;
+		if (timeout) timeout();
+		if (single_) active_ = false;
+	}
+private:
+	int interval_ = 0;
+	bool active_ = false;
+	bool single_ = false;
+};
+
+/* ===== layouts ===== */
+class QWidget;
+
+class QLayout : public QObject {
+public:
+	explicit QLayout(QObject *parent = nullptr) : QObject(parent) {}
+	virtual void addWidget(QWidget *w) { if (w) items_.push_back(w); }
+	virtual void addLayout(QLayout *l) { if (l) sub_.push_back(l); }
+	int count() const { return static_cast<int>(items_.size() + sub_.size()); }
+	void setContentsMargins(int l, int t, int r, int b) {
+		ml_ = l; mt_ = t; mr_ = r; mb_ = b;
+	}
+	void setSpacing(int s) { spacing_ = s; }
+protected:
+	std::vector<QWidget *> items_;
+	std::vector<QLayout *> sub_;
+	int ml_ = 0, mt_ = 0, mr_ = 0, mb_ = 0, spacing_ = 0;
+};
+
+class QVBoxLayout : public QLayout {
+public:
+	using QLayout::QLayout;
+};
+class QHBoxLayout : public QLayout {
+public:
+	using QLayout::QLayout;
+};
+class QGridLayout : public QLayout {
+public:
+	using QLayout::QLayout;
+	using QLayout::addWidget;
+	void addWidget(QWidget *w, int row, int col, int rowSpan = 1, int colSpan = 1) {
+		Q_UNUSED(row); Q_UNUSED(col); Q_UNUSED(rowSpan); Q_UNUSED(colSpan);
+		QLayout::addWidget(w);
+	}
+};
+
+/* ===== widgets ===== */
+class QWidget : public QObject {
+public:
+	explicit QWidget(QWidget *parent = nullptr) : QObject(parent) {
+		if (parent) parent->addChild(this);
+	}
+	void resize(int w, int h) {
+		QSize old = size_;
+		size_ = QSize(w, h);
+		QResizeEvent e(size_, old);
+		resizeEvent(&e);
+	}
+	void resize(const QSize &s) { resize(s.w, s.h); }
+	QSize size() const { return size_; }
+	QSize sizeHint() const { return sizeHint_; }
+	void setMinimumSize(int w, int h) { min_ = QSize(w, h); }
+	void setMaximumSize(int w, int h) { max_ = QSize(w, h); }
+	int width() const { return size_.w; }
+	int height() const { return size_.h; }
+	void setGeometry(const QRect &r) { geom_ = r; size_ = QSize(r.w, r.h); }
+	QRect geometry() const { return geom_; }
+	void setWindowTitle(const QString &t) { title_ = t; }
+	QString windowTitle() const { return title_; }
+	void setEnabled(bool e) { enabled_ = e; }
+	bool isEnabled() const { return enabled_; }
+	void setVisible(bool v) { visible_ = v; }
+	void show() { visible_ = true; showEvent(nullptr); }
+	void hide() { visible_ = false; }
+	bool isVisible() const { return visible_; }
+	void setLayout(QLayout *l) { layout_ = l; }
+	QLayout *layout() const { return layout_; }
+	void setStyleSheet(const QString &s) { style_ = s; }
+	QString styleSheet() const { return style_; }
+	void setFont(const QFont &f) { font_ = f; }
+	QFont font() const { return font_; }
+	void setFocus() { focus_ = true; }
+	void update() {
+		QPaintEvent e(QRect(0, 0, size_.w, size_.h));
+		paintEvent(&e);
+	}
+	void repaint() { update(); }
+	virtual void paintEvent(QPaintEvent *) {}
+	virtual void resizeEvent(QResizeEvent *) {}
+	virtual void showEvent(QEvent *) {}
+	virtual void closeEvent(QCloseEvent *e) { if (e) e->accept(); }
+	virtual void mousePressEvent(QMouseEvent *) {}
+	virtual void keyPressEvent(QKeyEvent *) {}
+	bool event(QEvent *e) override {
+		if (!e) return false;
+		switch (e->type()) {
+		case QEvent::Paint: paintEvent(static_cast<QPaintEvent *>(e)); return true;
+		case QEvent::Resize: resizeEvent(static_cast<QResizeEvent *>(e)); return true;
+		case QEvent::UpdateRequest: update(); return true;
+		default: break;
+		}
+		return QObject::event(e);
+	}
+protected:
+	QSize size_{640, 480}, sizeHint_{100, 30}, min_{0, 0}, max_{16777215, 16777215};
+	QRect geom_{0, 0, 640, 480};
+	QString title_, style_;
+	QFont font_;
+	QLayout *layout_ = nullptr;
+	bool visible_ = false, enabled_ = true, focus_ = false;
+};
+
+class QFrame : public QWidget {
+public:
+	enum Shape { NoFrame, Box, Panel, StyledPanel, HLine, VLine };
+	explicit QFrame(QWidget *parent = nullptr) : QWidget(parent) {}
+	void setFrameShape(Shape s) { shape_ = s; }
+private:
+	Shape shape_ = StyledPanel;
+};
+
+class QLabel : public QFrame {
+public:
+	explicit QLabel(QWidget *parent = nullptr) : QFrame(parent) {}
+	explicit QLabel(const QString &text, QWidget *parent = nullptr)
+		: QFrame(parent), text_(text) {}
+	void setText(const QString &t) { text_ = t; }
+	QString text() const { return text_; }
+	void setAlignment(int a) { align_ = a; }
+	void setWordWrap(bool w) { wrap_ = w; }
+	void setPixmap(const QPixmap &p) { pix_ = p; }
+private:
+	QString text_;
+	int align_ = 0;
+	bool wrap_ = false;
+	QPixmap pix_;
+};
+
+class QAbstractButton : public QWidget {
+public:
+	explicit QAbstractButton(QWidget *parent = nullptr) : QWidget(parent) {}
+	void setText(const QString &t) { text_ = t; }
+	QString text() const { return text_; }
+	void setCheckable(bool c) { checkable_ = c; }
+	void setChecked(bool c) { checked_ = c; }
+	bool isChecked() const { return checked_; }
+	void setIcon(const QIcon &i) { icon_ = i; }
+	std::function<void(bool)> toggled;
+	std::function<void()> clicked;
+	void click() {
+		if (checkable_) {
+			checked_ = !checked_;
+			if (toggled) toggled(checked_);
+		}
+		if (clicked) clicked();
+	}
+protected:
+	QString text_;
+	bool checkable_ = false, checked_ = false;
+	QIcon icon_;
+};
+
+class QPushButton : public QAbstractButton {
+public:
+	explicit QPushButton(QWidget *parent = nullptr) : QAbstractButton(parent) {}
+	explicit QPushButton(const QString &text, QWidget *parent = nullptr)
+		: QAbstractButton(parent) { setText(text); }
+	void setDefault(bool d) { default_ = d; }
+private:
+	bool default_ = false;
+};
+
+class QToolButton : public QAbstractButton {
+public:
+	explicit QToolButton(QWidget *parent = nullptr) : QAbstractButton(parent) {}
+};
+
+class QCheckBox : public QAbstractButton {
+public:
+	explicit QCheckBox(QWidget *parent = nullptr) : QAbstractButton(parent) {
+		setCheckable(true);
+	}
+	explicit QCheckBox(const QString &text, QWidget *parent = nullptr)
+		: QAbstractButton(parent) {
+		setCheckable(true);
+		setText(text);
+	}
+};
+
+class QRadioButton : public QAbstractButton {
+public:
+	explicit QRadioButton(QWidget *parent = nullptr) : QAbstractButton(parent) {
+		setCheckable(true);
+	}
+	explicit QRadioButton(const QString &text, QWidget *parent = nullptr)
+		: QAbstractButton(parent) {
+		setCheckable(true);
+		setText(text);
+	}
+};
+
+class QLineEdit : public QWidget {
+public:
+	explicit QLineEdit(QWidget *parent = nullptr) : QWidget(parent) {}
+	explicit QLineEdit(const QString &t, QWidget *parent = nullptr)
+		: QWidget(parent), text_(t) {}
+	void setText(const QString &t) {
+		text_ = t;
+		if (textChanged) textChanged(text_);
+	}
+	QString text() const { return text_; }
+	void clear() { setText(QString()); }
+	void setPlaceholderText(const QString &p) { ph_ = p; }
+	void setReadOnly(bool r) { ro_ = r; }
+	void setEchoMode(int m) { echo_ = m; }
+	std::function<void(const QString &)> textChanged;
+	std::function<void()> returnPressed;
+private:
+	QString text_, ph_;
+	bool ro_ = false;
+	int echo_ = 0;
+};
+
+class QTextEdit : public QWidget {
+public:
+	explicit QTextEdit(QWidget *parent = nullptr) : QWidget(parent) {}
+	void setPlainText(const QString &t) { text_ = t; }
+	QString toPlainText() const { return text_; }
+	void append(const QString &t) { text_ += t; text_ += "\n"; }
+	void clear() { text_.clear(); }
+	void setReadOnly(bool r) { ro_ = r; }
+	std::function<void()> textChanged;
+private:
+	QString text_;
+	bool ro_ = false;
+};
+
+class QPlainTextEdit : public QTextEdit {
+public:
+	using QTextEdit::QTextEdit;
+};
+
+class QComboBox : public QWidget {
+public:
+	explicit QComboBox(QWidget *parent = nullptr) : QWidget(parent) {}
+	void addItem(const QString &t) { items_.push_back(t); }
+	void addItems(const QStringList &list) {
+		for (const auto &s : list) items_.push_back(s);
+	}
+	int count() const { return static_cast<int>(items_.size()); }
+	void setCurrentIndex(int i) {
+		if (i >= 0 && i < count()) {
+			idx_ = i;
+			if (currentIndexChanged) currentIndexChanged(i);
+		}
+	}
+	int currentIndex() const { return idx_; }
+	QString currentText() const {
+		return (idx_ >= 0 && idx_ < count()) ? items_[static_cast<size_t>(idx_)] : QString();
+	}
+	std::function<void(int)> currentIndexChanged;
+private:
+	QStringList items_;
+	int idx_ = -1;
+};
+
+class QSpinBox : public QWidget {
+public:
+	explicit QSpinBox(QWidget *parent = nullptr) : QWidget(parent) {}
+	void setRange(int a, int b) { min_ = a; max_ = b; }
+	void setValue(int v) {
+		value_ = std::max(min_, std::min(max_, v));
+		if (valueChanged) valueChanged(value_);
+	}
+	int value() const { return value_; }
+	std::function<void(int)> valueChanged;
+private:
+	int value_ = 0, min_ = 0, max_ = 99;
+};
+
+class QDoubleSpinBox : public QWidget {
+public:
+	explicit QDoubleSpinBox(QWidget *parent = nullptr) : QWidget(parent) {}
+	void setRange(double a, double b) { min_ = a; max_ = b; }
+	void setValue(double v) {
+		value_ = std::max(min_, std::min(max_, v));
+		if (valueChanged) valueChanged(value_);
+	}
+	double value() const { return value_; }
+	std::function<void(double)> valueChanged;
+private:
+	double value_ = 0, min_ = 0, max_ = 99;
+};
+
+class QSlider : public QWidget {
+public:
+	enum Orientation { Horizontal, Vertical };
+	explicit QSlider(QWidget *parent = nullptr) : QWidget(parent) {}
+	explicit QSlider(Orientation o, QWidget *parent = nullptr)
+		: QWidget(parent), orient_(o) {}
+	void setOrientation(Orientation o) { orient_ = o; }
+	void setRange(int a, int b) { min_ = a; max_ = b; }
+	void setValue(int v) {
+		value_ = std::max(min_, std::min(max_, v));
+		if (valueChanged) valueChanged(value_);
+	}
+	int value() const { return value_; }
+	std::function<void(int)> valueChanged;
+private:
+	Orientation orient_ = Horizontal;
+	int value_ = 0, min_ = 0, max_ = 100;
+};
+
+class QProgressBar : public QWidget {
+public:
+	explicit QProgressBar(QWidget *parent = nullptr) : QWidget(parent) {}
+	void setRange(int a, int b) { min_ = a; max_ = b; }
+	void setValue(int v) { value_ = v; }
+	int value() const { return value_; }
+private:
+	int value_ = 0, min_ = 0, max_ = 100;
+};
+
+class QGroupBox : public QWidget {
+public:
+	explicit QGroupBox(QWidget *parent = nullptr) : QWidget(parent) {}
+	explicit QGroupBox(const QString &title, QWidget *parent = nullptr)
+		: QWidget(parent) { setWindowTitle(title); }
+};
+
+class QTabWidget : public QWidget {
+public:
+	explicit QTabWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+	int addTab(QWidget *page, const QString &label) {
+		pages_.push_back(page);
+		labels_.push_back(label);
+		return static_cast<int>(pages_.size()) - 1;
+	}
+	int count() const { return static_cast<int>(pages_.size()); }
+	void setCurrentIndex(int i) { if (i >= 0 && i < count()) cur_ = i; }
+	int currentIndex() const { return cur_; }
+	QWidget *currentWidget() const {
+		return (cur_ >= 0 && cur_ < count()) ? pages_[static_cast<size_t>(cur_)] : nullptr;
+	}
+private:
+	std::vector<QWidget *> pages_;
+	QStringList labels_;
+	int cur_ = 0;
+};
+
+class QScrollArea : public QWidget {
+public:
+	explicit QScrollArea(QWidget *parent = nullptr) : QWidget(parent) {}
+	void setWidget(QWidget *w) { child_ = w; }
+	QWidget *widget() const { return child_; }
+	void setWidgetResizable(bool r) { resizable_ = r; }
+private:
+	QWidget *child_ = nullptr;
+	bool resizable_ = false;
+};
+
+class QSplitter : public QWidget {
+public:
+	enum Orientation { Horizontal, Vertical };
+	explicit QSplitter(QWidget *parent = nullptr) : QWidget(parent) {}
+	explicit QSplitter(Orientation o, QWidget *parent = nullptr)
+		: QWidget(parent), orient_(o) {}
+	void addWidget(QWidget *w) { if (w) kids_.push_back(w); }
+private:
+	Orientation orient_ = Horizontal;
+	std::vector<QWidget *> kids_;
+};
+
+class QListWidgetItem {
+public:
+	QString text_;
+	explicit QListWidgetItem(const QString &t = QString()) : text_(t) {}
+	QString text() const { return text_; }
+	void setText(const QString &t) { text_ = t; }
+};
+
+class QListWidget : public QWidget {
+public:
+	explicit QListWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+	void addItem(const QString &t) { items_.push_back(QListWidgetItem(t)); }
+	void addItem(QListWidgetItem *it) {
+		if (it) items_.push_back(*it);
+	}
+	int count() const { return static_cast<int>(items_.size()); }
+	void setCurrentRow(int r) { row_ = r; }
+	int currentRow() const { return row_; }
+	QString currentItemText() const {
+		return (row_ >= 0 && row_ < count()) ? items_[static_cast<size_t>(row_)].text() : QString();
+	}
+	void clear() { items_.clear(); row_ = -1; }
+	std::function<void()> itemSelectionChanged;
+private:
+	std::vector<QListWidgetItem> items_;
+	int row_ = -1;
+};
+
+class QTreeWidgetItem {
+public:
+	QStringList cols_;
+	explicit QTreeWidgetItem(const QStringList &c = {}) : cols_(c) {}
+	void setText(int col, const QString &t) {
+		if (col < 0) return;
+		while (static_cast<int>(cols_.size()) <= col) cols_.push_back(QString());
+		cols_[static_cast<size_t>(col)] = t;
+	}
+	QString text(int col) const {
+		return (col >= 0 && col < static_cast<int>(cols_.size()))
+			? cols_[static_cast<size_t>(col)] : QString();
+	}
+};
+
+class QTreeWidget : public QWidget {
+public:
+	explicit QTreeWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+	void setColumnCount(int n) { cols_ = n; }
+	void setHeaderLabels(const QStringList &h) { headers_ = h; }
+	void addTopLevelItem(QTreeWidgetItem *it) { if (it) tops_.push_back(*it); }
+	int topLevelItemCount() const { return static_cast<int>(tops_.size()); }
+private:
+	int cols_ = 1;
+	QStringList headers_;
+	std::vector<QTreeWidgetItem> tops_;
+};
+
+class QTableWidget : public QWidget {
+public:
+	explicit QTableWidget(QWidget *parent = nullptr) : QWidget(parent) {}
+	QTableWidget(int rows, int cols, QWidget *parent = nullptr)
+		: QWidget(parent), rows_(rows), cols_(cols) {
+		cells_.assign(static_cast<size_t>(rows * cols), QString());
+	}
+	void setRowCount(int r) { rows_ = r; resizeCells(); }
+	void setColumnCount(int c) { cols_ = c; resizeCells(); }
+	void setItem(int r, int c, const QString &t) {
+		if (r < 0 || c < 0 || r >= rows_ || c >= cols_) return;
+		cells_[static_cast<size_t>(r * cols_ + c)] = t;
+	}
+	QString itemText(int r, int c) const {
+		if (r < 0 || c < 0 || r >= rows_ || c >= cols_) return QString();
+		return cells_[static_cast<size_t>(r * cols_ + c)];
+	}
+private:
+	void resizeCells() {
+		cells_.assign(static_cast<size_t>(std::max(0, rows_) * std::max(0, cols_)), QString());
+	}
+	int rows_ = 0, cols_ = 0;
+	std::vector<QString> cells_;
+};
+
+class QMenu : public QWidget {
+public:
+	explicit QMenu(QWidget *parent = nullptr) : QWidget(parent) {}
+	explicit QMenu(const QString &title, QWidget *parent = nullptr)
+		: QWidget(parent) { setWindowTitle(title); }
+	void addAction(const QString &text, std::function<void()> fn = {}) {
+		acts_.push_back({text, fn});
+	}
+	void addSeparator() { acts_.push_back({QString("---"), {}}); }
+	void trigger(int i) {
+		if (i >= 0 && i < static_cast<int>(acts_.size()) && acts_[static_cast<size_t>(i)].fn)
+			acts_[static_cast<size_t>(i)].fn();
+	}
+private:
+	struct Act { QString text; std::function<void()> fn; };
+	std::vector<Act> acts_;
+};
+
+class QMenuBar : public QWidget {
+public:
+	explicit QMenuBar(QWidget *parent = nullptr) : QWidget(parent) {}
+	QMenu *addMenu(const QString &title) {
+		auto *m = new QMenu(title, this);
+		menus_.push_back(m);
+		return m;
+	}
+private:
+	std::vector<QMenu *> menus_;
+};
+
+class QStatusBar : public QWidget {
+public:
+	explicit QStatusBar(QWidget *parent = nullptr) : QWidget(parent) {}
+	void showMessage(const QString &m, int timeout = 0) {
+		Q_UNUSED(timeout);
+		msg_ = m;
+	}
+	QString currentMessage() const { return msg_; }
+private:
+	QString msg_;
+};
+
+class QToolBar : public QWidget {
+public:
+	explicit QToolBar(QWidget *parent = nullptr) : QWidget(parent) {}
+	explicit QToolBar(const QString &title, QWidget *parent = nullptr)
+		: QWidget(parent) { setWindowTitle(title); }
+	void addAction(const QString &text, std::function<void()> fn = {}) {
+		acts_.push_back({text, fn});
+	}
+private:
+	struct Act { QString text; std::function<void()> fn; };
+	std::vector<Act> acts_;
+};
+
+class QDialog : public QWidget {
+public:
+	enum DialogCode { Rejected = 0, Accepted = 1 };
+	explicit QDialog(QWidget *parent = nullptr) : QWidget(parent) {}
+	int exec() { shown_ = true; return result_; }
+	void accept() { result_ = Accepted; }
+	void reject() { result_ = Rejected; }
+	void setModal(bool m) { modal_ = m; }
+private:
+	int result_ = Rejected;
+	bool shown_ = false, modal_ = false;
+};
+
+class QFileDialog : public QDialog {
+public:
+	explicit QFileDialog(QWidget *parent = nullptr) : QDialog(parent) {}
+	static QString getOpenFileName(QWidget *parent = nullptr,
+		const QString &caption = QString(),
+		const QString &dir = QString(),
+		const QString &filter = QString()) {
+		Q_UNUSED(parent); Q_UNUSED(caption); Q_UNUSED(dir); Q_UNUSED(filter);
+		return QString(); /* airgap: no native dialog */
+	}
+	static QString getSaveFileName(QWidget *parent = nullptr,
+		const QString &caption = QString(),
+		const QString &dir = QString(),
+		const QString &filter = QString()) {
+		Q_UNUSED(parent); Q_UNUSED(caption); Q_UNUSED(dir); Q_UNUSED(filter);
+		return QString();
+	}
+};
+
+class QMessageBox : public QDialog {
+public:
+	enum Icon { NoIcon, Information, Warning, Critical, Question };
+	explicit QMessageBox(QWidget *parent = nullptr) : QDialog(parent) {}
+	static void information(QWidget *parent, const QString &title, const QString &text) {
+		Q_UNUSED(parent); Q_UNUSED(title); Q_UNUSED(text);
+	}
+	static void warning(QWidget *parent, const QString &title, const QString &text) {
+		Q_UNUSED(parent); Q_UNUSED(title); Q_UNUSED(text);
+	}
+};
+
+class QMainWindow : public QWidget {
+public:
+	explicit QMainWindow(QWidget *parent = nullptr) : QWidget(parent) {
+		menuBar_ = new QMenuBar(this);
+		statusBar_ = new QStatusBar(this);
+	}
+	void setCentralWidget(QWidget *w) { central_ = w; }
+	QWidget *centralWidget() const { return central_; }
+	QMenuBar *menuBar() const { return menuBar_; }
+	QStatusBar *statusBar() const { return statusBar_; }
+	void addToolBar(QToolBar *tb) { if (tb) toolbars_.push_back(tb); }
+private:
+	QWidget *central_ = nullptr;
+	QMenuBar *menuBar_ = nullptr;
+	QStatusBar *statusBar_ = nullptr;
+	std::vector<QToolBar *> toolbars_;
+};
+
+class QApplication : public QObject {
+public:
+	QApplication(int &argc, char **argv) {
+		Q_UNUSED(argc); Q_UNUSED(argv);
+		instance_ = this;
+	}
+	~QApplication() override { if (instance_ == this) instance_ = nullptr; }
+	static QApplication *instance() { return instance_; }
+	int exec() { return exit_code_; }
+	void quit() { exit_code_ = 0; }
+	void exit(int code) { exit_code_ = code; }
+	static void processEvents() {}
+	void setApplicationName(const QString &n) { app_name_ = n; }
+	QString applicationName() const { return app_name_; }
+private:
+	static QApplication *instance_;
+	int exit_code_ = 0;
+	QString app_name_;
+};
+inline QApplication *QApplication::instance_ = nullptr;
+
+/* ===== Qt<T> template host (moc-incompatible) ===== */
+template <typename T>
+class Qt : public QObject {
+public:
+	using value_type = T;
+	explicit Qt(QObject *parent = nullptr) : QObject(parent) {}
+	explicit Qt(const T &v, QObject *parent = nullptr) : QObject(parent), value_(v) {}
+	T &get() { return value_; }
+	const T &get() const { return value_; }
+	T &operator*() { return value_; }
+	const T &operator*() const { return value_; }
+	T *operator->() { return &value_; }
+	const T *operator->() const { return &value_; }
+	void set(const T &v) { value_ = v; changed(); }
+	void changed() { if (onChanged) onChanged(value_); }
+	std::function<void(const T &)> onChanged;
+private:
+	T value_{};
+};
+
+template <typename T>
+class QtWidget : public QWidget {
+public:
+	Qt<T> model;
+	explicit QtWidget(QWidget *parent = nullptr) : QWidget(parent) {
+		model.onChanged = [this](const T &) {
+			QEvent e(QEvent::UpdateRequest);
+			this->event(&e);
+		};
+	}
+	void setModel(const T &v) { model.set(v); }
+	T &modelValue() { return model.get(); }
+};
+
+template <typename T>
+class QtShell : public QMainWindow {
+public:
+	QtWidget<T> *surface = nullptr;
+	explicit QtShell(QWidget *parent = nullptr) : QMainWindow(parent) {
+		surface = new QtWidget<T>(this);
+		setCentralWidget(surface);
+	}
+	void setModel(const T &v) { if (surface) surface->setModel(v); }
+};
+
+/* Parity checklist helper */
+inline int qt6_parity_widget_count() {
+	return 40; /* approximate distinct widget/types covered */
+}
+
+} /* namespace qt6_mocless */
+
+#if !defined(HAS_REAL_QT6) && !defined(QT6_MOCLESS_NO_GLOBAL)
+using qt6_mocless::QObject;
+using qt6_mocless::QString;
+using qt6_mocless::QStringList;
+using qt6_mocless::QVariant;
+using qt6_mocless::QThread;
+using qt6_mocless::QMutex;
+using qt6_mocless::QMutexLocker;
+using qt6_mocless::QTimer;
+using qt6_mocless::QWidget;
+using qt6_mocless::QMainWindow;
+using qt6_mocless::QApplication;
+using qt6_mocless::QEvent;
+using qt6_mocless::QColor;
+using qt6_mocless::QFont;
+using qt6_mocless::QSize;
+using qt6_mocless::QPoint;
+using qt6_mocless::QRect;
+using qt6_mocless::QLabel;
+using qt6_mocless::QPushButton;
+using qt6_mocless::QLineEdit;
+using qt6_mocless::QTextEdit;
+using qt6_mocless::QPlainTextEdit;
+using qt6_mocless::QCheckBox;
+using qt6_mocless::QComboBox;
+using qt6_mocless::QSpinBox;
+using qt6_mocless::QSlider;
+using qt6_mocless::QProgressBar;
+using qt6_mocless::QVBoxLayout;
+using qt6_mocless::QHBoxLayout;
+using qt6_mocless::QTabWidget;
+using qt6_mocless::QListWidget;
+using qt6_mocless::QMenuBar;
+using qt6_mocless::QStatusBar;
+using qt6_mocless::QDialog;
+using qt6_mocless::QFileDialog;
+using qt6_mocless::QMessageBox;
+using qt6_mocless::Qt;
+using qt6_mocless::QtWidget;
+using qt6_mocless::QtShell;
+#endif
+
+#endif /* !HAS_REAL_QT6 */
+#endif /* QT6_MOCLESS_T_HPP */
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\include\qt6_mocless\qt6_webengine_native.hpp__:
+/*
+ * qt6_webengine_native.hpp — Native Qt WebEngine integration for CQNL
+ *
+ * Modes:
+ *   CQNL_HAS_WEBENGINE + HAS_REAL_QT6  → real QWebEngineView + QWebChannel
+ *   otherwise                          → moc-less stub surface (airgap-safe)
+ *
+ * Holon identity: optional web surface as (. HWA web_pane) under Qt<T> shell.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef QT6_WEBENGINE_NATIVE_HPP
+#define QT6_WEBENGINE_NATIVE_HPP
+
+#include "qt6_mocless_T.hpp"
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#if defined(HAS_REAL_QT6) && defined(CQNL_HAS_WEBENGINE)
+#  include <QWebEngineView>
+#  include <QWebEnginePage>
+#  include <QWebEngineProfile>
+#  include <QWebChannel>
+#  include <QWebEngineSettings>
+#  define CQNL_WEBENGINE_LINK "NATIVE_QT6_WEBENGINE"
+#else
+#  define CQNL_WEBENGINE_LINK "STUB_WEBENGINE_AIRGAP"
+#endif
+
+namespace cqnl_webengine {
+
+using qt6_mocless::QString;
+using qt6_mocless::QObject;
+using qt6_mocless::QWidget;
+
+#if defined(HAS_REAL_QT6) && defined(CQNL_HAS_WEBENGINE)
+
+/** Thin CQNL wrapper around real Qt WebEngine */
+class NativeWebPane : public QWidget {
+	Q_OBJECT
+public:
+	explicit NativeWebPane(QWidget *parent = nullptr)
+		: QWidget(parent)
+	{
+		view_ = new QWebEngineView(this);
+		channel_ = new QWebChannel(this);
+		view_->page()->setWebChannel(channel_);
+		view_->settings()->setAttribute(
+			QWebEngineSettings::JavascriptEnabled, true);
+	}
+
+	QWebEngineView *view() const { return view_; }
+	QWebChannel *channel() const { return channel_; }
+
+	void setHtml(const QString &html, const QUrl &base = QUrl())
+	{
+		view_->setHtml(html, base);
+		loaded_ = true;
+	}
+	void load(const QUrl &url) { view_->load(url); loaded_ = true; }
+	void registerBridge(const QString &name, QObject *obj)
+	{
+		channel_->registerObject(name, obj);
+	}
+	bool isLoaded() const { return loaded_; }
+	void markLoaded() { loaded_ = true; }
+	void resizeEvent(QResizeEvent *e) override
+	{
+		QWidget::resizeEvent(e);
+		if (view_) view_->setGeometry(0, 0, width(), height());
+	}
+
+private:
+	QWebEngineView *view_ = nullptr;
+	QWebChannel *channel_ = nullptr;
+	bool loaded_ = false;
+};
+
+#else /* stub path */
+
+/**
+ * Stub WebEngine pane — records HTML/URL, exposes bridge map.
+ * No Chromium, no network, freestanding-safe.
+ */
+class NativeWebPane : public QWidget {
+public:
+	explicit NativeWebPane(QWidget *parent = nullptr) : QWidget(parent) {}
+
+	void setHtml(const QString &html, const QString &base = QString())
+	{
+		html_ = html;
+		base_ = base;
+		loaded_ = true;
+		if (onLoadFinished) onLoadFinished(true);
+	}
+	void load(const QString &url)
+	{
+		url_ = url;
+		html_ = QString("<html><body>stub load ") + url + "</body></html>";
+		loaded_ = true;
+		if (onLoadFinished) onLoadFinished(true);
+	}
+	void registerBridge(const QString &name, void *obj)
+	{
+		bridges_[std::string(name)] = obj;
+	}
+	bool isLoaded() const { return loaded_; }
+	QString html() const { return html_; }
+	QString url() const { return url_; }
+	bool hasBridge(const QString &name) const
+	{
+		return bridges_.count(std::string(name)) != 0;
+	}
+
+	std::function<void(bool)> onLoadFinished;
+
+private:
+	QString html_, url_, base_;
+	bool loaded_ = false;
+	std::map<std::string, void *> bridges_;
+};
+
+#endif
+
+/**
+ * Ebbe-style bridge object surface (works on stub + real).
+ * Real path: expose as QObject to QWebChannel under name "ebbeBridge".
+ */
+struct EbbeWebBridge {
+	std::function<void(const QString &)> postToUi;
+	std::function<QString()> pullStatus;
+	QString last_message;
+	int tick = 0;
+
+	void notify(const QString &msg)
+	{
+		last_message = msg;
+		tick++;
+		if (postToUi) postToUi(msg);
+	}
+	QString status() const
+	{
+		if (pullStatus) return pullStatus();
+		return last_message;
+	}
+};
+
+/**
+ * Holon web surface: QtShell-like host with NativeWebPane + bridge.
+ */
+template <typename T>
+class HolonWebShell {
+public:
+	qt6_mocless::Qt<T> model;
+	NativeWebPane pane;
+	EbbeWebBridge bridge;
+
+	void setModel(const T &v) { model.set(v); }
+
+	void mountDefaultHtml()
+	{
+		static const char *kHtml =
+			"<!DOCTYPE html><html><head><meta charset='utf-8'>"
+			"<title>CQNL WebPane</title></head><body>"
+			"<h3>CQNL WebEngine surface</h3>"
+			"<pre id='log'>ready</pre>"
+			"<script>"
+			"/* real Qt: new QWebChannel(qt.webChannelTransport, ...) */"
+			"</script></body></html>";
+		pane.setHtml(QString(kHtml));
+		pane.registerBridge(QString("ebbeBridge"), &bridge);
+	}
+
+	void pushStatus(const QString &s) { bridge.notify(s); }
+};
+
+inline const char *webengine_link() { return CQNL_WEBENGINE_LINK; }
+
+} /* namespace cqnl_webengine */
+
+#endif /* QT6_WEBENGINE_NATIVE_HPP */
+
+}
+{__C:\Users\tomas\BE_INSTANCE\epoc_bootstrap\qt\cqnl_qt6_mocless_holon_standalone\tests\test_all.sh__:
+#!/bin/sh
+set -e
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+CXX="${CXX:-c++}"
+CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O2 -I$ROOT/include"
+echo "== Qt<T> only =="
+$CXX $CXXFLAGS "$ROOT/examples/example_qt_T_only.cpp" -o /tmp/cqnl_ex_qt_T
+/tmp/cqnl_ex_qt_T
+echo "== Holon Qt6 T =="
+$CXX $CXXFLAGS "$ROOT/examples/example_holon_qt6_T.cpp" -o /tmp/cqnl_ex_holon -pthread
+/tmp/cqnl_ex_holon
+echo "ALL PASS"
+
+}

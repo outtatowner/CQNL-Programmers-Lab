@@ -1,0 +1,6 @@
+{
+  "name": "(. asm (.lisp ()))",
+  "description": "A minimalist Lisp-to-assembly compiler, interactive REPL, and step-by-step register machine workbench with live cons-cell heap visualization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
