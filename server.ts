@@ -51,7 +51,8 @@ const ATOMS_6NF_SCHEMA_HINT = `{
 
 async function ollamaAvailable(): Promise<boolean> {
   try {
-    const res = await fetch(`${OLLAMA_BASE}/api/tags`, { signal: AbortSignal.timeout(2000) });
+    // Short probe only — does not constrain generation.
+    const res = await fetch(`${OLLAMA_BASE}/api/tags`, { signal: AbortSignal.timeout(3000) });
     return res.ok;
   } catch {
     return false;
@@ -82,7 +83,16 @@ function extractJson(text: string): unknown {
   throw new Error('Failed to parse JSON from model output.');
 }
 
+/**
+ * Local generation: wall-clock time is free.
+ * No AbortSignal / fetch timeout — leave for the night, return to finished work.
+ * Express default request timeout is also disabled for the AI route.
+ */
 async function callOllama(system: string, user: string): Promise<string> {
+  const numPredict = Number(process.env.OLLAMA_NUM_PREDICT || 4096);
+  const keepAlive = process.env.OLLAMA_KEEP_ALIVE || '24h';
+
+  // Intentionally no AbortSignal.timeout — local inference may run for hours.
   const res = await fetch(`${OLLAMA_BASE}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -90,9 +100,10 @@ async function callOllama(system: string, user: string): Promise<string> {
       model: OLLAMA_MODEL,
       stream: false,
       format: 'json',
+      keep_alive: keepAlive,
       options: {
         temperature: 0.2,
-        num_predict: 2048,
+        num_predict: Number.isFinite(numPredict) && numPredict > 0 ? numPredict : 4096,
       },
       messages: [
         { role: 'system', content: system },
@@ -135,6 +146,9 @@ async function startServer() {
   });
 
   app.post('/api/mc5d/ai-assist', async (req, res) => {
+    // Infinite wall-clock budget for local co-author runs (overnight-safe).
+    req.setTimeout(0);
+    res.setTimeout(0);
     const body = req.body as {
       mode?: AiAssistMode;
       prompt?: string;
@@ -233,10 +247,15 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`CQNL Studio (Ollama) running on http://localhost:${PORT}`);
     console.log(`  model=${OLLAMA_MODEL}  base=${OLLAMA_BASE}`);
+    console.log(`  AI route timeout: none (local overnight-safe)`);
   });
+  // Node HTTP server: no request / headers timeout on long Ollama generations
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
+  server.timeout = 0;
 }
 
 startServer().catch((err) => {

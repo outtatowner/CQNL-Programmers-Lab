@@ -60,3 +60,21 @@ OLLAMA_MODEL=qwen2.5-coder:7b
 ```
 
 Restart `npm run dev` after changing the model.
+
+
+## Overnight / long runs
+
+Local inference is wall-clock, not tokens/s. The Studio AI route is configured with **no request timeout**:
+
+- `req.setTimeout(0)` / `res.setTimeout(0)` on `/api/mc5d/ai-assist`
+- Node `server.timeout = 0`, `requestTimeout = 0`, `headersTimeout = 0`
+- Ollama `fetch` has **no** `AbortSignal.timeout`
+- `keep_alive` defaults to `24h` so the model stays loaded
+
+Leave a co-author step running, walk away, return to finished work.
+
+```bash
+# optional .env knobs
+OLLAMA_KEEP_ALIVE=24h   # or -1 for forever
+OLLAMA_NUM_PREDICT=4096
+```
