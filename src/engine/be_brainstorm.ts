@@ -1,3 +1,4 @@
+import { generateTttDial2pBlueprint, isTttDial2pIdea } from './ttt_dial_2p';
 /**
  * Pure-logic BE <> Idea Brainstorming & Blueprint Composer
  *
@@ -71,6 +72,14 @@ export const BE_IDEA_TEMPLATES: ReadonlyArray<BeIdeaTemplate> = [
     category: 'Productivity',
     prompt: 'Create a minimal daily habit tracker with task list, completion progress bar, radio priority selector, and quick add button.',
     description: 'Compact checklist panel with progress feedback and priority radio.',
+  },
+  {
+    id: 'ttt_dial_2p',
+    title: 'Tic-Tac-Toe Dial (2P)',
+    category: 'Game',
+    prompt:
+      'Build a two-player human tic-tac-toe game with a rotary potentiometer dial selecting cell 0-8, a Place button to commit X/O, and Reset. X starts; alternate turns; show turn, cell, and board. Use only VM-safe Lisp: define emit if arithmetic. No make-6nf-entity helpers.',
+    description: 'Rotary cell select · Place · Reset · two humans.',
   },
   {
     id: 'blank',
@@ -321,4 +330,11 @@ export function brainstormFromIdea(
     asmOpCount: asmOps,
     hasCompileErrors: compiled.errors.length > 0,
   };
+}
+
+
+/** Prefer the sealed VM-safe dial TTT blueprint when the idea matches. */
+export function brainstormTttDial2pIfMatched(prompt: string): ReturnType<typeof generateTttDial2pBlueprint> | null {
+  if (!isTttDial2pIdea(prompt)) return null;
+  return generateTttDial2pBlueprint();
 }
