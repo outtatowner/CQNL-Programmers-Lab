@@ -19,7 +19,8 @@ const SYSTEM_BASE =
   'You are the CQNL co-author assistant for an ESP32-S3 Studio. ' +
   'You speak in precise, runnable CQNL Lisp and structured JSON only. ' +
   'Never invent hardware pins outside the allowed partId set. ' +
-  'Return strictly valid JSON matching the requested schema. No markdown fences.';
+  'CRITICAL: Reply with ONE JSON object only. No markdown. No code fences. ' +
+  'No preamble, no commentary, no trailing text. First character must be { or [.';
 
 const IDEA_SCHEMA_HINT = `{
   "appName": "string (2-4 words)",
@@ -59,28 +60,106 @@ async function ollamaAvailable(): Promise<boolean> {
   }
 }
 
+/**
+ * Local models often emit prose, fences, or trailing commentary even with format:json.
+ * Peel layers until a parseable object/array remains.
+ */
 function extractJson(text: string): unknown {
-  const trimmed = text.trim();
-  // Prefer fenced block if present
-  const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fence ? fence[1].trim() : trimmed;
-  // Find outermost object/array
+  let candidate = text.trim();
+  if (!candidate) throw new Error('Empty model output.');
+
+  // Strip markdown fences (greedy + non-greedy)
+  const fenceMatch = candidate.match(/```(?:json|JSON)?\s*([\s\S]*?)```/);
+  if (fenceMatch) candidate = fenceMatch[1].trim();
+
+  // Strip common leading labels
+  candidate = candidate.replace(/^(?:here(?:'s| is)|output|result|json)\s*[:\-]?\s*/i, '');
+
+  // Direct parse first
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    /* fall through */
+  }
+
+  // Locate first { or [
   const startObj = candidate.indexOf('{');
   const startArr = candidate.indexOf('[');
   let start = -1;
   if (startObj >= 0 && (startArr < 0 || startObj < startArr)) start = startObj;
   else if (startArr >= 0) start = startArr;
   if (start < 0) throw new Error('No JSON object/array found in model output.');
+
   const slice = candidate.slice(start);
-  // Try progressive parse from end
-  for (let end = slice.length; end > 0; end--) {
-    try {
-      return JSON.parse(slice.slice(0, end));
-    } catch {
-      /* keep shrinking */
+
+  // Balanced scan: walk until braces/brackets balance (string-aware)
+  const open = slice[0];
+  const close = open === '{' ? '}' : ']';
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let end = -1;
+  for (let i = 0; i < slice.length; i++) {
+    const ch = slice[i];
+    if (inStr) {
+      if (esc) {
+        esc = false;
+      } else if (ch === '\\') {
+        esc = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === open) depth++;
+    else if (ch === close) {
+      depth--;
+      if (depth === 0) {
+        end = i + 1;
+        break;
+      }
     }
   }
-  throw new Error('Failed to parse JSON from model output.');
+
+  const attempts: string[] = [];
+  if (end > 0) attempts.push(slice.slice(0, end));
+  attempts.push(slice);
+
+  // Progressive shrink as last resort
+  for (let len = slice.length; len > 1; len--) {
+    attempts.push(slice.slice(0, len));
+  }
+
+  let lastErr: unknown;
+  const seen = new Set<string>();
+  for (const a of attempts) {
+    if (seen.has(a)) continue;
+    seen.add(a);
+    try {
+      return JSON.parse(a);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+
+  // Repair common local-model damage: trailing commas
+  for (const a of attempts.slice(0, 3)) {
+    const repaired = a
+      .replace(/,\s*([}\]])/g, '$1')
+      .replace(/'/g, '"'); // single-quoted keys/strings (best-effort)
+    try {
+      return JSON.parse(repaired);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+
+  const hint = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  throw new Error(`Failed to parse JSON from model output (${hint}).`);
 }
 
 /**
@@ -215,8 +294,9 @@ async function startServer() {
       } catch (e) {
         res.status(502).json({
           error: 'Ollama returned non-JSON output.',
-          raw: text.slice(0, 400),
+          raw: text.slice(0, 800),
           detail: e instanceof Error ? e.message : String(e),
+          hint: 'Try a stronger instruct model (e.g. qwen2.5-coder:7b, llama3.2) or re-run; local models sometimes add prose.',
         });
         return;
       }
