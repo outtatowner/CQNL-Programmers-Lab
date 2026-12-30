@@ -1,6 +1,6 @@
 /**
- * Browser client for the server-side Gemini AI assistant route (`/api/mc5d/ai-assist`).
- * Never imports `@google/genai` or reads API keys on the client.
+ * Browser client for the server-side AI assistant route (`/api/mc5d/ai-assist`).
+ * Backend is local Ollama — no API keys on the client.
  */
 
 import type { QtCanvasWidget } from './qt_wysiwyg';
@@ -62,7 +62,7 @@ export async function requestMc5dAiAssist(
   return {
     ok: true,
     mode: payload.mode ?? mode,
-    model: payload.model ?? 'gemini-helium',
+    model: payload.model ?? 'ollama',
     data: payload.data,
   };
 }

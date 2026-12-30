@@ -1,285 +1,218 @@
+/**
+ * CQNL Studio server — local Ollama AI assist (no cloud keys).
+ * Drop-in replacement for the Gemini-backed server.ts
+ */
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { GoogleGenAI } from '@google/genai';
 
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const MODEL_NAME = 'gemini-helium';
-
-function createAiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-}
+const OLLAMA_BASE = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'llama3.2';
 
 type AiAssistMode = 'idea' | 'handler' | 'lisp_loop' | '6nf';
 
-const IDEA_SCHEMA = {
-  type: 'object',
-  properties: {
-    appName: { type: 'string', description: 'Short ESP32 app title (2-4 words).' },
-    summary: { type: 'string', description: 'One concise sentence describing the app architecture.' },
-    lispLoop: {
-      type: 'string',
-      description: 'Valid runnable CQNL Lisp expression using (emit ...), (define ...), (+ - * / if).',
-    },
-    widgets: {
-      type: 'array',
-      description: '3 to 6 Qt<T> UI controls and optional sensor bindings for a 240x240 screen.',
-      items: {
-        type: 'object',
-        properties: {
-          qtClass: {
-            type: 'string',
-            description: 'Qt class such as QLabel, QLCDNumber, QPushButton, QSlider, QProgressBar, QCheckBox.',
-          },
-          label: { type: 'string' },
-          value: { type: 'string' },
-          x: { type: 'integer' },
-          y: { type: 'integer' },
-          w: { type: 'integer' },
-          h: { type: 'integer' },
-          action: { type: 'string' },
-          partId: {
-            type: 'string',
-            description:
-              'Optional hardware partId from: thermistor_ntc, ultrasonic_hcsr04, photoresistor_ldr, potentiometer, joystick, push_button, servo_sg90, dc_motor, active_buzzer, passive_buzzer, rgb_led, red_led, green_led, blue_led, led_bar, lcd1602_i2c, seg7_display, wifi_client, http_client, mqtt_client, ble_gatt, or empty string.',
-          },
-        },
-        required: ['qtClass', 'label', 'value', 'x', 'y', 'w', 'h', 'action'],
-      },
-    },
-    handlers: {
-      type: 'array',
-      description: '3 to 6 reactive event handlers connecting widgets/sensors to Lisp actions, live UI widget updates, and 6NF state writes.',
-      items: {
-        type: 'object',
-        properties: {
-          label: { type: 'string' },
-          widgetIndex: { type: 'integer', description: '0-based index into widgets array, or -1 for system.' },
-          event: { type: 'string', description: 'One of: onClick, onChange, onToggle, onTick, onBoot, onDbCommit.' },
-          fromState: { type: 'string' },
-          targetState: { type: 'string' },
-          rawExpr: { type: 'string', description: 'Runnable CQNL Lisp expression encoding real domain logic (e.g. cursor wrap, turn flip, threshold compare, score math) ending in (emit ...).' },
-          targetWidgetIndex: { type: 'integer', description: 'Optional 0-based index into widgets array to mutate when this handler fires.' },
-          targetValue: { type: 'string', description: 'Optional new display/state value to write into targetWidgetIndex.' },
-          dbEntityType: { type: 'string', description: 'Optional 6NF entityType to persist on fire (identifier-safe).' },
-          dbEntityId: { type: 'string', description: 'Optional 6NF entityId to persist on fire (identifier-safe).' },
-          dbAttr: { type: 'string', description: 'Optional 6NF attribute name to persist on fire (identifier-safe).' },
-          dbValue: { type: 'string', description: 'Optional 6NF value string to persist on fire.' },
-        },
-        required: ['label', 'widgetIndex', 'event', 'fromState', 'targetState', 'rawExpr'],
-      },
-    },
-    atoms6nf: {
-      type: 'array',
-      description: '3 to 6 normalized 6NF atomic tuples for the SPIFFS temporal store.',
-      items: {
-        type: 'object',
-        properties: {
-          entityType: { type: 'string' },
-          entityId: { type: 'string' },
-          attr: { type: 'string' },
-          value: { type: 'string' },
-          valueType: { type: 'string', description: 'One of: int, q16, text, bool.' },
-        },
-        required: ['entityType', 'entityId', 'attr', 'value', 'valueType'],
-      },
-    },
-  },
-  required: ['appName', 'summary', 'lispLoop', 'widgets', 'handlers', 'atoms6nf'],
-};
+const SYSTEM_BASE =
+  'You are the CQNL co-author assistant for an ESP32-S3 Studio. ' +
+  'You speak in precise, runnable CQNL Lisp and structured JSON only. ' +
+  'Never invent hardware pins outside the allowed partId set. ' +
+  'Return strictly valid JSON matching the requested schema. No markdown fences.';
 
-const HANDLER_SCHEMA = {
-  type: 'object',
-  properties: {
-    label: { type: 'string' },
-    event: { type: 'string', description: 'One of: onClick, onChange, onToggle, onTick, onBoot, onDbCommit.' },
-    fromState: { type: 'string' },
-    targetState: { type: 'string' },
-    rawExpr: {
-      type: 'string',
-      description: 'Runnable CQNL Lisp expression using (emit ...), arithmetic (+ - * /), or (if cond a b).',
-    },
-    explanation: { type: 'string' },
-  },
-  required: ['label', 'event', 'fromState', 'targetState', 'rawExpr', 'explanation'],
-};
+const IDEA_SCHEMA_HINT = `{
+  "appName": "string (2-4 words)",
+  "summary": "one sentence",
+  "lispLoop": "runnable CQNL Lisp with (define ...) (emit ...)",
+  "widgets": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|...", "label": "", "value": "", "x":0, "y":0, "w":0, "h":0, "action": "", "partId": "" }],
+  "handlers": [{ "label": "", "widgetIndex": 0, "event": "onClick|onChange|onTick", "fromState": "", "targetState": "", "rawExpr": "(emit ...)" }],
+  "atoms6nf": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }]
+}`;
 
-const LISP_LOOP_SCHEMA = {
-  type: 'object',
-  properties: {
-    lispCode: {
-      type: 'string',
-      description: 'Runnable CQNL Lisp logic loop using S-expressions with (define ...), (if ...), arithmetic, and (emit ...).',
-    },
-    explanation: { type: 'string' },
-  },
-  required: ['lispCode', 'explanation'],
-};
+const HANDLER_SCHEMA_HINT = `{
+  "label": "",
+  "event": "onClick|onChange|onToggle|onTick|onBoot|onDbCommit",
+  "fromState": "",
+  "targetState": "",
+  "rawExpr": "(emit ...)",
+  "explanation": ""
+}`;
 
-const ATOMS_6NF_SCHEMA = {
-  type: 'object',
-  properties: {
-    atoms: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          entityType: { type: 'string' },
-          entityId: { type: 'string' },
-          attr: { type: 'string' },
-          value: { type: 'string' },
-          valueType: { type: 'string', description: 'One of: int, q16, text, bool.' },
-        },
-        required: ['entityType', 'entityId', 'attr', 'value', 'valueType'],
-      },
-    },
-    explanation: { type: 'string' },
-  },
-  required: ['atoms', 'explanation'],
-};
+const LISP_LOOP_SCHEMA_HINT = `{
+  "lispCode": "runnable CQNL Lisp with (define ...) (if ...) (emit ...)",
+  "explanation": ""
+}`;
 
-function extractStatusAndMessage(err: unknown): { status: number; message: string } {
-  const e = err as { status?: number; code?: number; message?: string };
-  const status = typeof e?.status === 'number' && e.status >= 400 && e.status < 600 ? e.status : 502;
-  const rawMsg = typeof e?.message === 'string' && e.message.trim().length > 0 ? e.message : 'Upstream Gemini request failed.';
-  if (status === 400 || status === 403) {
-    return {
-      status,
-      message: `${rawMsg} Check your GEMINI_API_KEY in Settings > Secrets.`,
-    };
+const ATOMS_6NF_SCHEMA_HINT = `{
+  "atoms": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }],
+  "explanation": ""
+}`;
+
+async function ollamaAvailable(): Promise<boolean> {
+  try {
+    const res = await fetch(`${OLLAMA_BASE}/api/tags`, { signal: AbortSignal.timeout(2000) });
+    return res.ok;
+  } catch {
+    return false;
   }
-  if (status === 429) {
-    return {
-      status,
-      message: 'Quota exhausted (429). Try again shortly or verify billing in Settings > Secrets.',
-    };
+}
+
+function extractJson(text: string): unknown {
+  const trimmed = text.trim();
+  // Prefer fenced block if present
+  const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fence ? fence[1].trim() : trimmed;
+  // Find outermost object/array
+  const startObj = candidate.indexOf('{');
+  const startArr = candidate.indexOf('[');
+  let start = -1;
+  if (startObj >= 0 && (startArr < 0 || startObj < startArr)) start = startObj;
+  else if (startArr >= 0) start = startArr;
+  if (start < 0) throw new Error('No JSON object/array found in model output.');
+  const slice = candidate.slice(start);
+  // Try progressive parse from end
+  for (let end = slice.length; end > 0; end--) {
+    try {
+      return JSON.parse(slice.slice(0, end));
+    } catch {
+      /* keep shrinking */
+    }
   }
-  return { status, message: rawMsg };
+  throw new Error('Failed to parse JSON from model output.');
+}
+
+async function callOllama(system: string, user: string): Promise<string> {
+  const res = await fetch(`${OLLAMA_BASE}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: OLLAMA_MODEL,
+      stream: false,
+      format: 'json',
+      options: {
+        temperature: 0.2,
+        num_predict: 2048,
+      },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw Object.assign(new Error(`Ollama error ${res.status}: ${body.slice(0, 300)}`), {
+      status: res.status >= 400 && res.status < 600 ? res.status : 502,
+    });
+  }
+
+  const payload = (await res.json()) as {
+    message?: { content?: string };
+    response?: string;
+  };
+  const text = payload.message?.content ?? payload.response ?? '';
+  if (!text.trim()) {
+    throw Object.assign(new Error('Ollama returned an empty response.'), { status: 502 });
+  }
+  return text;
 }
 
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, aiConfigured: Boolean(createAiClient()) });
+  app.get('/api/health', async (_req, res) => {
+    const up = await ollamaAvailable();
+    res.json({
+      ok: true,
+      aiConfigured: up,
+      provider: 'ollama',
+      model: OLLAMA_MODEL,
+      base: OLLAMA_BASE,
+    });
   });
 
   app.post('/api/mc5d/ai-assist', async (req, res) => {
     const body = req.body as {
       mode?: AiAssistMode;
       prompt?: string;
-      context?: {
-        appName?: string;
-        chip?: string;
-        profile?: string;
-        widgets?: Array<{ id: string; qtClass: string; label: string; partId?: string }>;
-        activeBlock?: string;
-        currentLisp?: string;
-        atomCount?: number;
-      };
+      context?: Record<string, unknown>;
     };
 
-    const mode = body?.mode;
-    const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
-    if (!mode || !['idea', 'handler', 'lisp_loop', '6nf'].includes(mode)) {
-      res.status(400).json({ error: 'Invalid mode. Expected idea, handler, lisp_loop, or 6nf.' });
-      return;
-    }
+    const mode: AiAssistMode =
+      body.mode === 'handler' || body.mode === 'lisp_loop' || body.mode === '6nf' || body.mode === 'idea'
+        ? body.mode
+        : 'idea';
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt) {
-      res.status(400).json({ error: 'Please enter a prompt describing what you want to build.' });
+      res.status(400).json({ error: 'prompt is required' });
       return;
     }
 
-    const ai = createAiClient();
-    if (!ai) {
+    if (!(await ollamaAvailable())) {
       res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured. Add it in Settings > Secrets to enable AI assistance.',
+        error: `Ollama is not reachable at ${OLLAMA_BASE}. Start it with: ollama serve`,
       });
       return;
     }
 
-    const ctx = body?.context ?? {};
-    const ctxSummary = JSON.stringify({
-      appName: ctx.appName ?? 'ESP32 App',
-      chip: ctx.chip ?? 's3',
-      profile: ctx.profile ?? 'st7789_240',
-      widgetCount: ctx.widgets?.length ?? 0,
-      widgets: (ctx.widgets ?? []).slice(0, 12),
-      activeBlock: ctx.activeBlock ?? 'HWA',
-      atomCount: ctx.atomCount ?? 0,
-      currentLisp: ctx.currentLisp?.slice(0, 600) ?? '',
-    });
+    const ctx = body.context ?? {};
+    const ctxSummary = JSON.stringify(ctx).slice(0, 1200);
 
-    const systemBase =
-      'You are an embedded ESP32 engineer inside the Minecraft 5D IDE using the CQNL / EBBE / 4dOS paradigm: ' +
-      '(. asm (. lisp ())) where every block is either HWA or (). ' +
-      'All Lisp expressions must be minimal, integer-safe, parenthesized S-expressions runnable on a small VM using only ' +
-      'define, if, emit, +, -, *, /, =, <, >, and literals (no macros, no lambdas, no strings inside math). ' +
-      'For 6NF atoms, decompose every fact into irreducible (entityType, entityId, attr, value, valueType) rows with ' +
-      'identifier-safe entityType/entityId/attr names (letters, digits, underscore only) and zero NULLs. ' +
-      'Return strictly valid JSON matching the schema.';
-
-    let schema: Record<string, unknown> = IDEA_SCHEMA;
+    let schemaHint = IDEA_SCHEMA_HINT;
     let userInput = '';
 
     if (mode === 'idea') {
-      schema = IDEA_SCHEMA;
+      schemaHint = IDEA_SCHEMA_HINT;
       userInput =
-        `Design a complete, closed-loop ESP32 application for this idea: "${prompt}".\nCurrent context: ${ctxSummary}\n` +
-        `Wire all layers deeply: practical non-overlapping 240x240 Qt<T> widgets (use QDial for circular dial controls, QLCDNumber/QLabel for readouts, QPushButton for confirm/reset), real hardware partIds from the schema, multi-step FSM handlers that set targetWidgetIndex/targetValue AND write 6NF state (dbEntityType/dbEntityId/dbAttr/dbValue), a runnable multi-line CQNL Lisp logic loop reflecting the app rules, and complete normalized 6NF initial state atoms (e.g. board cells, turn, score, mode, thresholds).`;
+        `Design a complete CQNL ESP32 app idea for: "${prompt}".\n` +
+        `Current context: ${ctxSummary}\n` +
+        `Wire widgets, handlers, lispLoop, and 6NF atoms.\n` +
+        `Respond with JSON only matching this shape:\n${schemaHint}`;
     } else if (mode === 'handler') {
-      schema = HANDLER_SCHEMA;
-      userInput = `Design one reactive CQNL Lisp handler for this request: "${prompt}".\nCurrent context: ${ctxSummary}\nKeep rawExpr clean and runnable on the integer VM, e.g. (emit (+ 20 22)) or (emit (if (> 25 22) 1 0)).`;
+      schemaHint = HANDLER_SCHEMA_HINT;
+      userInput =
+        `Design one reactive CQNL Lisp handler for: "${prompt}".\n` +
+        `Current context: ${ctxSummary}\n` +
+        `Keep rawExpr clean and runnable, e.g. (emit (+ 20 22)).\n` +
+        `Respond with JSON only matching this shape:\n${schemaHint}`;
     } else if (mode === 'lisp_loop') {
-      schema = LISP_LOOP_SCHEMA;
-      userInput = `Design a concise, runnable CQNL Lisp logic loop for this request: "${prompt}".\nCurrent context: ${ctxSummary}\nUse valid top-level S-expressions with (define ...) and (emit ...).`;
+      schemaHint = LISP_LOOP_SCHEMA_HINT;
+      userInput =
+        `Design a concise runnable CQNL Lisp logic loop for: "${prompt}".\n` +
+        `Current context: ${ctxSummary}\n` +
+        `Use (define ...) (if ...) arithmetic and (emit ...).\n` +
+        `Respond with JSON only matching this shape:\n${schemaHint}`;
     } else {
-      schema = ATOMS_6NF_SCHEMA;
-      userInput = `Generate 4 to 8 normalized 6NF atomic tuples for this request: "${prompt}".\nCurrent context: ${ctxSummary}\nUse identifier-safe entityType, entityId, and attr fields.`;
+      schemaHint = ATOMS_6NF_SCHEMA_HINT;
+      userInput =
+        `Generate 4 to 8 normalized 6NF atomic tuples for: "${prompt}".\n` +
+        `Current context: ${ctxSummary}\n` +
+        `Respond with JSON only matching this shape:\n${schemaHint}`;
     }
 
     try {
-      const interaction = await ai.interactions.create({
-        model: MODEL_NAME,
-        system_instruction: systemBase,
-        input: userInput,
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema,
-        },
-      });
-
-      const text = interaction.output_text?.trim();
-      if (!text) {
-        res.status(502).json({ error: 'Gemini returned an empty response.' });
-        return;
-      }
-
+      const text = await callOllama(SYSTEM_BASE, userInput);
       let parsed: unknown;
       try {
-        parsed = JSON.parse(text);
-      } catch {
-        res.status(502).json({ error: 'Gemini returned non-JSON output.', raw: text.slice(0, 400) });
+        parsed = extractJson(text);
+      } catch (e) {
+        res.status(502).json({
+          error: 'Ollama returned non-JSON output.',
+          raw: text.slice(0, 400),
+          detail: e instanceof Error ? e.message : String(e),
+        });
         return;
       }
-
-      res.json({ ok: true, mode, model: MODEL_NAME, data: parsed });
+      res.json({ ok: true, mode, model: OLLAMA_MODEL, data: parsed });
     } catch (err) {
-      const { status, message } = extractStatusAndMessage(err);
-      res.status(status).json({ error: message });
+      const e = err as { status?: number; message?: string };
+      const status = typeof e.status === 'number' ? e.status : 502;
+      res.status(status).json({
+        error: e.message || 'Ollama request failed.',
+      });
     }
   });
 
@@ -301,7 +234,8 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Minecraft 5D IDE server running on http://localhost:${PORT}`);
+    console.log(`CQNL Studio (Ollama) running on http://localhost:${PORT}`);
+    console.log(`  model=${OLLAMA_MODEL}  base=${OLLAMA_BASE}`);
   });
 }
 
