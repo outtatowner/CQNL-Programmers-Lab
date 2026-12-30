@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   Cpu,
-  ExternalLink,
   Image as ImageIcon,
   Layers,
   LayoutTemplate,
@@ -106,7 +105,7 @@ export function FreenoveKitPanel({
             <div className="flex items-center gap-2">
               <Wrench className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Freenove ESP32-S3 Starter Kit (FNK0082 / FNK0083)
+                ESP32-S3 Sensor &amp; Actuator Lab Kit
               </h2>
             </div>
             <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
@@ -152,15 +151,6 @@ export function FreenoveKitPanel({
                 <span>{showPartsSheet ? 'Hide Parts Sheet' : 'Parts Sheet'}</span>
               </button>
 
-              <a
-                href={FREENOVE_MEDIA_ASSETS.docsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 whitespace-nowrap px-2 py-1.5 text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
-              >
-                <span>FNK0082 Docs</span>
-                <ExternalLink className="h-3 w-3" />
-              </a>
             </div>
           </div>
 
@@ -168,13 +158,13 @@ export function FreenoveKitPanel({
             {overviewMissing ? (
               <div className="flex aspect-square max-h-[180px] w-full flex-col items-center justify-center gap-1.5 p-3 text-center text-xs text-slate-500 dark:text-slate-400">
                 <Cpu className="h-7 w-7 text-sky-500" />
-                <span className="font-mono text-[11px] font-semibold">FNK0082 / FNK0083</span>
+                <span className="font-mono text-[11px] font-semibold">ESP32-S3 Lab Kit</span>
                 <span className="text-[10px]">Kit overview photo unavailable offline</span>
               </div>
             ) : (
               <img
                 src={FREENOVE_MEDIA_ASSETS.overview}
-                alt="Freenove ESP32-S3 Starter Kit overview showing WROOM CAM board, LCD1602, ultrasonic sensor, joystick, servo, motor, buzzers, and breadboard"
+                alt="ESP32-S3 sensor and actuator lab kit overview showing camera board, LCD1602, ultrasonic sensor, joystick, servo, motor, buzzers, and breadboard"
                 className="aspect-square max-h-[180px] w-full object-contain bg-white p-1"
                 onError={() => setOverviewMissing(true)}
               />
@@ -186,7 +176,7 @@ export function FreenoveKitPanel({
           <div className="border-t border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0F17]">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                Itemized Parts Sheet (FNK0083.PT01)
+                Itemized Parts Sheet
               </span>
               <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                 Exact kit quantities included
@@ -201,7 +191,7 @@ export function FreenoveKitPanel({
               ) : (
                 <img
                   src={FREENOVE_MEDIA_ASSETS.partsSheet}
-                  alt="Freenove ESP32-S3 kit itemized parts checklist with exact quantities"
+                  alt="ESP32-S3 lab kit itemized parts checklist with exact quantities"
                   className="mx-auto max-h-[540px] w-full object-contain bg-white p-2"
                   onError={() => setPartsSheetMissing(true)}
                 />
@@ -446,7 +436,7 @@ export function FreenoveKitPanel({
                 value={partSearch}
                 onChange={(e) => setPartSearch(e.target.value)}
                 placeholder="Search sensors, pins, ICs..."
-                aria-label="Search Freenove kit parts"
+                aria-label="Search lab kit parts"
                 className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
               />
             </label>

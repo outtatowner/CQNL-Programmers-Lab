@@ -166,7 +166,7 @@ describe('CQNL_NET_A|B Dual-Node Protocol, Framing & Loadable Project Bundles', 
       const quorum = evaluateEpocQuorum(bundle.epocPlanet);
       assert.equal(quorum.status, 'QUORUM_MET');
 
-      // 6. UML 2.x model compiles with 0 errors and all Corriveau invariants passing
+      // 6. UML 2.x model compiles with 0 errors and all Design-by-Contract invariants passing
       const umlRes = compileUmlToScheme(bundle.umlModel, bundle.config);
       assert.equal(umlRes.compileError, null);
       assert.equal(umlRes.vmError, null);

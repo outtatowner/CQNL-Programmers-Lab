@@ -1,7 +1,7 @@
 /**
  * Pure-logic Recursive HWA ASM/Lisp Flow Engine
  *
- * Models the ground floor of Minecraft 5D as the live `(. asm (. lisp ())))`
+ * Models the ground floor of Voxel 5D as the live `(. asm (. lisp ())))`
  * flow for the root HWA AND every included HWA (voxel epochs, Qt<T> widgets,
  * Sensor bindings, reactive Lisp Handlers, and HWA[] cons cells).
  *
@@ -350,13 +350,13 @@ export function buildRecursiveHwaFlow(input: HwaRecursiveFlowInput): HwaFlowNode
   return {
     id: rootId,
     shortLabel: 'HWA',
-    title: `HWA := (. HWA (. Minecraft 5d HWA[])) · ${input.appName || '()'}`,
+    title: `HWA := (. HWA (. Voxel 5D HWA[])) · ${input.appName || '()'}`,
     kind: 'root',
     accentHex: '#10B981',
     badge: 'ROOT',
     lispLines: [
       `(. asm (. lisp ()))`,
-      `(define HWA (. HWA (. Minecraft 5d HWA[])))`,
+      `(define HWA (. HWA (. Voxel 5D HWA[])))`,
       `; Qt<T>:${qtWidgets.length} · Sensors:${sensorWidgets.length} · Handlers:${input.handlers.length}`,
       `; Epochs: CQNL · EBBE · 4dOS · EPOC`,
     ],
@@ -394,3 +394,69 @@ export function resolveFlowPath(
 
   return { trail, active: current };
 }
+
+/**
+ * Count meaningful expandable children (including the terminal () ground node).
+ */
+export function getFlowChildCount(node: HwaFlowNode | null | undefined): number {
+  if (!node || node.isTerminalOrigin) return 0;
+  return node.children.length;
+}
+
+/**
+ * Find the exact node ID trail from `root` to `targetId`.
+ */
+export function findFlowNodePathById(root: HwaFlowNode, targetId: string): string[] | null {
+  if (root.id === targetId) return [root.id];
+  for (const child of root.children) {
+    const sub = findFlowNodePathById(child, targetId);
+    if (sub) return [root.id, ...sub];
+  }
+  return null;
+}
+
+/**
+ * Map a Studio 5D voxel coordinate / blockId / holon metadata to the matching
+ * recursive `HwaFlowNode` and its drill-in path so users can "explode" directly
+ * into any block that contains children.
+ */
+export function resolveFlowNodeForVoxel(
+  root: HwaFlowNode,
+  coord: { t: 0 | 1 | 2 | 3; x: number; y: number; z: number; blockId: number },
+  holon?: { linkedWidgetId?: string; linkedHandlerId?: string; group?: string }
+): { node: HwaFlowNode; pathIds: string[]; nonOriginChildren: number } | null {
+  const candidates: string[] = [];
+
+  if (holon?.linkedWidgetId) {
+    candidates.push(`HWA::qt_group::w_${holon.linkedWidgetId}`);
+    candidates.push(`HWA::sensor_group::w_${holon.linkedWidgetId}`);
+  }
+  if (holon?.linkedHandlerId) {
+    candidates.push(`HWA::handler_group::h_${holon.linkedHandlerId}`);
+  }
+  if (holon?.group === 'sensor') candidates.push('HWA::sensor_group');
+  if (holon?.group === 'ui') candidates.push('HWA::qt_group');
+  if (holon?.group === 'lisp') candidates.push('HWA::handler_group');
+
+  // Block-type semantic mapping (VOXEL_PALETTE: 1=(), 2=Qt<T>, 3=Lisp, 4=ASM, 5=6NF, 6=T*)
+  if (coord.blockId === 2) candidates.push('HWA::qt_group');
+  if (coord.blockId === 3) candidates.push('HWA::handler_group');
+  if (coord.blockId === 6) candidates.push(root.id);
+  candidates.push(`HWA::t_${coord.t}`);
+  candidates.push(root.id);
+
+  for (const cid of candidates) {
+    const path = findFlowNodePathById(root, cid);
+    if (!path) continue;
+    const { active } = resolveFlowPath(root, path);
+    if (active.children.length > 0) {
+      return {
+        node: active,
+        pathIds: path,
+        nonOriginChildren: active.children.filter((c) => !c.isTerminalOrigin).length,
+      };
+    }
+  }
+  return null;
+}
+

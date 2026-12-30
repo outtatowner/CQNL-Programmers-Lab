@@ -44,7 +44,7 @@ const CODE_TABS: Array<{ id: CodeViewTab; label: string; lang: CodeLang }> = [
   { id: 'cqnl', label: 'CQNL Static', lang: 'lisp' },
   { id: 'asm', label: 'ASM', lang: 'asm' },
   { id: 'epoc_cpp', label: 'EPOC 44:16:4', lang: 'cpp' },
-  { id: 'perl5005', label: 'Perl 5.005', lang: 'plain' },
+  { id: 'perl5005', label: 'Wire Bridge', lang: 'plain' },
 ];
 
 const STEREOTYPES: UmlStereotype[] = [
@@ -274,8 +274,8 @@ export function UmlSchemeStudio({
           <div className="flex flex-wrap items-center gap-1">
             {(
               [
-                { id: 'sat_net', label: "Sat-Net Quorum ('99→'26)" },
-                { id: 'eclipse_scheme', label: 'Eclipse Scheme AST' },
+                { id: 'sat_net', label: 'Quorum Mesh Link' },
+                { id: 'eclipse_scheme', label: 'Scheme AST Model' },
                 { id: 'reactor_fsm', label: 'Thermal FSM' },
               ] as const
             ).map((p) => (
@@ -636,7 +636,7 @@ export function UmlSchemeStudio({
                         ))}
                       </div>
 
-                      {/* Compartment 3: Operations & Corriveau Invariants */}
+                      {/* Compartment 3: Operations & Contract Invariants */}
                       <div className="flex flex-col gap-0.5 px-2 py-1 font-mono text-[10px]">
                         {cls.operations.map((op, idx) => (
                           <div
@@ -708,7 +708,7 @@ export function UmlSchemeStudio({
           <div className="grid gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 sm:grid-cols-2 dark:border-slate-800 dark:bg-[#0B0F17]">
             <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0F141F]">
               <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                1999 Single-Threaded R5RS Closures
+                Dynamic Single-Core Closure Scheme
               </div>
               <div className="mt-0.5 font-mono text-[11px] text-slate-700 tabular-nums dark:text-slate-300">
                 {(compiled.benchmark.legacy1999HeapBytes / 1024).toFixed(1)} KB heap ·{' '}
@@ -821,7 +821,7 @@ export function UmlSchemeStudio({
                 </div>
               </div>
 
-              {/* Editable Attributes (tweak values live to test Corriveau invariants!) */}
+              {/* Editable Attributes (tweak values live to test contract invariants!) */}
               <div className="mt-2 grid gap-2 sm:grid-cols-2">
                 <div className="flex min-w-0 flex-col gap-1">
                   <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
@@ -848,7 +848,7 @@ export function UmlSchemeStudio({
                   ))}
                 </div>
 
-                {/* Executable Corriveau Invariants */}
+                {/* Executable Contract Invariants */}
                 <div className="flex min-w-0 flex-col gap-1">
                   <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                     Executable Contracts (inv)

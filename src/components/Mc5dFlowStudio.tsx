@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowUp,
   BookOpen,
   Box,
@@ -9,6 +10,7 @@ import {
   Cpu,
   Database,
   Download,
+  Expand,
   ExternalLink,
   FolderArchive,
   FolderOpen,
@@ -23,7 +25,9 @@ import {
   LayoutTemplate,
   Loader2,
   Maximize2,
+  Monitor,
   Moon,
+  MousePointer2,
   PenTool,
   Play,
   Radio,
@@ -47,8 +51,16 @@ import {
 import { getNativeBindingForPart } from '../engine/cqnl_native';
 import type { Datastore6nfDiskState, Datastore6nfValueType } from '../engine/datastore_6nf';
 import type { HwaConsStore } from '../engine/hwa_cons';
-import { buildRecursiveHwaFlow, resolveFlowPath } from '../engine/hwa_recursive_flow';
+import type { Fb0FrameData, LiveLogicSummary } from '../engine/esp32_ide';
+import type { Fb1FrameData, FbBindTarget } from '../engine/qt_fb1';
+import {
+  buildRecursiveHwaFlow,
+  resolveFlowNodeForVoxel,
+  resolveFlowPath,
+} from '../engine/hwa_recursive_flow';
 import type { IdeMc5dTab } from '../engine/ide_mc5d_map';
+import { NerdyAppHeaderExpr } from './NerdyAppHeaderExpr';
+import { StudioScopeNavBar } from './StudioScopeNavBar';
 import { compileLispToAsm, formatValue } from '../engine/lisp';
 import type { QtLispHandler, HandlerEventType } from '../engine/lisp_handlers';
 import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
@@ -73,6 +85,8 @@ import type { CalcOp } from '../engine/ui_hwa';
 import { assemble, createInitialVMState, runVM, stepVM } from '../engine/vm';
 import type { VMState } from '../engine/types';
 import {
+  applyPhysicalSupport,
+  applyTautologySeal,
   evaluatePhysicalResolution,
   evaluateTautologicalResolution,
   getHolonAt,
@@ -86,6 +100,18 @@ import {
   type VoxelBlockId,
   type VoxelWorld,
 } from '../engine/voxel_world';
+import type { QuadbitLattice5D } from '../engine/quadbit_5d';
+import {
+  buildInternal5dWorldForNode,
+  clampInspectorWidth,
+  findInternalChildAtCoord,
+  INSPECTOR_DEFAULT_WIDTH,
+  INSPECTOR_MAX_WIDTH,
+  INSPECTOR_MIN_WIDTH,
+  resolveBlockDoubleClick,
+  type SelectedBlockCoord,
+  type StudioInteractionMode,
+} from '../engine/mc5d_block_space';
 import {
   buildHolonOnChangeHandler,
   createHolonBlockMeta,
@@ -102,7 +128,9 @@ import { BlockInternalsModal } from './BlockInternalsModal';
 import { HolonToolboxDrawer } from './HolonToolboxDrawer';
 import { ManifoldBackdrop5d } from './ManifoldBackdrop5d';
 import { QtAppSurface } from './QtAppSurface';
-import { StudioCodePane } from './StudioCodePane';
+import { DevFbPreviewModal } from './DevFbPreviewModal';
+import { StudioBlockInspectorTab } from './StudioBlockInspectorTab';
+import { StudioMc5dCodeDeck, type StudioCodeSubTab } from './StudioMc5dCodeDeck';
 import { VoxelMinecraftStage, type VoxelViewMode } from './VoxelMinecraftStage';
 
 export interface Mc5dFlowStudioProps {
@@ -159,38 +187,98 @@ export interface Mc5dFlowStudioProps {
   onCalcEquals: () => void;
   onCustomLispEval: (expr: string, output: string[], error: string | null) => void;
   onDownloadZip: () => void;
-  onOpenIdeTab: (tab: IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet') => void;
+  onOpenIdeTab: (tab: IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope') => void;
   onNavigateSuite: (tab: Exclude<ActiveTab, 'esp32ide'>) => void;
   onOpenProjectsModal: () => void;
   onOpenSerialModal: () => void;
+  fb0Frame?: Fb0FrameData;
+  fb1Frame?: Fb1FrameData;
+  fbBindTarget?: FbBindTarget;
+  onChangeBindTarget?: (next: FbBindTarget) => void;
+  liveSummary?: LiveLogicSummary;
+  onStepEpoch?: () => void;
+  quadbitLattice?: QuadbitLattice5D;
+  onSyncToQuadbit?: (nextLattice: QuadbitLattice5D) => void;
 }
 
-const IDE_PANEL_LAUNCHERS: ReadonlyArray<{
-  id: IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet';
-  label: string;
-  icon: typeof Box;
-}> = [
-  { id: 'cqnlnet', label: 'CQNL_NET A|B', icon: Radio },
-  { id: 'uml', label: 'UML→Scheme', icon: GitBranch },
-  { id: 'epoc', label: 'EPOC', icon: Globe2 },
-  { id: 'voxel', label: 'Minecraft 5D', icon: Box },
-  { id: 'quadbit5d', label: '5D→1D', icon: Grid3X3 },
-  { id: 'narrative', label: '3D+t', icon: Compass },
-  { id: 'sketch', label: 'Napkin', icon: PenTool },
-  { id: 'hwa', label: 'HWA Edit', icon: Sparkles },
-  { id: 'tensor', label: '5D 3D', icon: Box },
-  { id: 'idea', label: 'Idea', icon: Sparkles },
-  { id: 'wysiwyg', label: 'Qt<T>', icon: LayoutTemplate },
-  { id: 'handlers', label: 'FSM', icon: Workflow },
-  { id: 'logic', label: 'Code', icon: Code2 },
-  { id: 'debug', label: 'VM', icon: Bug },
-  { id: 'trace', label: 'Sim', icon: Cpu },
-  { id: 'kit', label: 'Kit', icon: Wrench },
-  { id: 'http', label: 'HTTP / fb1', icon: Globe },
-  { id: 'datastore', label: '6NF', icon: HardDrive },
-  { id: 'library', label: 'QT<T> Lib', icon: Layers },
-  { id: 'package', label: 'ZIP', icon: FolderArchive },
-  { id: 'guide', label: 'Guide', icon: GraduationCap },
+type StudioPanelTarget = IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope';
+
+interface StudioPanelGroup {
+  id: string;
+  title: string;
+  subtitle: string;
+  items: ReadonlyArray<{
+    id: StudioPanelTarget;
+    label: string;
+    icon: typeof Box;
+  }>;
+}
+
+const IDE_PANEL_GROUPS: ReadonlyArray<StudioPanelGroup> = [
+  {
+    id: 'modeling',
+    title: 'Analysis & Modeling',
+    subtitle: 'Specification, sketching & spatial architecture',
+    items: [
+      { id: 'uml', label: 'UML→Scheme', icon: GitBranch },
+      { id: 'sketch', label: 'Napkin', icon: PenTool },
+      { id: 'idea', label: 'Idea', icon: Sparkles },
+      { id: 'tensor', label: '5D 3D', icon: Box },
+    ],
+  },
+  {
+    id: 'ui_io',
+    title: 'Interface & Peripherals',
+    subtitle: 'UI synthesis, board kits & framebuffer HTTP',
+    items: [
+      { id: 'wysiwyg', label: 'Qt<T>', icon: LayoutTemplate },
+      { id: 'library', label: 'QT<T> Lib', icon: Layers },
+      { id: 'kit', label: 'Lab Kit', icon: Wrench },
+      { id: 'http', label: 'HTTP / fb1', icon: Globe },
+    ],
+  },
+  {
+    id: 'language',
+    title: 'Language & Runtime',
+    subtitle: 'Source code, FSM rules, HWA & execution worlds',
+    items: [
+      { id: 'logic', label: 'Code', icon: Code2 },
+      { id: 'handlers', label: 'FSM', icon: Workflow },
+      { id: 'hwa', label: 'HWA Edit', icon: Sparkles },
+      { id: 'epoc', label: 'EPOC', icon: Globe2 },
+      { id: 'voxel', label: 'Voxel 5D', icon: Box },
+    ],
+  },
+  {
+    id: 'data',
+    title: 'Data & Storage',
+    subtitle: 'Relational atoms & dimensional memory layout',
+    items: [
+      { id: 'datastore', label: '6NF', icon: HardDrive },
+      { id: 'quadbit5d', label: '5D→1D', icon: Grid3X3 },
+    ],
+  },
+  {
+    id: 'diagnostics',
+    title: 'Verification & Diagnostics',
+    subtitle: 'Oscilloscope, VM stepper, simulator & mesh proofs',
+    items: [
+      { id: 'oscilloscope', label: 'Scope 5D→()', icon: Activity },
+      { id: 'debug', label: 'VM', icon: Bug },
+      { id: 'trace', label: 'Sim', icon: Cpu },
+      { id: 'narrative', label: '3D+t', icon: Compass },
+      { id: 'cqnlnet', label: 'CQNL_NET A|B', icon: Radio },
+    ],
+  },
+  {
+    id: 'distribution',
+    title: 'Distribution & Reference',
+    subtitle: 'Firmware packaging & lab curriculum',
+    items: [
+      { id: 'package', label: 'ZIP', icon: FolderArchive },
+      { id: 'guide', label: 'Labs', icon: GraduationCap },
+    ],
+  },
 ];
 
 export function Mc5dFlowStudio({
@@ -245,13 +333,24 @@ export function Mc5dFlowStudio({
   onNavigateSuite,
   onOpenProjectsModal,
   onOpenSerialModal,
+  fb0Frame,
+  fb1Frame,
+  fbBindTarget,
+  onChangeBindTarget,
+  liveSummary,
+  onStepEpoch,
+  onSyncToQuadbit,
 }: Mc5dFlowStudioProps) {
   const [studioMode, setStudioMode] = useState<StudioMode>('idea');
-  const [dockTab, setDockTab] = useState<StudioDockTab>('code');
-  const [codeLang, setCodeLang] = useState<'lisp' | 'asm' | '6nf'>('lisp');
+  const [dockTab, setDockTab] = useState<'block' | StudioDockTab>('code');
+  const [codeSubTab, setCodeSubTab] = useState<StudioCodeSubTab>('lisp');
   const [activeT, setActiveT] = useState<0 | 1 | 2 | 3>(0);
   const [viewMode, setViewMode] = useState<VoxelViewMode>('strata4d');
+  const [interactionMode, setInteractionMode] = useState<StudioInteractionMode>('select');
   const [selectedTool, setSelectedTool] = useState<VoxelBlockId>(2);
+  const [selectedBlock, setSelectedBlock] = useState<SelectedBlockCoord | null>(null);
+  const [inspectorWidth, setInspectorWidth] = useState<number>(INSPECTOR_DEFAULT_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
   const [showOverlays, setShowOverlays] = useState(true);
   const [showTubes, setShowTubes] = useState(true);
   const [showAllLabels, setShowAllLabels] = useState(false);
@@ -266,6 +365,7 @@ export function Mc5dFlowStudio({
   const [flowPath, setFlowPath] = useState<string[]>([]);
   const [explodedBlock, setExplodedBlock] = useState<ExplodedBlockCoord | null>(null);
   const [panelsOpen, setPanelsOpen] = useState(false);
+  const [fbModalOpen, setFbModalOpen] = useState(false);
 
   const [ideaInput, setIdeaInput] = useState('');
   const [aiBusy, setAiBusy] = useState<'idea' | 'handler' | 'lisp_loop' | '6nf' | null>(null);
@@ -342,17 +442,20 @@ export function Mc5dFlowStudio({
         return;
       }
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === '0' || e.key === 's' || e.key === 'S' || e.key === 'v' || e.key === 'V') {
+        setInteractionMode('select');
+        setActiveHolonBrush(null);
+        return;
+      }
       if (e.key >= '1' && e.key <= '7') {
         const blockId = (Number(e.key) - 1) as VoxelBlockId;
         setSelectedTool(blockId);
+        setInteractionMode('build');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleSwitchMode, panelsOpen, studioMode]);
-
-  const physicalReport = useMemo(() => evaluatePhysicalResolution(world, config), [world, config]);
-  const tautReport = useMemo(() => evaluateTautologicalResolution(world), [world]);
 
   const flowRoot = useMemo(
     () =>
@@ -372,12 +475,109 @@ export function Mc5dFlowStudio({
     [flowRoot, flowPath]
   );
 
+  const isInternalView = flowPath.length > 0;
+  const displayWorld = useMemo(
+    () =>
+      isInternalView
+        ? buildInternal5dWorldForNode(activeFlowNode, world.revision)
+        : world,
+    [isInternalView, activeFlowNode, world]
+  );
+
+  const physicalReport = useMemo(
+    () => evaluatePhysicalResolution(displayWorld, config),
+    [displayWorld, config]
+  );
+  const tautReport = useMemo(
+    () => evaluateTautologicalResolution(displayWorld),
+    [displayWorld]
+  );
+
+  const selectedBlockKey = selectedBlock
+    ? holonCoordKey(selectedBlock.t, selectedBlock.x, selectedBlock.y, selectedBlock.z)
+    : null;
+
+  const selectedMatchedNode = useMemo(() => {
+    if (!selectedBlock) return null;
+    if (isInternalView) {
+      return findInternalChildAtCoord(
+        activeFlowNode,
+        selectedBlock.t,
+        selectedBlock.x,
+        selectedBlock.y,
+        selectedBlock.z
+      );
+    }
+    const holonMeta = getHolonAt(
+      world,
+      selectedBlock.t,
+      selectedBlock.x,
+      selectedBlock.y,
+      selectedBlock.z
+    );
+    return resolveFlowNodeForVoxel(flowRoot, selectedBlock, holonMeta)?.node ?? null;
+  }, [selectedBlock, isInternalView, activeFlowNode, world, flowRoot]);
+
+  const handleEnterBlockCoord = useCallback(
+    (coord: SelectedBlockCoord) => {
+      const holonMeta = !isInternalView
+        ? getHolonAt(world, coord.t, coord.x, coord.y, coord.z)
+        : undefined;
+      const res = resolveBlockDoubleClick({
+        coord,
+        flowRoot,
+        activeNode: activeFlowNode,
+        activePathIds: flowTrail.map((n) => n.id),
+        holon: holonMeta,
+        isInternalView,
+      });
+      if (res.action === 'drill_in') {
+        setFlowPath(res.pathIds.slice(1));
+        if (res.node.epochT !== undefined) setActiveT(res.node.epochT);
+        setSelectedBlock(null);
+        setSelectedHolonCoord(null);
+        setDockTab('block');
+      } else {
+        setExplodedBlock(coord);
+      }
+    },
+    [isInternalView, world, flowRoot, activeFlowNode, flowTrail]
+  );
+
+  const handleResizePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const target = e.currentTarget;
+      target.setPointerCapture(e.pointerId);
+      setIsResizing(true);
+      const startX = e.clientX;
+      const startWidth = inspectorWidth;
+
+      const onMove = (ev: PointerEvent) => {
+        const delta = startX - ev.clientX;
+        setInspectorWidth(clampInspectorWidth(startWidth + delta, window.innerWidth));
+      };
+      const onUp = () => {
+        setIsResizing(false);
+        target.releasePointerCapture(e.pointerId);
+        target.removeEventListener('pointermove', onMove);
+        target.removeEventListener('pointerup', onUp);
+        target.removeEventListener('pointercancel', onUp);
+      };
+      target.addEventListener('pointermove', onMove);
+      target.addEventListener('pointerup', onUp);
+      target.addEventListener('pointercancel', onUp);
+    },
+    [inspectorWidth]
+  );
+
   const handleDrillFlowNode = useCallback(
     (nodeId: string) => {
       if (nodeId === activeFlowNode.id) return;
       const trailIdx = flowTrail.findIndex((n) => n.id === nodeId);
       if (trailIdx >= 0) {
         setFlowPath(flowTrail.slice(1, trailIdx + 1).map((n) => n.id));
+        setSelectedBlock(null);
         const target = flowTrail[trailIdx];
         if (target?.epochT !== undefined) setActiveT(target.epochT);
         return;
@@ -385,6 +585,7 @@ export function Mc5dFlowStudio({
       const child = activeFlowNode.children.find((c) => c.id === nodeId);
       if (child) {
         setFlowPath((prev) => [...prev, child.id]);
+        setSelectedBlock(null);
         if (child.epochT !== undefined) setActiveT(child.epochT);
       }
     },
@@ -527,7 +728,7 @@ export function Mc5dFlowStudio({
             ok: true,
             label: `${bundle.widgets.length} UI · ${snsCount} SNS · ${bundle.handlers.length} HDL`,
           });
-          setCodeLang('lisp');
+          setCodeSubTab('lisp');
           setDockTab('fb1');
         } else if (mode === 'handler') {
           const h = normalizeAiSingleHandler(data, widgets);
@@ -538,7 +739,7 @@ export function Mc5dFlowStudio({
           const code = typeof data.lispCode === 'string' ? data.lispCode.trim() : '';
           if (code) {
             onChangeLispCode(code);
-            setCodeLang('lisp');
+            setCodeSubTab('lisp');
             setDockTab('code');
             setAiNotice({ ok: true, label: 'LISP updated' });
           } else {
@@ -547,7 +748,7 @@ export function Mc5dFlowStudio({
         } else if (mode === '6nf') {
           const atoms = normalizeAiAtoms(data.atoms ?? data.atoms6nf ?? data);
           atoms.forEach((a) => onPutAtom(a));
-          setCodeLang('6nf');
+          setCodeSubTab('6nf');
           setDockTab('code');
           setAiNotice({ ok: atoms.length > 0, label: `+${atoms.length} 6NF` });
         }
@@ -600,11 +801,12 @@ export function Mc5dFlowStudio({
 
   const handleResetClean = () => {
     setFlowPath([]);
+    setSelectedBlock(null);
     setIdeaInput('');
     setAiNotice(null);
     setStudioMode('idea');
     setDockTab('code');
-    setCodeLang('lisp');
+    setCodeSubTab('lisp');
     onResetCleanProject();
   };
 
@@ -636,20 +838,10 @@ export function Mc5dFlowStudio({
         {/* SLIM DESKTOP TOP BAR */}
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/85 px-2.5 py-1.5 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0D121C]/85">
           <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigateSuite('landing')}
-              className="shrink-0 whitespace-nowrap font-mono text-[11px] font-bold tracking-tight text-slate-900 hover:text-sky-600 dark:text-slate-100 dark:hover:text-sky-400"
-            >
-              (. asm (.lisp ()))
-            </button>
-            <span className="h-3.5 w-px bg-slate-200 dark:bg-slate-700" />
-            <input
-              type="text"
-              aria-label="Project title"
-              value={appName}
-              onChange={(e) => onChangeAppName(e.target.value)}
-              className="w-28 rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold text-slate-900 hover:border-slate-300 focus:border-sky-500 focus:bg-white focus:outline-none sm:w-36 dark:text-slate-100 dark:hover:border-slate-700 dark:focus:bg-[#0B0F17]"
+            <NerdyAppHeaderExpr
+              appName={appName}
+              onChangeAppName={onChangeAppName}
+              onClickRoot={() => onNavigateSuite('landing')}
             />
             <select
               aria-label="ESP32 chip"
@@ -694,7 +886,7 @@ export function Mc5dFlowStudio({
                     setDockTab(stage.dockTab);
                     setSelectedTool(stage.recommendedBlockId);
                     if (stage.id === 'test') handleSwitchMode('test');
-                    if (stage.id === 'logic') setCodeLang('lisp');
+                    if (stage.id === 'logic') setCodeSubTab('lisp');
                   }}
                   className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
                     active && studioMode === 'idea' && stage.id !== 'test'
@@ -759,25 +951,17 @@ export function Mc5dFlowStudio({
               <span className="hidden sm:inline">New ()</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => onOpenIdeTab('cqnlnet')}
-              title="Open CQNL_NET_A|B Dual-Node Proof & Stress-Test Example"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-emerald-400/60 bg-emerald-50/90 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
-            >
-              <Radio className="h-3 w-3" />
-              <span className="hidden sm:inline">CQNL_NET A|B</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenIdeTab('uml')}
-              title="Open UML 2.x → Executable Scheme & EPOC 44:16:4 Compiler"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-indigo-300 bg-indigo-50/90 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200 dark:hover:bg-indigo-500/25"
-            >
-              <GitBranch className="h-3 w-3" />
-              <span className="hidden sm:inline">UML→Scheme</span>
-            </button>
+            {fb0Frame && fb1Frame && liveSummary && (
+              <button
+                type="button"
+                onClick={() => setFbModalOpen(true)}
+                title="Quick /dev/fb* UI Validation Preview"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-sky-300 bg-sky-50/90 px-2 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
+              >
+                <Monitor className="h-3 w-3" />
+                <span className="hidden md:inline">/dev/fb*</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -808,10 +992,20 @@ export function Mc5dFlowStudio({
           </div>
         </header>
 
-        {/* 3-ZONE ZERO-SCROLL DESKTOP COCKPIT */}
-        <main className="grid min-h-0 flex-1 gap-2 p-2 lg:grid-cols-[224px_minmax(0,1fr)_348px]">
-          {/* LEFT RAIL: AI Input + Block Palette + Live Counts */}
-          <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto rounded-lg border border-slate-200/80 bg-white/82 p-2.5 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0D121C]/82">
+        {/* Shared Studio 5D (TOOL) <-> Textbook & Teaching Lenses Bar */}
+        <StudioScopeNavBar
+          activeTab="studio"
+          onSelectPrimary={(tab) => {
+            if (tab !== 'studio') onOpenIdeTab(tab);
+          }}
+          onSelectSecondary={(tab) => onOpenIdeTab(tab)}
+          onOpenTextbook={() => onNavigateSuite('book')}
+        />
+
+        {/* 3-ZONE RESIZABLE FULL-HEIGHT DESKTOP COCKPIT */}
+        <main className="flex min-h-0 flex-1 flex-col gap-2 p-2 lg:flex-row lg:items-stretch lg:gap-0">
+          {/* LEFT RAIL: AI Input + Select + Block Palette + Live Counts */}
+          <aside className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto rounded-lg border border-slate-200/80 bg-white/82 p-2.5 backdrop-blur-md lg:mr-2 lg:w-[216px] dark:border-slate-800/80 dark:bg-[#0D121C]/82">
             {/* AI / Idea */}
             <section className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between">
@@ -865,17 +1059,36 @@ export function Mc5dFlowStudio({
 
             <hr className="border-slate-200/80 dark:border-slate-800/80" />
 
-            {/* Block = () / HWA Palette */}
+            {/* Block = () / HWA Palette + First-Class SELECT Tool */}
             <section className="flex flex-col gap-1">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Block = () / HWA
                 </span>
-                <span className="font-mono text-[9.5px] text-slate-400">1–7</span>
+                <span className="font-mono text-[9.5px] text-slate-400">0, 1–7</span>
               </div>
+
+              <button
+                type="button"
+                aria-pressed={interactionMode === 'select'}
+                onClick={() => {
+                  setInteractionMode('select');
+                  setActiveHolonBrush(null);
+                }}
+                className={`flex items-center gap-1.5 rounded border px-1.5 py-1 font-mono text-[10.5px] font-semibold transition-colors ${
+                  interactionMode === 'select'
+                    ? 'border-sky-500 bg-sky-600 text-white shadow-xs dark:bg-sky-500 dark:text-slate-950'
+                    : 'border-slate-200/70 bg-white/80 text-slate-800 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#0B0F17]/70 dark:text-slate-100 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                <MousePointer2 className="h-3.5 w-3.5 shrink-0" />
+                <span>Select</span>
+                <span className="ml-auto font-mono text-[9.5px] opacity-70">S / 0</span>
+              </button>
+
               <div className="flex flex-col gap-1">
                 {VOXEL_PALETTE.map((meta, idx) => {
-                  const active = selectedTool === meta.id;
+                  const active = interactionMode === 'build' && selectedTool === meta.id;
                   const cls = meta.id > 0 ? classifyVoxelBlock(meta.id) : null;
                   return (
                     <div
@@ -888,7 +1101,10 @@ export function Mc5dFlowStudio({
                     >
                       <button
                         type="button"
-                        onClick={() => setSelectedTool(meta.id)}
+                        onClick={() => {
+                          setSelectedTool(meta.id);
+                          setInteractionMode('build');
+                        }}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       >
                         <span
@@ -902,17 +1118,44 @@ export function Mc5dFlowStudio({
                           {idx + 1}
                         </span>
                       </button>
-                      {cls && (
-                        <button
-                          type="button"
-                          onClick={() => openBlockPreviewModal(meta.id)}
-                          aria-label={`Open ${meta.short} modal`}
-                          title={`Explode ${meta.short}`}
-                          className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-700 dark:hover:text-white"
-                        >
-                          <Maximize2 className="h-3 w-3" />
-                        </button>
-                      )}
+                      {cls && (() => {
+                        const match = resolveFlowNodeForVoxel(flowRoot, {
+                          t: activeT,
+                          x: 0,
+                          y: 0,
+                          z: 0,
+                          blockId: meta.id,
+                        });
+                        const hasChildren = Boolean(match && match.node.children.length > 0);
+                        return (
+                          <div className="flex items-center gap-0.5">
+                            {hasChildren && match && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFlowPath(match.pathIds.slice(1));
+                                  if (match.node.epochT !== undefined) setActiveT(match.node.epochT);
+                                  setDockTab('flow');
+                                }}
+                                aria-label={`Explode into ${meta.short} children`}
+                                title={`Explode into ${match.node.shortLabel} (${match.node.children.length} children)`}
+                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-100 dark:text-emerald-400 dark:hover:bg-emerald-500/20"
+                              >
+                                <Expand className="h-3 w-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openBlockPreviewModal(meta.id)}
+                              aria-label={`Open ${meta.short} modal`}
+                              title={`Inspect ${meta.short} internals`}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-700 dark:hover:text-white"
+                            >
+                              <Maximize2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -947,12 +1190,13 @@ export function Mc5dFlowStudio({
           </aside>
 
           {/* CENTER HERO: WYSIWYG Minecraft 5D Stage */}
-          <section className="relative flex min-h-[380px] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-200/80 bg-white/40 backdrop-blur-xs lg:min-h-0 dark:border-slate-800/80 dark:bg-[#0A0E17]/40">
+          <section className="relative flex min-h-[380px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-slate-200/80 bg-white/40 backdrop-blur-xs lg:min-h-0 dark:border-slate-800/80 dark:bg-[#0A0E17]/40">
             <VoxelMinecraftStage
-              world={world}
+              world={displayWorld}
               activeT={activeT}
               viewMode={viewMode}
               selectedTool={selectedTool}
+              interactionMode={interactionMode}
               showGhosts={true}
               showOverlays={showOverlays}
               showTubes={showTubes}
@@ -960,17 +1204,37 @@ export function Mc5dFlowStudio({
               theme={theme}
               physicalReport={physicalReport}
               tautReport={tautReport}
-              epocPlanet={epocPlanet}
+              epocPlanet={isInternalView ? undefined : epocPlanet}
               activeFlowNode={activeFlowNode}
               flowTrail={flowTrail}
               selectedHolonKey={selectedHolonKey}
+              selectedBlockKey={selectedBlockKey}
               activeHolonBrush={activeHolonBrush}
-              onPlaceVoxel={(t, x, y, z, id) => onChangeWorld(setVoxel(world, t, x, y, z, id))}
-              onBreakVoxel={(t, x, y, z) => onChangeWorld(setVoxel(world, t, x, y, z, 0))}
+              widgets={widgets}
+              liveUiLabel={isInternalView ? activeFlowNode.shortLabel : appName}
+              liveUiValue={isInternalView ? `${activeFlowNode.children.length} sub` : displayValue}
+              liveLispSnippet={activeFlowNode.lispLines[0] || lispCode.split('\n')[0] || '()'}
+              liveAsmSnippet={activeFlowNode.asmLines[0] || asmCode.split('\n')[0] || 'LOADN'}
+              onPlaceVoxel={(t, x, y, z, id) => {
+                if (isInternalView) return;
+                onChangeWorld(setVoxel(world, t, x, y, z, id));
+              }}
+              onBreakVoxel={(t, x, y, z) => {
+                if (isInternalView) return;
+                onChangeWorld(setVoxel(world, t, x, y, z, 0));
+              }}
               onSelectEpoch={(t) => setActiveT(t)}
               onDrillFlowNode={handleDrillFlowNode}
+              onSelectBlock={(coord) => {
+                setSelectedBlock(coord);
+                if (coord) setDockTab('block');
+              }}
+              onDoubleClickBlock={handleEnterBlockCoord}
               onExplodeBlock={(coord) => setExplodedBlock(coord)}
-              onDropHolon={handleDropHolon}
+              onDropHolon={(t, x, y, z, item) => {
+                if (isInternalView) return;
+                handleDropHolon(t, x, y, z, item);
+              }}
               onSelectHolon={(coord) => {
                 setSelectedHolonCoord(coord);
                 if (coord) setToolboxOpen(true);
@@ -991,6 +1255,23 @@ export function Mc5dFlowStudio({
             {/* Minimal Floating Stage HUD (solid/rgba — no backdrop-blur over WebGL) */}
             <div className="pointer-events-none absolute inset-x-2 top-2 flex flex-wrap items-center justify-between gap-1.5">
               <div className="pointer-events-auto flex items-center gap-0.5 rounded-md border border-slate-200/80 bg-white/95 p-0.5 dark:border-slate-700/80 dark:bg-[#0D121C]/95">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInteractionMode('select');
+                    setActiveHolonBrush(null);
+                  }}
+                  title="Select mode (S / 0) — click blocks without placing"
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                    interactionMode === 'select'
+                      ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                      : 'text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <MousePointer2 className="h-3 w-3" />
+                  <span className="hidden sm:inline">Select</span>
+                </button>
+                <span className="mx-0.5 h-3.5 w-px bg-slate-200 dark:bg-slate-700" />
                 {([0, 1, 2, 3] as const).map((t) => (
                   <button
                     key={t}
@@ -1109,18 +1390,53 @@ export function Mc5dFlowStudio({
               </div>
             </div>
 
-            {/* Minimal Bottom Breadcrumb Chip */}
+            {/* Minimal Bottom Breadcrumb Chip with Explode / Up controls */}
             <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setDockTab('flow')}
-                className="pointer-events-auto inline-flex max-w-[72%] items-center gap-1 truncate rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-800 hover:border-sky-500 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-200"
-              >
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: activeFlowNode.accentHex }} />
-                <span className="truncate">
-                  {flowTrail.map((n) => n.shortLabel).join(' › ')}
-                </span>
-              </button>
+              <div className="pointer-events-auto flex max-w-[76%] items-center gap-1">
+                {flowTrail.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = flowPath.slice(0, -1);
+                      setFlowPath(next);
+                      const parent = resolveFlowPath(flowRoot, next).active;
+                      if (parent.epochT !== undefined) setActiveT(parent.epochT);
+                    }}
+                    title="Ascend to parent block"
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-800 hover:border-sky-500 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-200"
+                  >
+                    <ArrowUp className="h-3 w-3" />
+                    <span>Up</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDockTab('flow')}
+                  className="inline-flex min-w-0 items-center gap-1 truncate rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-800 hover:border-sky-500 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-200"
+                >
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: activeFlowNode.accentHex }} />
+                  <span className="truncate">
+                    {flowTrail.map((n) => n.shortLabel).join(' › ')}
+                  </span>
+                </button>
+                {activeFlowNode.children.some((c) => !c.isTerminalOrigin) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstChild = activeFlowNode.children.find((c) => !c.isTerminalOrigin);
+                      if (firstChild) {
+                        handleDrillFlowNode(firstChild.id);
+                        setDockTab('flow');
+                      }
+                    }}
+                    title={`Explode into ${activeFlowNode.shortLabel} children`}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-400/70 bg-emerald-50/95 px-2 py-1 font-mono text-[10px] font-semibold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-500/50 dark:bg-emerald-950/90 dark:text-emerald-200"
+                  >
+                    <Expand className="h-3 w-3" />
+                    <span>Explode ({activeFlowNode.children.filter((c) => !c.isTerminalOrigin).length})</span>
+                  </button>
+                )}
+              </div>
               <span className="rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-700 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-300">
                 {physicalReport.status === 'PASS' && tautReport.status === 'TAUT'
                   ? '5D OK'
@@ -1129,15 +1445,56 @@ export function Mc5dFlowStudio({
             </div>
           </section>
 
-          {/* RIGHT INSPECTOR DOCK: Code / fb1 / Sim / Flow */}
-          <aside className="flex min-h-[340px] flex-col overflow-hidden rounded-lg border border-slate-200/80 bg-white/85 backdrop-blur-md lg:min-h-0 dark:border-slate-800/80 dark:bg-[#0D121C]/85">
+          {/* DRAGGABLE RESIZE HANDLE (Desktop) */}
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Resize right inspector panel"
+            aria-valuemin={INSPECTOR_MIN_WIDTH}
+            aria-valuemax={INSPECTOR_MAX_WIDTH}
+            aria-valuenow={inspectorWidth}
+            title="Drag to resize · Double-click to reset width"
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={() => setInspectorWidth(INSPECTOR_DEFAULT_WIDTH)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                setInspectorWidth((w) => clampInspectorWidth(w + 20, window.innerWidth));
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                setInspectorWidth((w) => clampInspectorWidth(w - 20, window.innerWidth));
+              }
+            }}
+            className={`group hidden w-2.5 shrink-0 cursor-col-resize items-center justify-center lg:flex ${
+              isResizing ? 'bg-sky-500/20' : 'hover:bg-sky-500/10'
+            }`}
+          >
+            <span
+              className={`h-10 w-1 rounded-full transition-colors ${
+                isResizing
+                  ? 'bg-sky-500'
+                  : 'bg-slate-300/80 group-hover:bg-sky-500 dark:bg-slate-700'
+              }`}
+            />
+          </div>
+
+          {/* RIGHT RESIZABLE FULL-HEIGHT TABBED INSPECTOR DOCK */}
+          <aside
+            style={{ width: undefined }}
+            className="flex min-h-[380px] w-full shrink-0 flex-col overflow-hidden rounded-lg border border-slate-200/80 bg-white/85 backdrop-blur-md lg:h-full lg:min-h-0 lg:w-[var(--studio-inspector-w)] dark:border-slate-800/80 dark:bg-[#0D121C]/85"
+            ref={(el) => {
+              if (el) el.style.setProperty('--studio-inspector-w', `${inspectorWidth}px`);
+            }}
+          >
             <div
               role="tablist"
               aria-label="Inspector dock"
-              className="grid shrink-0 grid-cols-4 border-b border-slate-200/80 bg-slate-50/80 dark:border-slate-800/80 dark:bg-[#0B0F17]/80"
+              className="grid shrink-0 grid-cols-5 border-b border-slate-200/80 bg-slate-50/80 dark:border-slate-800/80 dark:bg-[#0B0F17]/80"
             >
               {(
                 [
+                  { id: 'block', label: 'Block' },
                   { id: 'code', label: 'Code' },
                   { id: 'fb1', label: 'fb1' },
                   { id: 'sim', label: 'Sim' },
@@ -1152,7 +1509,7 @@ export function Mc5dFlowStudio({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setDockTab(t.id)}
-                    className={`border-b-2 py-1.5 font-mono text-[11px] font-semibold transition-colors ${
+                    className={`border-b-2 py-1.5 font-mono text-[10.5px] font-semibold transition-colors ${
                       active
                         ? 'border-sky-600 bg-white text-sky-700 dark:border-sky-400 dark:bg-[#0D121C] dark:text-sky-300'
                         : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
@@ -1164,22 +1521,67 @@ export function Mc5dFlowStudio({
               })}
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2.5">
+              {dockTab === 'block' && (
+                <StudioBlockInspectorTab
+                  world={displayWorld}
+                  rootWorld={world}
+                  activeT={activeT}
+                  isInternalView={isInternalView}
+                  activeFlowNode={activeFlowNode}
+                  selectedBlock={selectedBlock}
+                  matchedNode={selectedMatchedNode}
+                  widgets={widgets}
+                  handlers={handlers}
+                  physicalReport={physicalReport}
+                  tautReport={tautReport}
+                  onSelectEpoch={(t) => setActiveT(t)}
+                  onEnterBlock={handleEnterBlockCoord}
+                  onOpenModal={(coord) => setExplodedBlock(coord)}
+                  onDeleteBlock={(coord) => {
+                    onChangeWorld(setVoxel(world, coord.t, coord.x, coord.y, coord.z, 0));
+                    setSelectedBlock(null);
+                    setSelectedHolonCoord(null);
+                  }}
+                  onTriggerHolonOnChange={handleTriggerHolonOnChange}
+                  onApplySupport={() => onChangeWorld(applyPhysicalSupport(world, config))}
+                  onApplySeal={() => onChangeWorld(applyTautologySeal(world))}
+                  onAscendFloor={() => {
+                    const next = flowPath.slice(0, -1);
+                    setFlowPath(next);
+                    setSelectedBlock(null);
+                    const parent = resolveFlowPath(flowRoot, next).active;
+                    if (parent.epochT !== undefined) setActiveT(parent.epochT);
+                  }}
+                  onSwitchToSelectMode={() => {
+                    setInteractionMode('select');
+                    setActiveHolonBrush(null);
+                  }}
+                />
+              )}
+
               {dockTab === 'code' && (
-                <StudioCodePane
-                  mode={codeLang}
-                  code={codeLang === '6nf' ? json6nfPreview : lispCode}
-                  compiledAsm={compiled.asm || asmCode}
+                <StudioMc5dCodeDeck
+                  subTab={codeSubTab}
+                  onChangeSubTab={setCodeSubTab}
+                  world={world}
+                  config={config}
+                  hwaStore={hwaStore}
+                  activeT={activeT}
                   theme={theme}
+                  lispCode={lispCode}
+                  json6nfPreview={json6nfPreview}
+                  compiledAsm={compiled.asm || asmCode}
                   vmStatusText={vmStatusText}
                   vmHasError={Boolean(compiled.error || vmState.error)}
-                  onChangeMode={setCodeLang}
-                  onChangeCode={(next) => {
-                    if (codeLang === 'lisp') onChangeLispCode(next);
-                  }}
+                  onChangeLispCode={onChangeLispCode}
+                  onChangeWorld={onChangeWorld}
+                  onSelectEpoch={(t) => setActiveT(t)}
                   onRunNow={handleRunVm}
-                  onAiSuggest={() => handleRunAi(codeLang === '6nf' ? '6nf' : 'lisp_loop')}
+                  onAiSuggest={() => handleRunAi(codeSubTab === '6nf' ? '6nf' : 'lisp_loop')}
                   onInsertAtom={handleInsert6nfSnippet}
+                  onSyncToQuadbit={onSyncToQuadbit}
+                  onCommitHwaHolon={onCommitHwaHolon}
                 />
               )}
 
@@ -1445,35 +1847,67 @@ export function Mc5dFlowStudio({
       </div>
 
       {/* Block Internals Exploded Modal */}
-      {explodedBlock && (
-        <BlockInternalsModal
-          exploded={explodedBlock}
-          appName={appName}
+      {explodedBlock && (() => {
+        const holonMeta = getHolonAt(world, explodedBlock.t, explodedBlock.x, explodedBlock.y, explodedBlock.z);
+        const match = resolveFlowNodeForVoxel(flowRoot, explodedBlock, holonMeta);
+        return (
+          <BlockInternalsModal
+            exploded={explodedBlock}
+            appName={appName}
+            config={config}
+            world={world}
+            widgets={widgets}
+            handlers={handlers}
+            hwaStore={hwaStore}
+            disk6nf={disk6nf}
+            lispCode={lispCode}
+            asmCode={asmCode}
+            childCount={match?.node.children.length ?? 0}
+            explodeLabel={match ? `Explode → ${match.node.shortLabel} (${match.node.children.length})` : undefined}
+            onExplodeChildren={
+              match
+                ? () => {
+                    setFlowPath(match.pathIds.slice(1));
+                    if (match.node.epochT !== undefined) setActiveT(match.node.epochT);
+                    setDockTab('flow');
+                  }
+                : undefined
+            }
+            onClose={() => setExplodedBlock(null)}
+            onChangeWorld={onChangeWorld}
+            onChangeLispCode={onChangeLispCode}
+            onAddWidget={onAddWidget}
+            onUpdateWidget={onUpdateWidget}
+            onDeleteWidget={onDeleteWidget}
+            onAddHandler={onAddHandler}
+            onUpdateHandler={onUpdateHandler}
+            onDeleteHandler={onDeleteHandler}
+            onPutAtom={onPutAtom}
+            onRetractAtom={onRetractAtom}
+            onLoadDataset={onLoadDataset}
+            onCommitHwaHolon={onCommitHwaHolon}
+            onOpenIdeTab={(tab) => {
+              setExplodedBlock(null);
+              onOpenIdeTab(tab);
+            }}
+          />
+        );
+      })()}
+
+      {/* Quick /dev/fb* UI Validation Modal */}
+      {fbModalOpen && fb0Frame && fb1Frame && liveSummary && (
+        <DevFbPreviewModal
           config={config}
-          world={world}
+          fb0Frame={fb0Frame}
+          fb1Frame={fb1Frame}
           widgets={widgets}
-          handlers={handlers}
-          hwaStore={hwaStore}
-          disk6nf={disk6nf}
-          lispCode={lispCode}
-          asmCode={asmCode}
-          onClose={() => setExplodedBlock(null)}
-          onChangeWorld={onChangeWorld}
-          onChangeLispCode={onChangeLispCode}
-          onAddWidget={onAddWidget}
-          onUpdateWidget={onUpdateWidget}
-          onDeleteWidget={onDeleteWidget}
-          onAddHandler={onAddHandler}
-          onUpdateHandler={onUpdateHandler}
-          onDeleteHandler={onDeleteHandler}
-          onPutAtom={onPutAtom}
-          onRetractAtom={onRetractAtom}
-          onLoadDataset={onLoadDataset}
-          onCommitHwaHolon={onCommitHwaHolon}
-          onOpenIdeTab={(tab) => {
-            setExplodedBlock(null);
-            onOpenIdeTab(tab);
-          }}
+          bindTarget={fbBindTarget ?? 'fb1'}
+          onChangeBindTarget={(next) => onChangeBindTarget?.(next)}
+          summary={liveSummary}
+          displayValue={displayValue}
+          onStepEpoch={() => onStepEpoch?.()}
+          onClose={() => setFbModalOpen(false)}
+          onJumpToTab={(t) => onOpenIdeTab(t)}
         />
       )}
 
@@ -1490,10 +1924,15 @@ export function Mc5dFlowStudio({
             className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-[#0E131D]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-3 flex items-center justify-between">
-              <span className="font-mono text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
-                ESP32 IDE Panels
-              </span>
+            <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
+              <div>
+                <span className="font-mono text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
+                  Teachings &amp; Lenses on Studio 5D (TOOL)
+                </span>
+                <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  Grouped by classic systems programming taxonomy — start with the Textbook
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setPanelsOpen(false)}
@@ -1504,27 +1943,54 @@ export function Mc5dFlowStudio({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-              {IDE_PANEL_LAUNCHERS.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setPanelsOpen(false);
-                      onOpenIdeTab(item.id);
-                    }}
-                    className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-sky-500 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:border-sky-500/60 dark:hover:bg-sky-500/10"
-                  >
-                    <Icon className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
+            <div className="max-h-[62vh] space-y-3 overflow-y-auto pr-1">
+              {IDE_PANEL_GROUPS.map((group) => (
+                <section key={group.id}>
+                  <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+                    <h3 className="font-mono text-[10.5px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+                      {group.title}
+                    </h3>
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                      {group.subtitle}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setPanelsOpen(false);
+                            onOpenIdeTab(item.id);
+                          }}
+                          className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-sky-500 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:border-sky-500/60 dark:hover:bg-sky-500/10"
+                        >
+                          <Icon className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
             </div>
 
             <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-200 pt-3 dark:border-slate-800">
+              {fb0Frame && fb1Frame && liveSummary && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelsOpen(false);
+                    setFbModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-500/50 dark:bg-sky-500/15 dark:text-sky-200"
+                >
+                  <Monitor className="h-3 w-3" />
+                  <span>/dev/fb* Modal</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1553,10 +2019,10 @@ export function Mc5dFlowStudio({
                   setPanelsOpen(false);
                   onNavigateSuite('book');
                 }}
-                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200"
               >
                 <BookOpen className="h-3 w-3" />
-                <span>Book</span>
+                <span>Textbook</span>
               </button>
               <button
                 type="button"

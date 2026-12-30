@@ -73,7 +73,7 @@ test('buildHwaMc5dArray binds HWA[0..3] to epochs and HWA[] to self closure', ()
   assert.equal(slots[0].slot, 'HWA[0]');
   assert.equal(slots[3].slot, 'HWA[3]');
   assert.equal(slots[4].slot, 'HWA[]');
-  assert.equal(slots[4].holonExpr, '(. HWA (. Minecraft 5d HWA[]))');
+  assert.equal(slots[4].holonExpr, '(. HWA (. Voxel 5D HWA[]))');
   assert.equal(
     slots[0].blocks + slots[1].blocks + slots[2].blocks + slots[3].blocks,
     slots[4].blocks

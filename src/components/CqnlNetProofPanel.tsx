@@ -100,11 +100,11 @@ export function CqnlNetProofPanel({ onLoadProjectBundle }: CqnlNetProofPanelProp
               CQNL_NET_A|B · Dual-Node Proof &amp; Stress Test
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              2001 IDC SRA &amp; NetManager2 → 2026 Dual ESP32-S3
+              Legacy Edge &amp; Display Hub → Dual ESP32-S3
             </span>
           </div>
           <p className="text-[11px] text-slate-600 dark:text-slate-400">
-            Node A (ST7789 NetManager2 display) &amp; Node B (Headless SRA Webmin) advertise over Wi-Fi + BLE, join native <span className="font-mono">cqnl_net</span> in range, and exchange variable-length status text over 64-byte 44:16:4 frames.
+            Node A (ST7789 Display Hub) &amp; Node B (Headless Edge HTTP Console) advertise over Wi-Fi + BLE, join native <span className="font-mono">cqnl_net</span> in range, and exchange variable-length status text over 64-byte 44:16:4 frames.
           </p>
         </div>
 
@@ -115,7 +115,7 @@ export function CqnlNetProofPanel({ onLoadProjectBundle }: CqnlNetProofPanelProp
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
           >
             <Monitor className="h-3.5 w-3.5" />
-            <span>Load Node A (NetManager2) → Studio 5D</span>
+            <span>Load Node A (Display Hub) → Studio 5D</span>
           </button>
           <button
             type="button"
@@ -123,7 +123,7 @@ export function CqnlNetProofPanel({ onLoadProjectBundle }: CqnlNetProofPanelProp
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <Server className="h-3.5 w-3.5" />
-            <span>Load Node B (SRA Headless) → Studio 5D</span>
+            <span>Load Node B (Headless Edge) → Studio 5D</span>
           </button>
         </div>
       </section>
@@ -137,7 +137,7 @@ export function CqnlNetProofPanel({ onLoadProjectBundle }: CqnlNetProofPanelProp
               <div className="flex items-center gap-1.5">
                 <Monitor className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
                 <h3 className="truncate font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
-                  Node A · NetManager2
+                  Node A · Display Hub
                 </h3>
               </div>
               <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
@@ -173,7 +173,7 @@ export function CqnlNetProofPanel({ onLoadProjectBundle }: CqnlNetProofPanelProp
                   viewBox="0 0 160 86"
                   className="h-[82px] w-full"
                   role="img"
-                  aria-label={`NetManager2 puddle link health ${sim.nodeA.linkHealthPct} percent`}
+                  aria-label={`Display Hub ripple link health ${sim.nodeA.linkHealthPct} percent`}
                 >
                   <defs>
                     <radialGradient id="nm2-puddle-grad" cx="50%" cy="54%" r="52%">
@@ -435,11 +435,11 @@ export function CqnlNetProofPanel({ onLoadProjectBundle }: CqnlNetProofPanelProp
               <div className="flex items-center gap-1.5">
                 <Server className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                 <h3 className="truncate font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
-                  Node B · SRA Headless
+                  Node B · Headless Edge
                 </h3>
               </div>
               <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                ESP32-S3 Headless · No Display · Embedded Webmin HTTP Console
+                ESP32-S3 Headless · No Display · Embedded HTTP Status Console
               </div>
             </div>
             <span className="shrink-0 font-mono text-[10.5px] font-semibold text-slate-600 dark:text-slate-300">
@@ -540,9 +540,9 @@ export function CqnlNetProofPanel({ onLoadProjectBundle }: CqnlNetProofPanelProp
             {(
               [
                 { id: 'frames', label: '44:16:4 Wire Frames' },
-                { id: 'era', label: '2001 SRA vs 2026 ESP32-S3' },
+                { id: 'era', label: 'Legacy vs ESP32-S3' },
                 { id: 'cpp', label: 'C++17 Firmware' },
-                { id: 'perl5005', label: 'Perl 5.005 Bridge' },
+                { id: 'perl5005', label: 'Wire Bridge' },
               ] as const
             ).map((tab) => (
               <button
@@ -710,8 +710,8 @@ export function CqnlNetProofPanel({ onLoadProjectBundle }: CqnlNetProofPanelProp
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-300">
                   <th className="px-3 py-2 font-semibold">Architecture Dimension</th>
-                  <th className="px-3 py-2 font-semibold">2001 IDC SRA</th>
-                  <th className="px-3 py-2 font-semibold">NetManager2 (Production)</th>
+                  <th className="px-3 py-2 font-semibold">Headless Edge (Legacy)</th>
+                  <th className="px-3 py-2 font-semibold">Display Hub (Legacy)</th>
                   <th className="px-3 py-2 font-semibold text-sky-700 dark:text-sky-300">
                     2026 CQNL_NET_A|B (ESP32-S3)
                   </th>

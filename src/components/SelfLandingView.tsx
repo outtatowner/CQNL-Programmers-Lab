@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowRight,
   BookOpen,
   Check,
@@ -37,6 +38,8 @@ import {
   type HolonQt6State,
   type QtLinkMode,
 } from '../engine/qt_bridge';
+import { buildOscilloscopeTraceFromSelf } from '../engine/oscilloscope_5d';
+import { OscilloscopeDebuggerView } from './OscilloscopeDebuggerView';
 import { QtInterposerDrawer } from './QtInterposerDrawer';
 import type { ActiveTab } from './TopBar';
 
@@ -676,6 +679,7 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
   const [bound, setBound] = useState(true);
   const [showHwaDrawer, setShowHwaDrawer] = useState(false);
   const [showQtDrawer, setShowQtDrawer] = useState(false);
+  const [showScopeDrawer, setShowScopeDrawer] = useState(false);
   const [qtLinkMode, setQtLinkMode] = useState<QtLinkMode>('QT6_MOCLESS_PARITY_C++17');
   const [qtState, setQtState] = useState<HolonQt6State>(() => createHolonQt6(container));
   const [hwaLang, setHwaLang] = useState<EmitTargetLang>('cpp');
@@ -686,6 +690,11 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
   const hwaSource = useMemo(
     () => presentSelfAsHwa(container, manifoldDim, hwaLang),
     [container, manifoldDim, hwaLang]
+  );
+
+  const scopeTrace = useMemo(
+    () => buildOscilloscopeTraceFromSelf(container, cycle.depth, 64),
+    [container, cycle.depth]
   );
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -875,7 +884,7 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
       {/* Center floating typography & () query control directly over the live manifold */}
       <main
         className={`pointer-events-none absolute inset-0 z-10 flex flex-col items-center px-5 text-center transition-[padding] duration-200 ${
-          dim === '1d' || dim === 'quadbit' ? 'justify-start pt-16 sm:pt-20' : 'justify-center'
+          dim === '1d' || dim === 'quadbit' || showScopeDrawer ? 'justify-start pt-14 sm:pt-16' : 'justify-center'
         } ${showQtDrawer ? 'sm:pr-[490px]' : showHwaDrawer ? 'sm:pr-[460px]' : ''}`}
       >
         <h1
@@ -1008,6 +1017,7 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
             onClick={() => {
               setShowQtDrawer((v) => !v);
               setShowHwaDrawer(false);
+              setShowScopeDrawer(false);
             }}
             className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border px-3.5 py-2 text-sm font-medium backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               showQtDrawer
@@ -1017,6 +1027,23 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
           >
             <Layers className="h-4 w-4 text-violet-300" />
             <span>Qt&lt;T&gt; UI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowScopeDrawer((v) => !v);
+              setShowHwaDrawer(false);
+              setShowQtDrawer(false);
+            }}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border px-3.5 py-2 text-sm font-medium backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+              showScopeDrawer
+                ? 'border-teal-400/70 bg-teal-500/25 text-white'
+                : 'border-teal-400/35 bg-teal-950/55 text-teal-100 hover:border-teal-300/60 hover:bg-teal-500/20'
+            }`}
+          >
+            <Activity className="h-4 w-4 text-teal-300" />
+            <span>Scope 5D→()</span>
           </button>
         </div>
       </main>
@@ -1221,6 +1248,16 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
           onProjectQuery={() => handleProjectQuery()}
           onRunLispInWorkbench={(lispSource) => onLoadInWorkbench(lispSource, 'lisp')}
         />
+      )}
+      {showScopeDrawer && (
+        <div className="pointer-events-auto fixed inset-x-3 bottom-3 z-30 mx-auto max-w-6xl sm:inset-x-6">
+          <OscilloscopeDebuggerView
+            variant="landing"
+            trace={scopeTrace}
+            onClose={() => setShowScopeDrawer(false)}
+            onJumpToTab={() => onNavigate('esp32ide')}
+          />
+        </div>
       )}
     </div>
   );

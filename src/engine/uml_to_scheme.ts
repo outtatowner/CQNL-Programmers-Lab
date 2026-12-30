@@ -1,16 +1,16 @@
 /**
- * Pure-logic UML 2.x -> Executable Scheme (R5RS + Zero-Heap CQNL) -> EPOC 5D Compiler
+ * Executable UML 2.x -> Scheme (R5RS + Zero-Heap CQNL) -> EPOC 5D Compiler
  *
- * Resolves the classic 1999-2004 Carleton SCS debate (UML -> Scheme):
+ * Demonstrates contract-guided OOP lowered to executable Scheme:
  *   1. Emits standards-faithful R5RS Scheme (lexical message-passing closures,
- *      inheritance delegation, state-machine dispatch, and executable Corriveau
+ *      inheritance delegation, state-machine dispatch, and executable
  *      pre/post/invariant Design-by-Contract guards).
  *   2. Compiles the exact same UML model into zero-allocation CQNL static Scheme
  *      that assembles and executes deterministically on our real VM (0 heap, 0 GC).
  *   3. Maps concurrent UML <<specialist>> / <<actor>> / <<state-machine>> classes
  *      onto parallel EPOC 44:16:4 specialists (44B private workspace, 16B self-state
  *      quorum vector, 4B thread-binding mask) + nested static Qt<T> ESP32 UI +
- *      Perl 5.005 mission-critical sat-net 64-byte wire-frame bridge.
+ *      64-byte scripted wire-frame adapter.
  */
 
 import {
@@ -165,16 +165,16 @@ function parseNumericInit(raw: string, fallback = 0): number {
 }
 
 /**
- * Built-in presets honoring Carleton SCS (1999-2004), Eclipse Scheme, and sat-net deployments.
+ * Built-in presets demonstrating contract-guided OOP, Scheme AST evaluation, and mesh quorum deployments.
  */
 export function createUmlPreset(preset: UmlPresetId): UmlModel {
   if (preset === 'eclipse_scheme') {
     return {
       id: 'uml_eclipse_scheme',
       preset: 'eclipse_scheme',
-      name: 'Eclipse Scheme Evaluator',
+      name: 'Scheme Evaluator Model',
       description:
-        'Executable UML class hierarchy + Corriveau contracts compiled to closure-free R5RS & CQNL Scheme.',
+        'Executable UML class hierarchy + design-by-contract invariants compiled to closure-free R5RS & CQNL Scheme.',
       classes: [
         {
           id: 'cls_cell',
@@ -374,13 +374,13 @@ export function createUmlPreset(preset: UmlPresetId): UmlModel {
     };
   }
 
-  // Default signature preset: Sat-Net Quorum Link (Carleton '99 -> EPOC '26)
+  // Default signature preset: Quorum Mesh Link
   return {
     id: 'uml_sat_net',
     preset: 'sat_net',
-    name: 'Sat-Net Quorum Link',
+    name: 'Quorum Mesh Link',
     description:
-      '4 concurrent UML active classes on the EPOC 44:16:4 bus with Corriveau contracts & Perl 5.005 sat-net wire parity.',
+      '4 concurrent UML active classes on the EPOC 44:16:4 bus with executable design-by-contract invariants & 64-byte wire parity.',
     classes: [
       {
         id: 'cls_modem',
@@ -762,12 +762,12 @@ function evaluateContractInvariant(
 
 /**
  * Compiles a UML 2.x model into:
- *   1. Standards-faithful R5RS Scheme (closures + Corriveau contracts + FSM dispatch)
+ *   1. Standards-faithful R5RS Scheme (closures + contract invariants + FSM dispatch)
  *   2. Zero-heap CQNL Static Scheme (runnable live on VM)
  *   3. Assembled CQNL ASM
  *   4. EPOC 44:16:4 parallel C++17 header
- *   5. Perl 5.005 sat-net 64-byte wire-frame bridge
- *   6. Real VM execution proof & 1999 vs 2026 benchmark
+ *   5. Scripted 64-byte wire-frame bridge
+ *   6. Real VM execution proof & closure-heap vs zero-heap benchmark
  */
 export function compileUmlToScheme(
   model: UmlModel,
@@ -776,11 +776,11 @@ export function compileUmlToScheme(
   const chip = getEsp32Chip(config.chip);
   const byId = new Map(model.classes.map((c) => [c.id, c]));
 
-  // 1. Standards-faithful R5RS Scheme (the classic Carleton 1999-2004 vision!)
+  // 1. Standards-faithful R5RS Scheme
   const r5rsBlocks: string[] = [
     `;; ============================================================================`,
     `;; R5RS Executable UML -> Scheme — ${model.name}`,
-    `;; Carleton SCS (Deugo OOP/Eclipse x Corriveau Contracts) -> Studio 5D EPOC`,
+    `;; Contract-Guided OOP -> Studio 5D EPOC`,
     `;; ============================================================================`,
     `(define (assert-contract label ok?)`,
     `  (if (not ok?) (error "UML Contract Violation:" label) #t))`,
@@ -890,7 +890,7 @@ export function compileUmlToScheme(
   }
 
   // Emit class operation results + contract seal sum
-  cqnlLines.push(``, `; Execute UML operations & verify Corriveau invariants`);
+  cqnlLines.push(``, `; Execute UML operations & verify contract invariants`);
   for (const cls of model.classes) {
     const prefix = safeSym(cls.name).toLowerCase();
     const firstOp = cls.operations[0];
@@ -958,7 +958,7 @@ export function compileUmlToScheme(
     ``,
     `struct alignas(64) UmlEpocFrame64 {`,
     `  uint8_t workspace44[44]; // Isolated UML instance attributes (zero shared heap)`,
-    `  uint8_t selfState16[16]; // Published Corriveau invariant & quorum lane`,
+    `  uint8_t selfState16[16]; // Published contract invariant & quorum lane`,
     `  uint8_t bind4[4];        // Core + threadSlot + epoch + quorum flags`,
     `};`,
     ``,
@@ -983,11 +983,11 @@ export function compileUmlToScheme(
     `};`,
   ].join('\n');
 
-  // 5. Mission-Critical Perl 5.005 Sat-Net 64-Byte 44:16:4 Wire-Frame Adapter!
+  // 5. Legacy Scripted 64-Byte 44:16:4 Wire-Frame Adapter
   const perl5005Wire = [
     `#!/usr/bin/perl -w`,
-    `# Mission-critical Perl 5.005 sat-net 44:16:4 frame bridge for UML model: ${model.name}`,
-    `# Strictly compatible with Perl 5.005_03 (no 'our', no 3-arg open, classic pack/unpack)`,
+    `# Legacy 64-byte 44:16:4 wire-frame bridge for UML model: ${model.name}`,
+    `# Classic pack/unpack compatibility adapter (zero external deps)`,
     `require 5.005;`,
     `use strict;`,
     `use vars qw($FRAME_BYTES $BIND_MASK @UML_SLOTS);`,
@@ -1018,10 +1018,10 @@ export function compileUmlToScheme(
     `print "EPOC 44:16:4 OK: len=", length($pkt), " mask=", $m, " state=", $st, "\\n";`,
   ].join('\n');
 
-  // 6. 1999 Single-Core Closure Scheme vs 2026 Studio 5D EPOC 44:16:4 Benchmark
+  // 6. Single-Core Closure Scheme vs Static EPOC 44:16:4 Benchmark
   const attrTotal = model.classes.reduce((acc, c) => acc + c.attributes.length, 0);
   const legacyClosures = model.classes.length * 4 + totalOps * 3 + attrTotal * 2 + model.relations.length * 2;
-  const legacyHeapBytes = legacyClosures * 128 + model.classes.length * 512; // 1999 tagged cons/env heap
+  const legacyHeapBytes = legacyClosures * 128 + model.classes.length * 512; // Dynamic closure heap estimate
   const epocStaticBytes = Math.max(64, Math.min(4, model.classes.length) * 64);
   const usedCores = new Set(model.classes.map((c) => c.core)).size;
   const parallelCores = chip.cores > 1 ? Math.max(1, usedCores) : 1;

@@ -20,10 +20,10 @@ interface TopBarProps {
 }
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; mobileLabel: string }> = [
-  { id: 'workbench', label: 'Workbench', mobileLabel: 'Bench' },
-  { id: 'book', label: 'Book', mobileLabel: 'Book' },
+  { id: 'esp32ide', label: 'Studio 5D (TOOL)', mobileLabel: 'TOOL' },
+  { id: 'book', label: 'Textbook', mobileLabel: 'Text' },
   { id: 'lab', label: 'Lab', mobileLabel: 'Lab' },
-  { id: 'esp32ide', label: 'ESP32 IDE', mobileLabel: 'IDE' },
+  { id: 'workbench', label: 'Workbench', mobileLabel: 'Bench' },
   { id: 'fb0', label: 'fb0 & HWA', mobileLabel: 'fb0' },
   { id: 'memory', label: 'Memory', mobileLabel: 'Mem' },
   { id: 'instructions', label: 'Instructions', mobileLabel: 'ISA' },

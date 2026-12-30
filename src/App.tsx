@@ -46,7 +46,7 @@ export default function App() {
     if (typeof window === 'undefined') return 'studio';
     const params = new URLSearchParams(window.location.search);
     const ide = params.get('ide') as IdeTab | null;
-    const valid: IdeTab[] = ['studio', 'voxel', 'quadbit5d', 'narrative', 'sketch', 'hwa', 'tensor', 'idea', 'kit', 'wysiwyg', 'handlers', 'logic', 'debug', 'trace', 'http', 'datastore', 'library', 'package', 'guide'];
+    const valid: IdeTab[] = ['studio', 'voxel', 'quadbit5d', 'narrative', 'oscilloscope', 'epoc', 'uml', 'cqnlnet', 'sketch', 'hwa', 'tensor', 'idea', 'kit', 'wysiwyg', 'handlers', 'logic', 'debug', 'trace', 'http', 'datastore', 'library', 'package', 'guide'];
     return ide && valid.includes(ide) ? ide : 'studio';
   });
   const [ideMountKey, setIdeMountKey] = useState<number>(0);

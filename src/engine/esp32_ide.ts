@@ -688,7 +688,7 @@ Connect to WiFi AP \`CQNL-ESP32S3\` (password \`4dos-cqnl\`) and open \`http://1
 - \`src/cqnl_native.h\` — Header-only CQNL 1.0 Native Hardware Library (sensors, displays, actuators, safe GPIO)
 - \`src/http_fb0_server.h\` — Built-in HTTP server serving \`/\`, \`/fb0.bin\`, \`/fb1.bin\`, \`/fb0.json\`, \`/fb1.json\`, \`/handlers.json\`, \`/state.json\`, \`/event\`, \`/rebind\`, \`/status\`
 - \`src/datastore_6nf.h\` — 6NF temporal datastore complementing HTTP with \`/db/*\` endpoints on SPIFFS
-- \`src/freenove_kit.h\` — Freenove ESP32-S3 Starter Kit (FNK0082/FNK0083) safe GPIO & sensor pin map
+- \`src/freenove_kit.h\` — ESP32-S3 Sensor & Actuator Lab Kit safe GPIO & sensor pin map
 - \`src/qt_handlers.h\` — Executable Qt<T> Lisp handler runtime (per-handler ASM ops, 6NF DB writes, UI updates, FSM dispatcher)
 - \`src/qt_mocless_all.h\` — Header-only cross-platform mocless Qt<T> C++17 toolkit (56 elements, hwa dispatch)
 - \`src/qt_ui_layout.h\` — Zero-moc Qt<T> WYSIWYG layout coordinates

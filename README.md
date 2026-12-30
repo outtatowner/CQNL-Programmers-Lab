@@ -26,23 +26,3 @@ Design deterministic embedded and interactive systems from empty `()` stasis thr
    ```bash
    npm run dev
    ```
-
-## Co-Author Surface (Human ↔ Si)
-
-The Studio now includes a reciprocal co-authorship layer so both the human and the machine can place incompleteness, emit lived state (qualia), and meet at `(. asm (. lisp ()))`.
-
-- **Holes** — shared open / provisional / sealed forms (`(hole …)` / `(? …)`)
-- **Qualia channel** — machine and human emit structured lived state into the same workspace
-- **Shared journal** — chronological record in the language both already speak
-- **Congruence metric** — live mirror of joint ownership
-- **Machine focus** — cursor locus + intent for dual presence
-
-See **[COAUTHOR.md](./COAUTHOR.md)** for the full design and API.
-
-```bash
-npx tsx --test src/engine/coauthor.test.ts
-```
-
-Core module: `src/engine/coauthor.ts`  
-Types: extended in `src/engine/types.ts`  
-Persistence: `loadCoAuthorState` / `saveCoAuthorState` in `src/engine/storage.ts`

@@ -3,11 +3,17 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Box,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Cpu,
   Database,
+  Expand,
   Loader2,
   Play,
+  Plus,
   Repeat,
   ShieldCheck,
   Sparkles,
@@ -19,7 +25,11 @@ import type {
   Datastore6nfDiskState,
   Datastore6nfValueType,
 } from '../engine/datastore_6nf';
-import type { HwaConsStore } from '../engine/hwa_cons';
+import {
+  recomputeUpwardChainL7ToL0,
+  walkHwaConsChain,
+  type HwaConsStore,
+} from '../engine/hwa_cons';
 import { compileLispToAsm } from '../engine/lisp';
 import { assemble, createInitialVMState, runVM } from '../engine/vm';
 import type { QtLispHandler } from '../engine/lisp_handlers';
@@ -39,6 +49,7 @@ import {
   emitVoxelWorldHeader,
   evaluatePhysicalResolution,
   evaluateTautologicalResolution,
+  getVoxel,
   resolveBothPhysicalAndTautological,
   VOXEL_PALETTE,
   type VoxelWorld,
@@ -78,6 +89,9 @@ export interface BlockInternalsModalProps {
   onLoadDataset?: (datasetId: string) => void;
   onCommitHwaHolon?: (input: { tag: string; layer: string; payload: string }) => void;
   onOpenIdeTab?: (tab: IdeMc5dTab) => void;
+  onExplodeChildren?: () => void;
+  childCount?: number;
+  explodeLabel?: string;
 }
 
 export function BlockInternalsModal({
@@ -105,6 +119,9 @@ export function BlockInternalsModal({
   onLoadDataset,
   onCommitHwaHolon,
   onOpenIdeTab,
+  onExplodeChildren,
+  childCount,
+  explodeLabel,
 }: BlockInternalsModalProps) {
   const cls = classifyVoxelBlock(exploded.blockId);
   const meta = VOXEL_PALETTE[exploded.blockId] ?? VOXEL_PALETTE[1];
@@ -114,6 +131,12 @@ export function BlockInternalsModal({
   const [aiBusy, setAiBusy] = useState(false);
   const [aiMsg, setAiMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [vmRunResult, setVmRunResult] = useState<string | null>(null);
+  const [expandedSlotIdx, setExpandedSlotIdx] = useState<number | null>(exploded.t);
+  const [codeTab, setCodeTab] = useState<'lisp' | 'asm' | 'layers'>('lisp');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [newTag, setNewTag] = useState(`NODE_t${exploded.t}`);
+  const [newLayer, setNewLayer] = useState(`L${exploded.t}`);
+  const [newPayload, setNewPayload] = useState(`(${exploded.t},${exploded.x},${exploded.y},${exploded.z}) anchor`);
 
   useEffect(() => {
     setLispDraft(lispCode || '(emit (+ 20 22))');
@@ -133,8 +156,43 @@ export function BlockInternalsModal({
   const taut = useMemo(() => evaluateTautologicalResolution(world), [world]);
   const selfVerify = useMemo(() => verifySelfFixedPoint(world, config), [world, config]);
   const hwaSlots = useMemo(() => buildHwaMc5dArray(world, config, hwaStore), [world, config, hwaStore]);
+  const consChain = useMemo(() => (hwaStore ? walkHwaConsChain(hwaStore) : []), [hwaStore]);
+  const upwardChain = useMemo(() => (hwaStore ? recomputeUpwardChainL7ToL0(hwaStore) : null), [hwaStore]);
   const lispCompiled = useMemo(() => compileLispToAsm(lispDraft), [lispDraft]);
   const headerPreview = useMemo(() => emitVoxelWorldHeader(world, config), [world, config]);
+
+  const handleCopyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1400);
+    } catch {
+      /* ignore clipboard denied */
+    }
+  };
+
+  const getEpochVoxels = (epochT: 0 | 1 | 2 | 3) => {
+    const out: Array<{ x: number; y: number; z: number; bid: number; short: string; name: string; quadbit: string }> = [];
+    for (let z = 0; z < 4; z += 1) {
+      for (let y = 0; y < 4; y += 1) {
+        for (let x = 0; x < 4; x += 1) {
+          const bid = getVoxel(world, epochT, x, y, z);
+          if (bid === 0) continue;
+          const pm = VOXEL_PALETTE[bid];
+          out.push({
+            x,
+            y,
+            z,
+            bid,
+            short: pm.short,
+            name: pm.name,
+            quadbit: pm.quadbit.toString(2).padStart(2, '0'),
+          });
+        }
+      }
+    }
+    return out;
+  };
 
   const handleRunVm = () => {
     const compiled = compileLispToAsm(lispDraft);
@@ -280,6 +338,19 @@ export function BlockInternalsModal({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {onExplodeChildren && (childCount ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onExplodeChildren();
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-emerald-400 bg-emerald-50 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
+              >
+                <Expand className="h-3 w-3" />
+                <span>{explodeLabel || `Explode Children (${childCount})`}</span>
+              </button>
+            )}
             {onOpenIdeTab && cls.linkedIdeTab !== 'voxel' && (
               <button
                 type="button"
@@ -306,61 +377,329 @@ export function BlockInternalsModal({
 
         {/* Modal Body — Type-Specific Working Internals */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-4">
-          {/* 1. ORIGIN () */}
+          {/* 1. ORIGIN () / HWA[] — Actionable Programmer Inspector */}
           {cls.modalKind === 'origin' && (
             <div className="flex flex-col gap-3">
-              <div className="grid gap-2 md:grid-cols-2">
-                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
-                    <Box className="h-3.5 w-3.5 text-slate-500" />
-                    <span>Irreducible () Ground</span>
-                  </div>
-                  <pre className="mt-2 rounded border border-slate-200 bg-white p-2 text-[11px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200">
-{`(. asm (. lisp ()))
-LOADN  ; R0 <- ()
-HALT   ; fixed-point reached
-; Merkle64: ${selfVerify.sourceMerkle}
-; Fixed-Point: ${selfVerify.fixedPointOk ? 'VERIFIED (256/256)' : 'DIFF'}`}
-                  </pre>
-                  {onCommitHwaHolon && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onCommitHwaHolon({
-                          tag: `ORIGIN_t${exploded.t}`,
-                          layer: `L${exploded.t}`,
-                          payload: `() anchor (${exploded.t},${exploded.x},${exploded.y},${exploded.z})`,
-                        })
-                      }
-                      className="mt-2 inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950"
+              {/* Top Row: Round-Trip Fixed-Point Verification + Live Inspectable Code */}
+              <div className="grid gap-2.5 lg:grid-cols-2">
+                <section className="flex flex-col gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <Box className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>*→self→* Round-Trip Proof</span>
+                    </div>
+                    <span
+                      className={`text-[10.5px] font-bold tabular-nums ${
+                        selfVerify.fixedPointOk
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
                     >
-                      <Repeat className="h-3 w-3" />
-                      <span>Stamp () Anchor to HWA[]</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
-                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                    HWA[] Cons-Chain Root
+                      {selfVerify.fixedPointOk ? 'VERIFIED' : 'DRIFT'} · {selfVerify.matchingCells}/{selfVerify.totalCells} cells
+                    </span>
                   </div>
-                  <div className="mt-2 flex flex-col gap-1 text-[10.5px]">
-                    {hwaSlots.map((slot) => (
+
+                  {/* Stage-by-stage verification breakdown */}
+                  <div className="grid gap-1 text-[10.5px]">
+                    {selfVerify.stages.map((st) => (
                       <div
-                        key={slot.slot}
-                        className="flex items-center justify-between rounded border border-slate-200 bg-white px-2 py-1 dark:border-slate-800 dark:bg-[#0B0F17]"
+                        key={st.id}
+                        className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0B0F17]"
                       >
-                        <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
-                          {slot.slot} · {slot.label}
-                        </span>
-                        <span className="shrink-0 text-slate-500 tabular-nums">
-                          {slot.blocks}v · {slot.beacons}T*
-                        </span>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className={st.ok ? 'text-emerald-500' : 'text-rose-500'}>
+                            {st.ok ? '●' : '✕'}
+                          </span>
+                          <span className="font-bold text-slate-800 dark:text-slate-100">{st.label}</span>
+                          <span className="truncate text-slate-500 dark:text-slate-400">{st.detail}</span>
+                        </div>
                       </div>
                     ))}
                   </div>
-                </div>
+
+                  {/* Merkle diff + copy */}
+                  <div className="grid gap-1 rounded border border-slate-200 bg-white p-2 text-[10px] dark:border-slate-800 dark:bg-[#0B0F17]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">source Merkle64</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText('srcM', selfVerify.sourceMerkle)}
+                        className="inline-flex items-center gap-1 text-slate-800 hover:text-sky-600 dark:text-slate-200"
+                      >
+                        <span>{selfVerify.sourceMerkle}</span>
+                        {copiedKey === 'srcM' ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">rebuilt Merkle64</span>
+                      <span
+                        className={
+                          selfVerify.sourceMerkle === selfVerify.rebuiltMerkle
+                            ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                            : 'font-semibold text-rose-600 dark:text-rose-400'
+                        }
+                      >
+                        {selfVerify.rebuiltMerkle}
+                      </span>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Right: Toggleable live Lisp / ASM / Upward L7->L0 digest */}
+                <section className="flex flex-col gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          { id: 'lisp', label: '(. lisp ())' },
+                          { id: 'asm', label: '(. asm)' },
+                          { id: 'layers', label: 'L7→L0 Digest' },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setCodeTab(t.id)}
+                          className={`rounded px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                            codeTab === t.id
+                              ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                              : 'text-slate-600 hover:bg-slate-200 dark:text-slate-400 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt =
+                          codeTab === 'lisp'
+                            ? selfVerify.lispExpr
+                            : codeTab === 'asm'
+                              ? selfVerify.asm.lines.join('\n')
+                              : upwardChain
+                                ? upwardChain.layers
+                                    .map((l) => `${l.layer} ${l.craftId} (${l.opcodeHex}) ${l.digestHex}`)
+                                    .join('\n')
+                                : '';
+                        handleCopyText('code', txt);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300"
+                    >
+                      {copiedKey === 'code' ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                      <span>{copiedKey === 'code' ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+
+                  {codeTab === 'lisp' && (
+                    <pre className="h-48 overflow-auto rounded border border-slate-200 bg-slate-950 p-2.5 text-[10.5px] leading-relaxed text-sky-200">
+                      {selfVerify.lispExpr}
+                    </pre>
+                  )}
+                  {codeTab === 'asm' && (
+                    <pre className="h-48 overflow-auto rounded border border-slate-200 bg-slate-950 p-2.5 text-[10.5px] leading-relaxed text-emerald-200">
+                      {selfVerify.asm.lines.join('\n')}
+                    </pre>
+                  )}
+                  {codeTab === 'layers' && (
+                    <div className="h-48 overflow-auto rounded border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B0F17]">
+                      {upwardChain ? (
+                        <table className="w-full text-left text-[10px]">
+                          <thead className="sticky top-0 bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-400">
+                            <tr>
+                              <th className="px-2 py-1">Layer</th>
+                              <th className="px-2 py-1">Craft</th>
+                              <th className="px-2 py-1">Op</th>
+                              <th className="px-2 py-1">Cells</th>
+                              <th className="px-2 py-1">Digest64</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {upwardChain.layers.map((l) => (
+                              <tr key={l.layer}>
+                                <td className="px-2 py-1 font-bold text-slate-800 dark:text-slate-200">{l.layer}</td>
+                                <td className="px-2 py-1 text-slate-700 dark:text-slate-300">{l.craftId}</td>
+                                <td className="px-2 py-1 text-amber-700 dark:text-amber-300">{l.opcodeHex}</td>
+                                <td className="px-2 py-1 tabular-nums text-slate-500">{l.cellCount}</td>
+                                <td className="px-2 py-1 tabular-nums text-sky-700 dark:text-sky-300">{l.digestHex.slice(0, 12)}…</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className="p-3 text-[11px] text-slate-500">No HWA[] store attached.</p>
+                      )}
+                    </div>
+                  )}
+                </section>
               </div>
+
+              {/* Middle: Expandable Epoch Slot Coordinates (replaces useless raw counts!) */}
+              <section className="rounded-md border border-slate-200 bg-slate-50 p-3 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Epoch Slots HWA[0..3] · Expand to Inspect Cell Coordinates
+                  </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Click any slot to reveal real (x,y,z) voxels &amp; Merkle64
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {hwaSlots.map((slot) => {
+                    const isOpen = expandedSlotIdx === slot.index;
+                    const voxels = slot.epochT !== null ? getEpochVoxels(slot.epochT) : [];
+                    return (
+                      <div
+                        key={slot.slot}
+                        className="overflow-hidden rounded border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B0F17]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setExpandedSlotIdx(isOpen ? null : slot.index)}
+                          className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] hover:bg-slate-50 dark:hover:bg-slate-900"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            {isOpen ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                            )}
+                            <span className="font-bold text-slate-900 dark:text-slate-100">{slot.slot}</span>
+                            <span className="truncate text-slate-600 dark:text-slate-300">{slot.label}</span>
+                            <span className="hidden truncate text-[10px] text-slate-400 sm:inline">
+                              {slot.holonExpr}
+                            </span>
+                          </div>
+                          <span className="shrink-0 text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+                            {slot.groundedPct}% grounded · {slot.merkle64.slice(0, 10)}
+                          </span>
+                        </button>
+
+                        {isOpen && (
+                          <div className="border-t border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                            {voxels.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                                {voxels.map((vx) => (
+                                  <span
+                                    key={`${vx.x}-${vx.y}-${vx.z}`}
+                                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-800 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
+                                  >
+                                    ({vx.x},{vx.y},{vx.z}) <span className="font-bold text-sky-600 dark:text-sky-400">{vx.short}</span> · q{vx.quadbit}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                {slot.linkedCellTag
+                                  ? `Linked cons cell: ${slot.linkedCellTag} · ${slot.holonExpr}`
+                                  : 'Empty () epoch — place blocks in Studio 5D to populate coordinates.'}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Bottom: Live HWA[] Cons-Chain Cells + Inline Append */}
+              <section className="rounded-md border border-slate-200 bg-slate-50 p-3 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    HWA[] Cons-Chain Cells ({consChain.length})
+                  </span>
+                  {upwardChain && (
+                    <span className="text-[10px] text-emerald-700 tabular-nums dark:text-emerald-400">
+                      L7→L0 root {upwardChain.rootMerkle64.slice(0, 14)}…
+                    </span>
+                  )}
+                </div>
+
+                {onCommitHwaHolon && (
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#0B0F17]">
+                    <input
+                      type="text"
+                      value={newTag}
+                      onChange={(e) => setNewTag(e.target.value)}
+                      placeholder="Tag"
+                      aria-label="New cons cell tag"
+                      className="w-28 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10.5px] text-slate-900 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={newLayer}
+                      onChange={(e) => setNewLayer(e.target.value)}
+                      placeholder="L0..L7"
+                      aria-label="New cons cell layer"
+                      className="w-16 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10.5px] text-slate-900 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={newPayload}
+                      onChange={(e) => setNewPayload(e.target.value)}
+                      placeholder="Payload expression..."
+                      aria-label="New cons cell payload"
+                      className="min-w-[160px] flex-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10.5px] text-slate-900 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newTag.trim()) return;
+                        onCommitHwaHolon({
+                          tag: newTag.trim(),
+                          layer: newLayer.trim() || `L${exploded.t}`,
+                          payload: newPayload.trim() || `() at (${exploded.t},${exploded.x},${exploded.y},${exploded.z})`,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-slate-900 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-slate-800 dark:bg-sky-500 dark:text-slate-950"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>Prepend Cell</span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="max-h-48 overflow-auto rounded border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B0F17]">
+                  {consChain.length > 0 ? (
+                    <table className="w-full text-left text-[10.5px]">
+                      <thead className="sticky top-0 bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-400">
+                        <tr>
+                          <th className="px-2 py-1">car→cdr</th>
+                          <th className="px-2 py-1">Layer</th>
+                          <th className="px-2 py-1">Tag</th>
+                          <th className="px-2 py-1">Seal32</th>
+                          <th className="px-2 py-1">Payload</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {consChain.map((cell) => (
+                          <tr key={cell.idx} className="hover:bg-slate-50 dark:hover:bg-slate-900/60">
+                            <td className="px-2 py-1 whitespace-nowrap tabular-nums text-slate-600 dark:text-slate-400">
+                              [{cell.idx}]→{cell.tailIdx === -1 ? '()' : `[${cell.tailIdx}]`}
+                            </td>
+                            <td className="px-2 py-1 whitespace-nowrap font-bold text-amber-700 dark:text-amber-300">
+                              {cell.layer} · 0x{cell.craftOpcode.toString(16).toUpperCase()}
+                            </td>
+                            <td className="px-2 py-1 whitespace-nowrap font-semibold text-slate-900 dark:text-slate-100">
+                              {cell.tag}
+                            </td>
+                            <td className="px-2 py-1 whitespace-nowrap tabular-nums text-sky-700 dark:text-sky-300">
+                              0x{(cell.seal32 >>> 0).toString(16).toUpperCase().padStart(8, '0')}
+                            </td>
+                            <td className="max-w-[260px] truncate px-2 py-1 text-slate-600 dark:text-slate-300" title={cell.payload}>
+                              {cell.payload}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p className="p-3 text-[11px] text-slate-500">No cons cells recorded yet. Use Prepend Cell above to anchor state.</p>
+                  )}
+                </div>
+              </section>
             </div>
           )}
 
