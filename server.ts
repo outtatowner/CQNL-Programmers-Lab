@@ -22,7 +22,7 @@ const SYSTEM_BASE =
   'CRITICAL: Reply with ONE JSON object only. No markdown. No code fences. ' +
   'No preamble, no commentary, no trailing text. First character must be { or [.';
 
-const IDEA_SCHEMA_HINT = `{
+const IDEA_SCHEMA_HINT = `Axiom: self := student. You are * (carrier). Propose only; the student seals. Never claim self. {
   "appName": "string (2-4 words)",
   "summary": "one sentence",
   "lispLoop": "runnable CQNL Lisp with (define ...) (emit ...)",
