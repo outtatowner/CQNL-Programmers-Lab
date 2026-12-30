@@ -87,6 +87,8 @@ interface VoxelMinecraftStageProps {
   activeFlowNode?: HwaFlowNode;
   flowTrail?: ReadonlyArray<HwaFlowNode>;
   selectedHolonKey?: string | null;
+  selectedBlockKey?: string | null;
+  interactionMode?: 'select' | 'build';
   activeHolonBrush?: HolonToolboxItem | null;
   widgets?: ReadonlyArray<QtCanvasWidget>;
   onPlaceVoxel: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, blockId: VoxelBlockId) => void;
@@ -94,6 +96,8 @@ interface VoxelMinecraftStageProps {
   onSelectEpoch: (t: 0 | 1 | 2 | 3) => void;
   onDrillFlowNode?: (nodeId: string) => void;
   onExplodeBlock?: (coord: ExplodedBlockCoord) => void;
+  onSelectBlock?: (coord: ExplodedBlockCoord | null) => void;
+  onDoubleClickBlock?: (coord: ExplodedBlockCoord) => void;
   onDropHolon?: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, item: HolonToolboxItem) => void;
   onSelectHolon?: (coord: { t: 0 | 1 | 2 | 3; x: number; y: number; z: number } | null) => void;
 }
@@ -681,6 +685,8 @@ export function VoxelMinecraftStage({
   activeFlowNode,
   flowTrail,
   selectedHolonKey,
+  selectedBlockKey,
+  interactionMode = 'build',
   activeHolonBrush,
   widgets,
   onPlaceVoxel,
@@ -688,6 +694,8 @@ export function VoxelMinecraftStage({
   onSelectEpoch,
   onDrillFlowNode,
   onExplodeBlock,
+  onSelectBlock,
+  onDoubleClickBlock,
   onDropHolon,
   onSelectHolon,
 }: VoxelMinecraftStageProps) {
@@ -697,6 +705,7 @@ export function VoxelMinecraftStage({
   const hasMultiRails = Boolean(epocPlanet && epocPlanet.specialists.length > 1);
   const propsRef = useRef({
     selectedTool,
+    interactionMode,
     activeT,
     viewMode,
     hasMultiRails,
@@ -706,6 +715,8 @@ export function VoxelMinecraftStage({
     onSelectEpoch,
     onDrillFlowNode,
     onExplodeBlock,
+    onSelectBlock,
+    onDoubleClickBlock,
     onDropHolon,
     onSelectHolon,
     activeHolonBrush,
@@ -714,6 +725,7 @@ export function VoxelMinecraftStage({
   });
   propsRef.current = {
     selectedTool,
+    interactionMode,
     activeT,
     viewMode,
     hasMultiRails,
@@ -723,6 +735,8 @@ export function VoxelMinecraftStage({
     onSelectEpoch,
     onDrillFlowNode,
     onExplodeBlock,
+    onSelectBlock,
+    onDoubleClickBlock,
     onDropHolon,
     onSelectHolon,
     activeHolonBrush,
@@ -1111,9 +1125,25 @@ export function VoxelMinecraftStage({
         z: number;
         blockId?: VoxelBlockId;
       };
-      const { selectedTool: tool, viewMode: vm, hasMultiRails: multi, epocPlanet: planet } = propsRef.current;
+      const {
+        selectedTool: tool,
+        interactionMode: mode,
+        viewMode: vm,
+        hasMultiRails: multi,
+        epocPlanet: planet,
+      } = propsRef.current;
       const [ox, oy, oz] = getEpochOrigin(vm, ud.t);
-      if (tool === 0) {
+      if (mode === 'select') {
+        if (ud.kind === 'block') {
+          renderer.domElement.style.cursor = 'pointer';
+          previewMesh.position.set(...localToWorld(ud.x, ud.y, ud.z, ox, oy, oz, multi));
+          (previewMesh.material as THREE.LineBasicMaterial).color.set('#0EA5E9');
+          previewMesh.visible = true;
+        } else {
+          renderer.domElement.style.cursor = 'default';
+          previewMesh.visible = false;
+        }
+      } else if (tool === 0) {
         if (ud.kind === 'block') {
           previewMesh.position.set(...localToWorld(ud.x, ud.y, ud.z, ox, oy, oz, multi));
           (previewMesh.material as THREE.LineBasicMaterial).color.set('#F43F5E');
@@ -1226,11 +1256,13 @@ export function VoxelMinecraftStage({
         pendingClickTimer = null;
         const {
           selectedTool: tool,
+          interactionMode: mode,
           activeHolonBrush: brush,
           onBreakVoxel: breakFn,
           onPlaceVoxel: placeFn,
           onDropHolon: dropHolonFn,
           onSelectHolon: selectHolonFn,
+          onSelectBlock: selectBlockFn,
           onSelectEpoch: selFn,
           world: curWorld,
         } = propsRef.current;
@@ -1239,10 +1271,27 @@ export function VoxelMinecraftStage({
           selFn(ud.t);
         }
 
+        // SELECT mode: never place or break blocks on left-click
+        if (mode === 'select' && button === 0 && !shiftKey) {
+          if (ud.kind === 'block' && ud.blockId && ud.blockId > 0) {
+            selectBlockFn?.({ t: ud.t, x: ud.x, y: ud.y, z: ud.z, blockId: ud.blockId });
+            if (getHolonAt(curWorld, ud.t, ud.x, ud.y, ud.z)) {
+              selectHolonFn?.({ t: ud.t, x: ud.x, y: ud.y, z: ud.z });
+            } else {
+              selectHolonFn?.(null);
+            }
+          } else {
+            selectBlockFn?.(null);
+            selectHolonFn?.(null);
+          }
+          return;
+        }
+
         if (button === 2 || shiftKey || tool === 0) {
           if (ud.kind === 'block') {
             breakFn(ud.t, ud.x, ud.y, ud.z);
             selectHolonFn?.(null);
+            selectBlockFn?.(null);
           }
           return;
         }
@@ -1250,6 +1299,9 @@ export function VoxelMinecraftStage({
         // If user clicked an existing holon without a brush armed, select it for inspection
         if (ud.kind === 'block' && !brush && getHolonAt(curWorld, ud.t, ud.x, ud.y, ud.z) && selectHolonFn) {
           selectHolonFn({ t: ud.t, x: ud.x, y: ud.y, z: ud.z });
+          if (ud.blockId && ud.blockId > 0) {
+            selectBlockFn?.({ t: ud.t, x: ud.x, y: ud.y, z: ud.z, blockId: ud.blockId });
+          }
           return;
         }
 
@@ -1260,18 +1312,25 @@ export function VoxelMinecraftStage({
           if (brush && dropHolonFn) {
             dropHolonFn(ud.t, nx, ny, nz, brush);
             selectHolonFn?.({ t: ud.t, x: nx, y: ny, z: nz });
+            selectBlockFn?.({ t: ud.t, x: nx, y: ny, z: nz, blockId: brush.voxelBlockId });
           } else {
             placeFn(ud.t, nx, ny, nz, tool);
+            selectBlockFn?.({ t: ud.t, x: nx, y: ny, z: nz, blockId: tool });
           }
         }
       };
 
-      // Defer single-click slightly on placed blocks so double-click explodes cleanly without accidental edit
+      // Defer single-click slightly on placed blocks so double-click drills in / opens modal cleanly without accidental edit
       if (pendingClickTimer !== null) {
         window.clearTimeout(pendingClickTimer);
         pendingClickTimer = null;
       }
-      if (ud.kind === 'block' && propsRef.current.onExplodeBlock && button === 0 && !shiftKey) {
+      if (
+        ud.kind === 'block' &&
+        (propsRef.current.onDoubleClickBlock || propsRef.current.onExplodeBlock) &&
+        button === 0 &&
+        !shiftKey
+      ) {
         pendingClickTimer = window.setTimeout(commitSingle, 210);
       } else {
         commitSingle();
@@ -1283,8 +1342,8 @@ export function VoxelMinecraftStage({
         window.clearTimeout(pendingClickTimer);
         pendingClickTimer = null;
       }
-      const explodeFn = propsRef.current.onExplodeBlock;
-      if (!explodeFn) return;
+      const dblFn = propsRef.current.onDoubleClickBlock ?? propsRef.current.onExplodeBlock;
+      if (!dblFn) return;
       const hit = rayHit(e.clientX, e.clientY);
       if (!hit) return;
       const ud = hit.object.userData as {
@@ -1297,7 +1356,7 @@ export function VoxelMinecraftStage({
       };
       if (ud.kind === 'block' && ud.blockId && ud.blockId > 0) {
         propsRef.current.onSelectEpoch(ud.t);
-        explodeFn({ t: ud.t, x: ud.x, y: ud.y, z: ud.z, blockId: ud.blockId });
+        dblFn({ t: ud.t, x: ud.x, y: ud.y, z: ud.z, blockId: ud.blockId });
       }
     };
 
@@ -1800,6 +1859,15 @@ export function VoxelMinecraftStage({
               mesh.userData = { kind: 'block', t, x, y, z, blockId: id };
               ctx.worldGroup.add(mesh);
               ctx.pickables.push(mesh);
+
+              if (selectedBlockKey && selectedBlockKey === holonCoordKey(t, x, y, z)) {
+                const selMat = new THREE.LineBasicMaterial({ color: '#0EA5E9' });
+                const selWire = new THREE.LineSegments(ctx.sharedEdgeGeo, selMat);
+                selWire.scale.setScalar(1.06);
+                selWire.position.set(wx, wy, wz);
+                selWire.userData = { ownsMat: true };
+                ctx.worldGroup.add(selWire);
+              }
             }
 
             // Physical floating-block warning cage
@@ -2152,7 +2220,7 @@ export function VoxelMinecraftStage({
     }
 
     ctx.requestRender();
-  }, [world, activeT, viewMode, showGhosts, showOverlays, showTubes, showAllLabels, hasMultiRails, selectedHolonKey, widgets, theme, physicalReport, tautReport, epocPlanet]);
+  }, [world, activeT, viewMode, showGhosts, showOverlays, showTubes, showAllLabels, hasMultiRails, selectedHolonKey, selectedBlockKey, widgets, theme, physicalReport, tautReport, epocPlanet]);
 
   const raycastDropCell = (clientX: number, clientY: number): { t: 0 | 1 | 2 | 3; x: number; y: number; z: number } | null => {
     const ctx = ctxRef.current;

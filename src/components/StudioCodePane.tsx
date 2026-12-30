@@ -16,6 +16,7 @@ interface StudioCodePaneProps {
   onRunNow: () => void;
   onAiSuggest?: () => void;
   onInsertAtom?: (jsonSnippet: string) => void;
+  hideModeSwitch?: boolean;
 }
 
 const DARK_TOK: Record<TokenKind, string> = {
@@ -62,6 +63,7 @@ export function StudioCodePane({
   onRunNow,
   onAiSuggest,
   onInsertAtom,
+  hideModeSwitch = false,
 }: StudioCodePaneProps) {
   const preRef = useRef<HTMLPreElement | null>(null);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
@@ -94,29 +96,33 @@ export function StudioCodePane({
   return (
     <div className="flex h-full min-h-0 flex-col gap-1.5">
       {/* Mode + Actions */}
-      <div className="flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-0.5 rounded bg-slate-100 p-0.5 dark:bg-slate-800/80">
-          {(
-            [
-              { id: 'lisp', label: 'Lisp' },
-              { id: 'asm', label: 'ASM' },
-              { id: '6nf', label: '6NF' },
-            ] as const
-          ).map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => onChangeMode(m.id)}
-              className={`rounded px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-colors ${
-                mode === m.id
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
+      <div
+        className={`flex items-center gap-1.5 ${hideModeSwitch ? 'justify-end' : 'justify-between'}`}
+      >
+        {!hideModeSwitch && (
+          <div className="flex items-center gap-0.5 rounded bg-slate-100 p-0.5 dark:bg-slate-800/80">
+            {(
+              [
+                { id: 'lisp', label: 'Lisp' },
+                { id: 'asm', label: 'ASM' },
+                { id: '6nf', label: '6NF' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onChangeMode(m.id)}
+                className={`rounded px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-colors ${
+                  mode === m.id
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="flex items-center gap-1">
           {onAiSuggest && (

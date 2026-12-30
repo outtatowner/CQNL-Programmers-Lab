@@ -1725,6 +1725,11 @@ export function Esp32IdeView({
           onChangeBindTarget={setFbBindTarget}
           liveSummary={liveSummary}
           onStepEpoch={handleStepEpoch}
+          quadbitLattice={quadbitLattice}
+          onSyncToQuadbit={(nextLattice) => {
+            setQuadbitLattice(nextLattice);
+            setFb0Epoch((e) => e + 1);
+          }}
         />
         {projectModalTab && (
           <Esp32ProjectModal
