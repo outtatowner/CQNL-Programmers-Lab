@@ -118,4 +118,3 @@ test('buildFreenoveProjectBundle fits every display profile and compiles all han
     }
   }
 });
-

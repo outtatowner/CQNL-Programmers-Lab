@@ -173,5 +173,3 @@ export interface ReplEntry {
   asmLines: number;
   cycles: number;
 }
-
-

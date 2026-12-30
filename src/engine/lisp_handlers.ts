@@ -895,5 +895,3 @@ export function renameWidgetInHandlers(
     ),
   }));
 }
-
-

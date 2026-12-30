@@ -685,5 +685,3 @@ export function LabView({
     </div>
   );
 }
-
-

@@ -264,5 +264,3 @@ self:=(. self (. * ()))
     tryLabLessonId: 'wildcard-continuum-loop',
   },
 ];
-
-

@@ -376,5 +376,3 @@ export const HOLON_ATTESTATION_GATES: HolonGateRow[] = [
   { gate: 'V', title: 'Formal verification', status: 'PARTIAL', note: 'Mutation smoke green; Lean/lake NOT RUN' },
   { gate: 'A', title: 'Truthful attestation', status: 'CURRENT', note: 'H = N ∧ E ∧ I ∧ C ∧ R ∧ V ∧ A · H = 0 (not closed)' },
 ];
-
-

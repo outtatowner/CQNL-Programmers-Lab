@@ -3,13 +3,19 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
-  ArrowRight,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Download,
+  Eye,
+  EyeOff,
   Layers,
+  Pause,
+  Play,
   RotateCcw,
   Sparkles,
+  ArrowRight,
 } from 'lucide-react';
 import {
   exportTraceManifestJson,
@@ -20,13 +26,29 @@ import {
   type TensorNode,
   type TensorPolarity,
 } from '../engine/tensor_5d';
+import {
+  computeSpecialistMessages,
+  evaluateEpocQuorum,
+  getSpecialistColor,
+  type EpocPlanet,
+} from '../engine/epoc_planet';
 
 export interface Tensor5dViewProps {
   graph: Tensor5dGraph;
   theme: 'light' | 'dark';
+  epocPlanet?: EpocPlanet;
   onOpenStage: (tab: 'idea' | 'wysiwyg' | 'handlers' | 'logic' | 'datastore' | 'package') => void;
   onQuickSeedTemplate: (templateId: 'thermostat' | 'calculator' | 'sensor_hud') => void;
   onDownloadFlashZip: () => void;
+}
+
+interface FloatingTooltipData {
+  x: number;
+  y: number;
+  badge: string;
+  title: string;
+  accentHex: string;
+  rows: Array<{ k: string; v: string }>;
 }
 
 type CameraPresetId = 'iso' | 'top' | 'spine' | 'deploy';
@@ -193,6 +215,20 @@ function polarityColorHex(polarity: TensorPolarity, isDark: boolean): number {
   return isDark ? 0x94a3b8 : 0x64748b;
 }
 
+interface EdgeEntry {
+  mesh: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
+  curve: THREE.CatmullRomCurve3;
+  packetMesh?: THREE.Mesh;
+  id: string;
+  from: string;
+  to: string;
+  fromDim: number;
+  toDim: number;
+  relation: string;
+  polarity: TensorPolarity;
+}
+
 interface SceneRefs {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -201,8 +237,9 @@ interface SceneRefs {
   rootGroup: THREE.Group;
   strataGroups: THREE.Group[];
   nodeMeshes: Map<string, { group: THREE.Group; materials: THREE.MeshStandardMaterial[]; sprite?: THREE.Sprite; dim: number; baseX: number; baseY: number; baseZ: number }>;
-  edgeEntries: Array<{ mesh: THREE.Mesh; material: THREE.MeshStandardMaterial; id: string; from: string; to: string; polarity: TensorPolarity }>;
+  edgeEntries: EdgeEntry[];
   hitProxies: THREE.Mesh[];
+  edgeHitProxies: THREE.Mesh[];
   spineCols: THREE.Mesh[];
   envTex: THREE.Texture;
   isSoftwareGl: boolean;
@@ -212,11 +249,14 @@ interface SceneRefs {
   camTransitioning: boolean;
   currentExplode: number;
   targetExplode: number;
+  activeStep: number | null;
+  packetPhase: number;
 }
 
 export function Tensor5dView({
   graph,
   theme,
+  epocPlanet,
   onOpenStage,
   onQuickSeedTemplate,
   onDownloadFlashZip,
@@ -225,16 +265,29 @@ export function Tensor5dView({
   const sceneRefs = useRef<SceneRefs | null>(null);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string>('idea:root');
-  const [hoveredLabel, setHoveredLabel] = useState<string | null>(null);
+  const [floatingTip, setFloatingTip] = useState<FloatingTooltipData | null>(null);
   const [polarityFilter, setPolarityFilter] = useState<PolarityFilter>('all');
   const [explodeScale, setExplodeScale] = useState<number>(1.0);
   const [activePreset, setActivePreset] = useState<CameraPresetId>('iso');
+  const [activeStep, setActiveStep] = useState<number | null>(null);
+  const [isPlayingStep, setIsPlayingStep] = useState<boolean>(false);
+  const [showAllLabels, setShowAllLabels] = useState<boolean>(false);
+  const [activeSpecialistSlot, setActiveSpecialistSlot] = useState<number | null>(null);
   const [dockOpen, setDockOpen] = useState<boolean>(true);
   const [contextLost, setContextLost] = useState<boolean>(false);
   const [webglUnavailable, setWebglUnavailable] = useState<boolean>(false);
 
   const onSelectNodeRef = useRef<(id: string) => void>(() => {});
   onSelectNodeRef.current = (id: string) => setSelectedNodeId(id);
+
+  // Auto-step timer when Play is active
+  useEffect(() => {
+    if (!isPlayingStep) return;
+    const id = window.setInterval(() => {
+      setActiveStep((prev) => (prev === null ? 0 : (prev + 1) % TENSOR_DIMENSIONS.length));
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [isPlayingStep]);
 
   // Keep valid selection when graph updates
   useEffect(() => {
@@ -253,6 +306,35 @@ export function Tensor5dView({
     [graph, selectedNodeId]
   );
 
+  const nodeById = useMemo(
+    () => new Map(graph.nodes.map((n) => [n.id, n])),
+    [graph.nodes]
+  );
+
+  const stepMessages = useMemo(() => {
+    if (activeStep === null) return [];
+    return graph.edges
+      .map((e) => {
+        const fromN = nodeById.get(e.from);
+        const toN = nodeById.get(e.to);
+        if (!fromN || !toN) return null;
+        if (fromN.dim !== activeStep && toN.dim !== activeStep) return null;
+        return {
+          id: e.id,
+          relation: e.relation,
+          polarity: e.polarity,
+          direction: toN.dim === activeStep ? 'IN' as const : 'OUT' as const,
+          fromLabel: fromN.label,
+          toLabel: toN.label,
+          fromDim: fromN.dim,
+          toDim: toN.dim,
+          targetNodeId: toN.dim === activeStep ? fromN.id : toN.id,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .slice(0, 6);
+  }, [activeStep, graph.edges, nodeById]);
+
   const handleDownloadManifest = useCallback(() => {
     const json = exportTraceManifestJson(graph);
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -266,24 +348,31 @@ export function Tensor5dView({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [graph]);
 
+  const hasMultiRails = Boolean(epocPlanet && epocPlanet.specialists.length > 1);
+
   const applyCameraPreset = useCallback((presetId: CameraPresetId) => {
     const preset = CAMERA_PRESETS.find((p) => p.id === presetId) ?? CAMERA_PRESETS[0];
     setActivePreset(presetId);
     const s = sceneRefs.current;
     if (!s) return;
+    const xShift = hasMultiRails && (presetId === 'iso' || presetId === 'top') ? 3.8 : 0;
+    const zBack = hasMultiRails && presetId === 'iso' ? 6.5 : hasMultiRails && presetId === 'top' ? 3.5 : 0;
+    const yLift = hasMultiRails && presetId === 'iso' ? 1.8 : hasMultiRails && presetId === 'top' ? 6.0 : 0;
+    const pos: [number, number, number] = [preset.position[0] + xShift, preset.position[1] + yLift, preset.position[2] + zBack];
+    const tgt: [number, number, number] = [preset.target[0] + xShift, preset.target[1], preset.target[2]];
     if (s.isSoftwareGl) {
-      s.camera.position.set(...preset.position);
-      s.controls.target.set(...preset.target);
+      s.camera.position.set(...pos);
+      s.controls.target.set(...tgt);
       s.controls.update();
       s.camTransitioning = false;
       s.requestRender();
     } else {
-      s.targetCamPos.set(...preset.position);
-      s.targetLookAt.set(...preset.target);
+      s.targetCamPos.set(...pos);
+      s.targetLookAt.set(...tgt);
       s.camTransitioning = true;
       s.requestRender();
     }
-  }, []);
+  }, [hasMultiRails]);
 
   // Keyboard shortcut: H toggles controls dock, R resets camera
   useEffect(() => {
@@ -349,7 +438,7 @@ export function Tensor5dView({
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.minDistance = 6.5;
-    controls.maxDistance = 42;
+    controls.maxDistance = 60;
     controls.maxPolarAngle = Math.PI * 0.62;
     controls.update();
 
@@ -394,6 +483,7 @@ export function Tensor5dView({
       nodeMeshes: new Map(),
       edgeEntries: [],
       hitProxies: [],
+      edgeHitProxies: [],
       spineCols: [],
       envTex,
       isSoftwareGl,
@@ -403,7 +493,11 @@ export function Tensor5dView({
       camTransitioning: false,
       currentExplode: 1.0,
       targetExplode: 1.0,
+      activeStep: null,
+      packetPhase: 0,
     };
+
+    const _pktPos = new THREE.Vector3();
 
     const drawFrame = () => {
       rafId = null;
@@ -421,6 +515,19 @@ export function Tensor5dView({
           : THREE.MathUtils.damp(refs.currentExplode, refs.targetExplode, 7, dt);
         applyExplodePositions(refs);
         needsMore = Math.abs(refs.currentExplode - refs.targetExplode) > 0.002;
+      }
+
+      // Animate glowing message-flow packet beads along active step edges (GPU WebGL only; static midpoint on software GL)
+      if (!isSoftwareGl && refs.activeStep !== null) {
+        refs.packetPhase = (refs.packetPhase + dt * 0.55) % 1;
+        for (const e of refs.edgeEntries) {
+          if (!e.packetMesh) continue;
+          if (e.packetMesh.visible) {
+            e.curve.getPointAt(refs.packetPhase, _pktPos);
+            e.packetMesh.position.copy(_pktPos);
+            needsMore = true;
+          }
+        }
       }
 
       if (refs.camTransitioning) {
@@ -494,21 +601,40 @@ export function Tensor5dView({
     };
 
     let lastHover = 0;
+    const onPointerLeave = () => {
+      setFloatingTip(null);
+      renderer.domElement.style.cursor = 'grab';
+    };
+
     const onPointerMove = (ev: PointerEvent) => {
       const now = performance.now();
-      if (now - lastHover < 60) return;
+      if (now - lastHover < 36) return;
       lastHover = now;
+      const rect = renderer.domElement.getBoundingClientRect();
+      const relX = ev.clientX - rect.left;
+      const relY = ev.clientY - rect.top;
       updatePointer(ev);
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(refs.hitProxies, false);
       if (hits.length > 0) {
-        const lbl = hits[0].object.userData.label as string | undefined;
+        const tip = hits[0].object.userData.tip as Omit<FloatingTooltipData, 'x' | 'y'> | undefined;
         renderer.domElement.style.cursor = 'pointer';
-        setHoveredLabel(lbl ?? null);
-      } else {
-        renderer.domElement.style.cursor = 'grab';
-        setHoveredLabel(null);
+        if (tip) {
+          setFloatingTip({ ...tip, x: relX, y: relY });
+          return;
+        }
       }
+      const eHits = raycaster.intersectObjects(refs.edgeHitProxies, false);
+      if (eHits.length > 0) {
+        const tip = eHits[0].object.userData.tip as Omit<FloatingTooltipData, 'x' | 'y'> | undefined;
+        renderer.domElement.style.cursor = 'help';
+        if (tip) {
+          setFloatingTip({ ...tip, x: relX, y: relY });
+          return;
+        }
+      }
+      renderer.domElement.style.cursor = 'grab';
+      setFloatingTip(null);
     };
 
     const onContextLost = (ev: Event) => {
@@ -523,6 +649,7 @@ export function Tensor5dView({
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
@@ -544,6 +671,7 @@ export function Tensor5dView({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
@@ -579,6 +707,7 @@ export function Tensor5dView({
     s.nodeMeshes.clear();
     s.edgeEntries = [];
     s.hitProxies = [];
+    s.edgeHitProxies = [];
     s.spineCols = [];
 
     const plateW = 12.6;
@@ -789,10 +918,9 @@ export function Tensor5dView({
       botPin.position.y = -0.28;
       ng.add(topPin, botPin);
 
-      // Node label sprite (only when concise graph or important nodes)
-      const showLabel = graph.nodes.length <= 28 || node.dim === 0 || node.dim === 5 || node.isEmptyPlaceholder;
+      // Node label sprite — default OFF (hover-only floating tooltip) unless user toggles All Labels
       let labelSprite: THREE.Sprite | undefined;
-      if (showLabel) {
+      if (showAllLabels) {
         const tex = makeTextPlateTexture(
           node.label,
           node.kind === 'bridge' ? 'unit' : node.kind,
@@ -815,10 +943,20 @@ export function Tensor5dView({
         ng.add(labelSprite);
       }
 
-      // Simplified invisible hit proxy for fast raycasting
+      // Simplified invisible hit proxy for fast hover-tooltip & click raycasting
       const proxy = new THREE.Mesh(hitGeo, hitMat);
       proxy.userData.nodeId = node.id;
-      proxy.userData.label = `${node.label} · ${node.subtitle}`;
+      proxy.userData.tip = {
+        badge: `${node.kind.toUpperCase()} · ${dimMeta.axisCode}`,
+        title: node.label,
+        accentHex: dimMeta.colorHex,
+        rows: [
+          { k: 'Role', v: node.subtitle },
+          { k: 'Source', v: node.sourceRef },
+          { k: 'Seal', v: `CRC ${node.sealHex.slice(2, 10)}` },
+          { k: 'Detail', v: node.detail.slice(0, 48) },
+        ],
+      } satisfies Omit<FloatingTooltipData, 'x' | 'y'>;
       ng.add(proxy);
       s.hitProxies.push(proxy);
 
@@ -834,15 +972,16 @@ export function Tensor5dView({
       s.rootGroup.add(ng);
     }
 
-    // Build curved spline TubeGeometry code-paths between nodes
-    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+    // Build curved spline TubeGeometry code-paths + animated pulse beads + edge hover proxies
+    const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+    const packetGeo = new THREE.SphereGeometry(0.115, 10, 8);
     for (const edge of graph.edges) {
-      const fromN = nodeById.get(edge.from);
-      const toN = nodeById.get(edge.to);
+      const fromN = nodeMap.get(edge.from);
+      const toN = nodeMap.get(edge.to);
       if (!fromN || !toN) continue;
 
       const curve = buildEdgeCurve(fromN.position, toN.position, s.currentExplode);
-      const tubeGeo = new THREE.TubeGeometry(curve, 14, 0.036, 6, false);
+      const tubeGeo = new THREE.TubeGeometry(curve, 14, 0.04, 6, false);
       const col = polarityColorHex(edge.polarity, isDark);
       const eMat = new THREE.MeshStandardMaterial({
         color: col,
@@ -854,15 +993,170 @@ export function Tensor5dView({
         emissiveIntensity: 0.08,
       });
       const mesh = new THREE.Mesh(tubeGeo, eMat);
+      mesh.userData.tip = {
+        badge: `MSG · ${edge.relation.toUpperCase()} · ${edge.polarity.toUpperCase()}`,
+        title: `${fromN.label} → ${toN.label}`,
+        accentHex: edge.polarity === 'factum' ? '#F59E0B' : edge.polarity === 'datum' ? '#22D3EE' : '#94A3B8',
+        rows: [
+          { k: 'From', v: `d${fromN.dim} (${TENSOR_DIMENSIONS[fromN.dim].shortLabel})` },
+          { k: 'To', v: `d${toN.dim} (${TENSOR_DIMENSIONS[toN.dim].shortLabel})` },
+          { k: 'Action', v: 'Use Step controls to trace flow' },
+        ],
+      } satisfies Omit<FloatingTooltipData, 'x' | 'y'>;
+      s.edgeHitProxies.push(mesh);
+
+      const pktMat = new THREE.MeshBasicMaterial({ color: col });
+      const packetMesh = new THREE.Mesh(packetGeo, pktMat);
+      packetMesh.position.copy(curve.getPointAt(0.5));
+      packetMesh.visible = false;
+      s.rootGroup.add(packetMesh);
+
       s.edgeEntries.push({
         mesh,
         material: eMat,
+        curve,
+        packetMesh,
         id: edge.id,
         from: edge.from,
         to: edge.to,
+        fromDim: fromN.dim,
+        toDim: toN.dim,
+        relation: edge.relation,
         polarity: edge.polarity,
       });
       s.rootGroup.add(mesh);
+    }
+
+    // Visually disconnected vertical specialist rails flanking the tensor manifold (EPOC multi-specialist planets)
+    if (epocPlanet && epocPlanet.specialists.length > 1) {
+      const railGapX = 2.65;
+      const railBaseX = plateW / 2 + 2.8;
+      const quorum = evaluateEpocQuorum(epocPlanet);
+      const specMessages = computeSpecialistMessages(epocPlanet);
+      const slotPosMap = new Map<number, THREE.Vector3>();
+
+      epocPlanet.specialists.forEach((sp, idx) => {
+        const rx = railBaseX + idx * railGapX;
+        const accent = sp.enabled
+          ? sp.status === 'FAULT'
+            ? '#FB7185'
+            : getSpecialistColor(sp.threadSlot)
+          : '#64748B';
+        const isDim = activeSpecialistSlot !== null && activeSpecialistSlot !== sp.threadSlot;
+        const railGroup = new THREE.Group();
+        railGroup.position.set(rx, 0, 0);
+
+        // Individual vertical chassis rail (strictly separated in X by air gap!)
+        const mast = new THREE.Mesh(
+          new THREE.BoxGeometry(0.42, 10.8, 0.72),
+          new THREE.MeshStandardMaterial({
+            color: isDark ? 0x152036 : 0xdbe7f5,
+            roughness: 0.42,
+            metalness: 0.56,
+            transparent: isDim || !sp.enabled,
+            opacity: isDim ? 0.25 : sp.enabled ? 0.94 : 0.35,
+          })
+        );
+        railGroup.add(mast);
+
+        // Glowing front accent strip for this isolated specialist stack
+        const strip = new THREE.Mesh(
+          new THREE.BoxGeometry(0.14, 10.9, 0.78),
+          new THREE.MeshStandardMaterial({
+            color: accent,
+            emissive: accent,
+            emissiveIntensity: sp.enabled && !isDim ? (sp.status === 'FAULT' ? 0.95 : 0.5) : 0.05,
+            roughness: 0.28,
+            metalness: 0.7,
+            transparent: isDim,
+            opacity: isDim ? 0.25 : 1,
+          })
+        );
+        strip.position.set(0, 0, 0);
+        railGroup.add(strip);
+
+        // Grounded pedestal foot pad
+        const foot = new THREE.Mesh(
+          new THREE.BoxGeometry(1.1, 0.26, 1.35),
+          new THREE.MeshStandardMaterial({
+            color: isDark ? 0x334155 : 0x64748b,
+            roughness: 0.38,
+            metalness: 0.74,
+          })
+        );
+        foot.position.set(0, -5.5, 0);
+        railGroup.add(foot);
+
+        // 6 level socket collars aligned with d0..d5 planes
+        TENSOR_DIMENSIONS.forEach((dim) => {
+          const collar = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.32, 0.32, 0.2, 10),
+            new THREE.MeshStandardMaterial({
+              color: activeStep === dim.dim ? dim.colorHex : accent,
+              emissive: activeStep === dim.dim ? dim.colorHex : '#000000',
+              emissiveIntensity: activeStep === dim.dim ? 0.85 : 0,
+              roughness: 0.3,
+              metalness: 0.65,
+            })
+          );
+          collar.position.set(0, dim.baseY * s.currentExplode, 0);
+          railGroup.add(collar);
+        });
+
+        // Invisible hover proxy covering the disconnected rail for floating tooltip inspection
+        const spProxy = new THREE.Mesh(
+          new THREE.BoxGeometry(1.2, 11.2, 1.2),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        spProxy.userData.tip = {
+          badge: `RAIL s${sp.threadSlot} · ${sp.enabled ? sp.status : 'OFF'}`,
+          title: sp.name,
+          accentHex: accent,
+          rows: [
+            { k: 'Entry', v: `${sp.entrySymbol} (core ${sp.core})` },
+            { k: 'Role', v: sp.role },
+            { k: 'Caps', v: sp.capabilities.join(', ') || '—' },
+            { k: '44:16:4', v: `bind4=${quorum.bindMaskBin} · ${sp.sealHex.slice(0, 10)}` },
+          ],
+        } satisfies Omit<FloatingTooltipData, 'x' | 'y'>;
+        railGroup.add(spProxy);
+        s.edgeHitProxies.push(spProxy);
+
+        slotPosMap.set(sp.threadSlot, new THREE.Vector3(rx, 0, 0));
+        s.rootGroup.add(railGroup);
+      });
+
+      // Arching 44:16:4 bus message bridges leaping across the air gaps between disconnected specialist rails!
+      for (const me of specMessages) {
+        const a = slotPosMap.get(me.fromSlot);
+        const b = slotPosMap.get(me.toSlot);
+        if (!a || !b) continue;
+        const pA = new THREE.Vector3(a.x, 2.2, 0.42);
+        const pB = new THREE.Vector3(b.x, 2.2, 0.42);
+        const span = Math.abs(pB.x - pA.x);
+        const arch = new THREE.Vector3((pA.x + pB.x) * 0.5, 2.6 + span * 0.24, 1.2 + span * 0.2);
+        const bCurve = new THREE.CatmullRomCurve3([pA, arch, pB]);
+        const bGeo = new THREE.TubeGeometry(bCurve, 20, me.lane === 'fault_alert' ? 0.095 : 0.068, 8, false);
+        const bMat = new THREE.MeshStandardMaterial({
+          color: me.colorHex,
+          emissive: me.colorHex,
+          emissiveIntensity: me.lane === 'fault_alert' ? 1.05 : 0.55,
+          roughness: 0.25,
+          metalness: 0.65,
+        });
+        const bMesh = new THREE.Mesh(bGeo, bMat);
+        bMesh.userData.tip = {
+          badge: `44:16:4 BUS · ${me.lane.toUpperCase()}`,
+          title: `${me.fromName} ↔ ${me.toName}`,
+          accentHex: me.colorHex,
+          rows: [
+            { k: 'Channel', v: me.label },
+            { k: 'Quorum', v: quorum.status },
+          ],
+        } satisfies Omit<FloatingTooltipData, 'x' | 'y'>;
+        s.edgeHitProxies.push(bMesh);
+        s.rootGroup.add(bMesh);
+      }
     }
 
     // Pre-warm shaders on GPU only (never on software WebGL)
@@ -870,13 +1164,14 @@ export function Tensor5dView({
       s.renderer.compile(s.scene, s.camera);
     }
     s.requestRender();
-  }, [graph, theme]);
+  }, [graph, theme, showAllLabels, epocPlanet, activeSpecialistSlot, activeStep]);
 
-  // 3. Apply selection lineage highlighting & polarity filter smoothly without rebuilding renderer
+  // 3. Apply selection lineage highlighting, stepping focus, packet visibility & polarity filter
   useEffect(() => {
     const s = sceneRefs.current;
     if (!s) return;
 
+    s.activeStep = activeStep;
     const isDark = theme === 'dark';
     const activeSet = new Set(lineage?.activeNodeIds ?? []);
     const activeEdgeSet = new Set(lineage?.activeEdgeIds ?? []);
@@ -885,34 +1180,50 @@ export function Tensor5dView({
       const entry = s.nodeMeshes.get(node.id);
       if (!entry) continue;
       const matchesFilter = polarityFilter === 'all' || node.kind === polarityFilter || node.id === selectedNodeId;
-      const inLineage = activeSet.size === 0 || activeSet.has(node.id);
+      const inStep = activeStep === null || node.dim === activeStep;
+      const inLineage = activeStep !== null ? inStep : activeSet.size === 0 || activeSet.has(node.id);
       const isFocus = node.id === selectedNodeId;
 
       const dimOut = !matchesFilter || !inLineage;
       entry.materials.forEach((m, idx) => {
         m.transparent = dimOut;
-        m.opacity = dimOut ? 0.2 : 1.0;
+        m.opacity = dimOut ? 0.18 : 1.0;
         if (idx === 0 || idx === 1) {
-          m.emissiveIntensity = isFocus ? 0.72 : inLineage && matchesFilter ? (isDark ? 0.28 : 0.14) : 0.02;
+          m.emissiveIntensity = isFocus
+            ? 0.78
+            : activeStep !== null && inStep
+              ? 0.56
+              : inLineage && matchesFilter
+                ? isDark
+                  ? 0.28
+                  : 0.14
+                : 0.02;
         }
       });
       if (entry.sprite) {
         entry.sprite.material.opacity = isFocus ? 1.0 : dimOut ? 0.22 : 0.92;
       }
-      const sc = isFocus ? 1.24 : inLineage && matchesFilter ? 1.0 : 0.86;
+      const sc = isFocus ? 1.24 : activeStep !== null && inStep ? 1.12 : inLineage && matchesFilter ? 1.0 : 0.84;
       entry.group.scale.set(sc, sc, sc);
     }
 
     for (const e of s.edgeEntries) {
       const matchesFilter = polarityFilter === 'all' || e.polarity === polarityFilter;
-      const inTrace = activeEdgeSet.has(e.id);
+      const inStep = activeStep !== null && (e.fromDim === activeStep || e.toDim === activeStep);
+      const inTrace = activeStep !== null ? inStep : activeEdgeSet.has(e.id);
       const bright = inTrace && matchesFilter;
-      e.material.opacity = bright ? 0.95 : matchesFilter ? 0.18 : 0.05;
-      e.material.emissiveIntensity = bright ? 0.85 : 0.02;
+      e.material.opacity = bright ? 0.96 : matchesFilter ? 0.14 : 0.04;
+      e.material.emissiveIntensity = bright ? 0.92 : 0.02;
+      if (e.packetMesh) {
+        e.packetMesh.visible = Boolean(bright && activeStep !== null);
+        if (e.packetMesh.visible && s.isSoftwareGl) {
+          e.packetMesh.position.copy(e.curve.getPointAt(0.5));
+        }
+      }
     }
 
     s.requestRender();
-  }, [graph, lineage, polarityFilter, selectedNodeId, theme]);
+  }, [graph, lineage, polarityFilter, selectedNodeId, activeStep, theme]);
 
   // 4. Drive exploded-layer separation smoothly
   useEffect(() => {
@@ -960,15 +1271,29 @@ export function Tensor5dView({
       {/* Minimal Top-Left Header Bar (solid/rgba — zero backdrop-blur over WebGL) */}
       <div className="pointer-events-none absolute left-3 top-3 z-10 flex max-w-[calc(100%-190px)] flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border border-slate-300/80 bg-white/92 px-3 py-1.5 text-xs text-slate-800 dark:border-slate-700/80 dark:bg-[#0B1120]/92 dark:text-slate-100">
         <span className="font-display font-semibold tracking-tight whitespace-nowrap">
-          5D Code-Path Tensor
+          Studio 5D · Message Flow
         </span>
         <span className="hidden font-mono text-[11px] text-slate-500 tabular-nums sm:inline dark:text-slate-400">
-          {graph.appName} · {graph.stats.totalNodes} nodes · {graph.stats.totalEdges} paths · {graph.stats.datumCount} datum · {graph.stats.factumCount} factum · Seal {graph.manifestSealHex.slice(2, 8)}
+          {graph.appName} · {graph.stats.totalNodes} nodes · {graph.stats.totalEdges} msgs · Seal {graph.manifestSealHex.slice(2, 8)}
         </span>
       </div>
 
       {/* Minimal Top-Right Controls Toggle & Export */}
       <div className="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setShowAllLabels((v) => !v)}
+          className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1.5 text-[11px] font-medium ${
+            showAllLabels
+              ? 'border-sky-500 bg-sky-600 text-white dark:border-sky-400 dark:bg-sky-500 dark:text-slate-950'
+              : 'border-slate-300/80 bg-white/92 text-slate-800 hover:bg-white dark:border-slate-700/80 dark:bg-[#0B1120]/92 dark:text-slate-100 dark:hover:bg-[#11192D]'
+          }`}
+          title="Toggle between hover-only floating tooltips (clean default) and all-on 3D node labels"
+        >
+          {showAllLabels ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+          <span className="hidden sm:inline">{showAllLabels ? 'Labels: All' : 'Labels: Hover'}</span>
+        </button>
+
         <button
           type="button"
           onClick={handleDownloadManifest}
@@ -988,17 +1313,173 @@ export function Tensor5dView({
         </button>
       </div>
 
-      {/* Subtle hover readout in top-center only when hovering a 3D node */}
-      {hoveredLabel && (
-        <div className="pointer-events-none absolute left-1/2 top-12 z-10 -translate-x-1/2 rounded border border-sky-400/50 bg-slate-950/92 px-2.5 py-1 font-mono text-[11px] text-sky-200">
-          {hoveredLabel}
+      {/* Floating pointer-tracked tooltip card on hover (nodes, message edges, and disconnected specialist rails) */}
+      {floatingTip && (
+        <div
+          role="tooltip"
+          className="pointer-events-none absolute z-30 w-64 rounded-md border bg-white/95 px-2.5 py-2 text-[11px] text-slate-900 shadow-lg dark:bg-[#0B1120]/95 dark:text-slate-100"
+          style={{
+            left: Math.min(Math.max(floatingTip.x + 14, 12), Math.max(12, (canvasMountRef.current?.clientWidth ?? 700) - 270)),
+            top: Math.min(Math.max(floatingTip.y + 14, 12), Math.max(12, (canvasMountRef.current?.clientHeight ?? 480) - 140)),
+            borderColor: floatingTip.accentHex,
+          }}
+        >
+          <div className="font-mono text-[9px] font-bold uppercase tracking-wide" style={{ color: floatingTip.accentHex }}>
+            {floatingTip.badge}
+          </div>
+          <div className="mt-0.5 truncate font-mono text-[11px] font-bold">{floatingTip.title}</div>
+          <div className="mt-1 space-y-0.5 border-t border-slate-200 pt-1 text-[10px] dark:border-slate-700/80">
+            {floatingTip.rows.map((r) => (
+              <div key={r.k} className="flex justify-between gap-2">
+                <span className="shrink-0 text-slate-500 dark:text-slate-400">{r.k}</span>
+                <span className="truncate text-right font-mono text-slate-800 dark:text-slate-200">{r.v}</span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Collapsible Bottom Control & Datum/Factum Lineage Dock (solid/rgba — zero backdrop-blur) */}
+      {/* Collapsible Bottom Control & Step Message-Flow Dock (solid/rgba — zero backdrop-blur) */}
       {dockOpen && (
         <div className="absolute bottom-3 left-3 right-3 z-10 flex flex-col gap-2 rounded-lg border border-slate-300/85 bg-white/95 p-3 text-xs text-slate-800 dark:border-slate-700/85 dark:bg-[#0B1120]/95 dark:text-slate-100">
-          {/* Controls Strip */}
+          {/* Row 1: Step-by-Step Message Flow Controller */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlayingStep(false);
+                  setActiveStep((prev) =>
+                    prev === null ? TENSOR_DIMENSIONS.length - 1 : (prev - 1 + TENSOR_DIMENSIONS.length) % TENSOR_DIMENSIONS.length
+                  );
+                }}
+                aria-label="Previous flow step"
+                className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-slate-50 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPlayingStep((p) => !p)}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-semibold ${
+                  isPlayingStep
+                    ? 'bg-amber-600 text-white dark:bg-amber-500 dark:text-slate-950'
+                    : 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                }`}
+              >
+                {isPlayingStep ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                <span>{isPlayingStep ? 'Pause' : 'Step Play'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlayingStep(false);
+                  setActiveStep((prev) => (prev === null ? 0 : (prev + 1) % TENSOR_DIMENSIONS.length));
+                }}
+                aria-label="Next flow step"
+                className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-slate-50 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+              <span className="mx-1 hidden h-4 w-px bg-slate-300 sm:inline-block dark:bg-slate-700" />
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlayingStep(false);
+                  setActiveStep(null);
+                }}
+                className={`whitespace-nowrap rounded px-2 py-1 font-mono text-[10px] font-semibold ${
+                  activeStep === null
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400'
+                }`}
+              >
+                All Steps
+              </button>
+              {TENSOR_DIMENSIONS.map((d) => (
+                <button
+                  key={d.key}
+                  type="button"
+                  onClick={() => {
+                    setIsPlayingStep(false);
+                    setActiveStep(d.dim);
+                  }}
+                  className={`whitespace-nowrap rounded px-2 py-1 font-mono text-[10px] font-semibold transition-colors ${
+                    activeStep === d.dim
+                      ? 'text-white shadow-sm'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                  style={activeStep === d.dim ? { backgroundColor: d.colorHex } : undefined}
+                >
+                  d{d.dim} {d.shortLabel}
+                </button>
+              ))}
+            </div>
+
+            {epocPlanet && epocPlanet.specialists.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">Rails:</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveSpecialistSlot(null)}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                    activeSpecialistSlot === null
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  All
+                </button>
+                {epocPlanet.specialists.map((sp) => {
+                  const col = sp.enabled ? getSpecialistColor(sp.threadSlot) : '#64748B';
+                  const sel = activeSpecialistSlot === sp.threadSlot;
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => setActiveSpecialistSlot(sel ? null : sp.threadSlot)}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        sel
+                          ? 'text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                      }`}
+                      style={sel ? { backgroundColor: col, borderColor: col } : { borderColor: col }}
+                    >
+                      s{sp.threadSlot}:{sp.name.slice(0, 6)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Active Step Message-Flow List */}
+          {activeStep !== null && stepMessages.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2 dark:border-slate-800">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                d{activeStep} msgs:
+              </span>
+              {stepMessages.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSelectedNodeId(m.targetNodeId)}
+                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] hover:border-sky-500 dark:border-slate-700 dark:bg-slate-900"
+                >
+                  <span className={m.direction === 'IN' ? 'text-cyan-600 dark:text-cyan-400' : 'text-amber-600 dark:text-amber-400'}>
+                    {m.direction}
+                  </span>
+                  <span className="max-w-[90px] truncate">{m.fromLabel}</span>
+                  <span className="text-slate-400">→</span>
+                  <span className="font-semibold">{m.relation}</span>
+                  <span className="text-slate-400">→</span>
+                  <span className="max-w-[90px] truncate">{m.toLabel}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Row 2: Camera Presets, Polarity Filter & Explode */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
             <div className="flex flex-wrap items-center gap-1.5">
               {CAMERA_PRESETS.map((p) => (
@@ -1059,6 +1540,9 @@ export function Tensor5dView({
                 onClick={() => {
                   setPolarityFilter('all');
                   setExplodeScale(1.0);
+                  setIsPlayingStep(false);
+                  setActiveStep(null);
+                  setActiveSpecialistSlot(null);
                   setSelectedNodeId('idea:root');
                   applyCameraPreset('iso');
                 }}
@@ -1195,7 +1679,11 @@ function applyExplodePositions(refs: SceneRefs): void {
     const tp = nodePosById.get(e.to);
     if (!fp || !tp) continue;
     const oldGeo = e.mesh.geometry;
-    e.mesh.geometry = new THREE.TubeGeometry(buildEdgeCurve(fp, tp, ex), 14, 0.036, 6, false);
+    e.curve = buildEdgeCurve(fp, tp, ex);
+    e.mesh.geometry = new THREE.TubeGeometry(e.curve, 14, 0.04, 6, false);
     oldGeo.dispose();
+    if (e.packetMesh && e.packetMesh.visible) {
+      e.packetMesh.position.copy(e.curve.getPointAt(refs.isSoftwareGl ? 0.5 : refs.packetPhase));
+    }
   }
 }

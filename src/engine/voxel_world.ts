@@ -150,13 +150,62 @@ export interface VoxelCoord4D {
   z: 0 | 1 | 2 | 3;
 }
 
+export type HolonGroup = 'sensor' | 'ui' | 'lisp';
+
+export type HolonMorphShape =
+  | 'cube'
+  | 'dome'
+  | 'cylinder'
+  | 'hex_prism'
+  | 'octa_crystal'
+  | 'capsule_pill'
+  | 'wedge_console'
+  | 'stacked_plates'
+  | 'torus_ring';
+
+export interface HolonSelfState {
+  holonName: string;
+  purpose: string;
+  group: HolonGroup;
+  value: string;
+  prevValue: string;
+  signature: string;
+  status: 'NOMINAL' | 'CHANGED' | 'CLAMPED' | 'ALERT';
+  accentHex: string;
+  morphShape: HolonMorphShape;
+  onChangeCount: number;
+  lastOutput: string;
+  summary: string;
+  updatedAtIso: string;
+}
+
+export interface HolonBlockMeta {
+  toolboxId: string;
+  group: HolonGroup;
+  holonName: string;
+  purpose: string;
+  accentHex: string;
+  morphShape: HolonMorphShape;
+  onChangeExpr: string;
+  linkedQtClass?: string;
+  linkedPartId?: string;
+  linkedWidgetId?: string;
+  linkedHandlerId?: string;
+  selfState: HolonSelfState;
+}
+
+export function holonCoordKey(t: number, x: number, y: number, z: number): string {
+  return `${t}:${x}:${y}:${z}`;
+}
+
 export interface VoxelWorld {
   name: string;
   revision: number;
   cells: VoxelBlockId[]; // length 256
+  holons?: Record<string, HolonBlockMeta>;
 }
 
-export type VoxelWorldPresetId = 'sanctuary' | 'floating_bug' | 'flat_world' | 'sync_quadbit';
+export type VoxelWorldPresetId = 'sanctuary' | 'floating_bug' | 'flat_world' | 'sync_quadbit' | 'app_flow';
 
 export function voxelIndex(t: number, x: number, y: number, z: number): number {
   return ((t & 3) << 6) | ((z & 3) << 4) | ((y & 3) << 2) | (x & 3);
@@ -176,6 +225,10 @@ export function getVoxel(world: VoxelWorld, t: number, x: number, y: number, z: 
   return (world.cells[voxelIndex(t, x, y, z)] ?? 0) as VoxelBlockId;
 }
 
+export function getHolonAt(world: VoxelWorld, t: number, x: number, y: number, z: number): HolonBlockMeta | undefined {
+  return world.holons?.[holonCoordKey(t, x, y, z)];
+}
+
 export function setVoxel(
   world: VoxelWorld,
   t: number,
@@ -186,14 +239,65 @@ export function setVoxel(
 ): VoxelWorld {
   if (!inBounds4D(t, x, y, z)) return world;
   const idx = voxelIndex(t, x, y, z);
-  if (world.cells[idx] === blockId) return world;
+  const key = holonCoordKey(t, x, y, z);
+  const hasHolon = Boolean(world.holons && world.holons[key]);
+  if (world.cells[idx] === blockId && !(blockId === 0 && hasHolon)) return world;
   const next = world.cells.slice();
   next[idx] = blockId;
-  return { ...world, revision: world.revision + 1, cells: next };
+  let nextHolons = world.holons;
+  if (blockId === 0 && hasHolon && world.holons) {
+    nextHolons = { ...world.holons };
+    delete nextHolons[key];
+  }
+  return nextHolons
+    ? { ...world, revision: world.revision + 1, cells: next, holons: nextHolons }
+    : { ...world, revision: world.revision + 1, cells: next };
+}
+
+export function setVoxelWithHolon(
+  world: VoxelWorld,
+  t: number,
+  x: number,
+  y: number,
+  z: number,
+  blockId: VoxelBlockId,
+  meta: HolonBlockMeta
+): VoxelWorld {
+  if (!inBounds4D(t, x, y, z)) return world;
+  const idx = voxelIndex(t, x, y, z);
+  const next = world.cells.slice();
+  next[idx] = blockId;
+  const key = holonCoordKey(t, x, y, z);
+  return {
+    ...world,
+    revision: world.revision + 1,
+    cells: next,
+    holons: { ...(world.holons ?? {}), [key]: meta },
+  };
+}
+
+export function updateHolonMeta(
+  world: VoxelWorld,
+  t: number,
+  x: number,
+  y: number,
+  z: number,
+  meta: HolonBlockMeta
+): VoxelWorld {
+  if (!inBounds4D(t, x, y, z)) return world;
+  if (getVoxel(world, t, x, y, z) === 0) return world;
+  const key = holonCoordKey(t, x, y, z);
+  return {
+    ...world,
+    revision: world.revision + 1,
+    holons: { ...(world.holons ?? {}), [key]: meta },
+  };
 }
 
 export function cloneVoxelWorld(world: VoxelWorld): VoxelWorld {
-  return { ...world, cells: world.cells.slice() };
+  return world.holons
+    ? { ...world, cells: world.cells.slice(), holons: { ...world.holons } }
+    : { ...world, cells: world.cells.slice() };
 }
 
 export function createVoxelWorld(
@@ -252,6 +356,34 @@ export function createVoxelWorld(
     }
     put(3, 3, 3, 3, 6); // Floating ungrounded T* beacon
     return { name: 'Broken Island (Fix Me)', revision: 0, cells };
+  }
+
+  if (preset === 'app_flow') {
+    // Grounded directional application flow (x=0 -> x=3) with non-touching spans connected by tubes:
+    //   x=0: () Origin bedrock & Qt<T> UI input   x=1: Lisp wire (spaced)
+    //   x=2: ASM compute core (spaced)            x=3: 6NF store + T* seal
+    for (let t = 0; t < 4; t += 1) {
+      // Grounded bedrock anchors separated by air channels so tubes visually bridge each stage
+      put(t, 0, 0, 0, 1); // Origin () anchor
+      put(t, 0, 1, 0, 2); // Qt<T> UI control (x=0)
+      put(t, 0, 0, 3, 1); // Grounded base for second UI element
+      put(t, 0, 1, 3, 2); // Qt<T> Sensor/Display input
+
+      put(t, 1, 0, 2, 1); // Grounded pad for Lisp
+      put(t, 1, 1, 2, 3); // Lisp Copper rule (non-touching Qt<T> at z=0,3)
+
+      put(t, 2, 0, 0, 1); // Grounded pad for ASM
+      put(t, 2, 1, 0, 4); // ASM Obsidian core (non-touching Lisp at x=1,z=2)
+
+      put(t, 3, 0, 2, 1); // Grounded pad for 6NF
+      put(t, 3, 1, 2, 5); // 6NF Amber temporal store
+      put(t, 3, 0, 0, 1); // Grounded pad for T*
+      put(t, 3, 2, 2, 6); // T* Beacon sealing the epoch pipeline
+      if (t === 1 || t === 3) {
+        put(t, 2, 2, 0, 6); // Extra T* seal above ASM on EBBE & EPOC
+      }
+    }
+    return { name: 'App Flow (Tubes)', revision: 0, cells };
   }
 
   // Default: "() Sanctuary" — physically grounded, tautologically sealed 4-epoch structure
@@ -743,3 +875,270 @@ export function computeEpochCounts(world: VoxelWorld): Array<{
     };
   });
 }
+
+// ---------------------------------------------------------------------------
+// 3. Application Flow Layout Scoring & Non-Touching Connection Tubes
+// ---------------------------------------------------------------------------
+export type VoxelFlowEdgeKind = 'logic' | 'wiring' | 'taut' | 'conflict';
+
+export interface VoxelFlowEdge {
+  id: string;
+  epochT: 0 | 1 | 2 | 3;
+  from: VoxelCoord4D & { blockId: VoxelBlockId };
+  to: VoxelCoord4D & { blockId: VoxelBlockId };
+  kind: VoxelFlowEdgeKind;
+  manhattanDist: number;
+  label: string;
+}
+
+export interface FlowLayoutReport {
+  score: number; // 0..100
+  status: 'FLOW_OK' | 'ORDER_WARN' | 'EMPTY';
+  tubeCount: number;
+  forwardEdgeCount: number;
+  reverseEdgeCount: number;
+  stageMeanX: Partial<Record<VoxelBlockId, number>>;
+  issues: string[];
+  summary: string;
+}
+
+const FLOW_STAGE_ORDER: Partial<Record<VoxelBlockId, number>> = {
+  1: 0, // Origin ()
+  2: 1, // Qt<T> UI / Sensor
+  3: 2, // Lisp rule / wire
+  4: 3, // ASM compute
+  5: 4, // 6NF datum store
+  6: 5, // T* seal
+};
+
+function manhattan3(a: VoxelCoord4D, b: VoxelCoord4D): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.z - b.z);
+}
+
+/**
+ * Computes directed connection "tubes" between NON-TOUCHING (Manhattan distance > 1)
+ * blocks inside each epoch that share an application flow relationship:
+ *   - wiring: Origin () -> Qt<T>, Qt<T> -> Lisp
+ *   - logic:  Lisp -> ASM, ASM -> 6NF
+ *   - taut:   6NF / ASM -> T* beacon seal
+ *   - conflict: unsealed Qt<T> <-> Lisp when no T* beacon exists in the epoch
+ */
+export function computeVoxelFlowEdges(world: VoxelWorld): VoxelFlowEdge[] {
+  const edges: VoxelFlowEdge[] = [];
+  const seenPairs = new Set<string>();
+
+  const pushNearest = (
+    t: 0 | 1 | 2 | 3,
+    sources: Array<VoxelCoord4D & { blockId: VoxelBlockId }>,
+    targets: Array<VoxelCoord4D & { blockId: VoxelBlockId }>,
+    kind: VoxelFlowEdgeKind,
+    label: string,
+    maxPerSource = 1
+  ) => {
+    for (const s of sources) {
+      const candidates = targets
+        .map((tgt) => ({ tgt, dist: manhattan3(s, tgt) }))
+        .filter((c) => c.dist > 1) // ONLY non-touching blocks!
+        .sort((a, b) => a.dist - b.dist || a.tgt.x - b.tgt.x || a.tgt.y - b.tgt.y || a.tgt.z - b.tgt.z);
+
+      let added = 0;
+      for (const { tgt, dist } of candidates) {
+        const k1 = `${t}:${s.x},${s.y},${s.z}->${tgt.x},${tgt.y},${tgt.z}`;
+        const k2 = `${t}:${tgt.x},${tgt.y},${tgt.z}->${s.x},${s.y},${s.z}`;
+        if (seenPairs.has(k1) || seenPairs.has(k2)) continue;
+        seenPairs.add(k1);
+        edges.push({
+          id: `${kind}:${k1}`,
+          epochT: t,
+          from: s,
+          to: tgt,
+          kind,
+          manhattanDist: dist,
+          label,
+        });
+        added += 1;
+        if (added >= maxPerSource) break;
+      }
+    }
+  };
+
+  for (let tNum = 0; tNum < VOXEL_EPOCHS; tNum += 1) {
+    const t = tNum as 0 | 1 | 2 | 3;
+    const byId: Record<VoxelBlockId, Array<VoxelCoord4D & { blockId: VoxelBlockId }>> = {
+      0: [],
+      1: [],
+      2: [],
+      3: [],
+      4: [],
+      5: [],
+      6: [],
+    };
+
+    for (let z = 0; z < 4; z += 1) {
+      for (let y = 0; y < 4; y += 1) {
+        for (let x = 0; x < 4; x += 1) {
+          const id = getVoxel(world, t, x, y, z);
+          if (id === 0) continue;
+          byId[id].push({
+            t,
+            x: x as 0 | 1 | 2 | 3,
+            y: y as 0 | 1 | 2 | 3,
+            z: z as 0 | 1 | 2 | 3,
+            blockId: id,
+          });
+        }
+      }
+    }
+
+    const qts = byId[2].slice(0, 4);
+    const lisps = byId[3].slice(0, 4);
+    const asms = byId[4].slice(0, 3);
+    const stores = byId[5].slice(0, 3);
+    const beacons = byId[6].slice(0, 3);
+
+    if (byId[1].length && qts.length) {
+      pushNearest(t, qts.slice(0, 2), byId[1], 'wiring', '() → Qt<T>', 1);
+    }
+    if (qts.length && lisps.length) {
+      pushNearest(t, qts, lisps, 'wiring', 'Qt<T> → Lisp', 1);
+    }
+    if (lisps.length && asms.length) {
+      pushNearest(t, lisps, asms, 'logic', 'Lisp → ASM', 1);
+    }
+    if (asms.length && stores.length) {
+      pushNearest(t, asms, stores, 'logic', 'ASM → 6NF', 1);
+    } else if (lisps.length && stores.length && !asms.length) {
+      pushNearest(t, lisps, stores, 'logic', 'Lisp → 6NF', 1);
+    }
+    if (stores.length && beacons.length) {
+      pushNearest(t, stores, beacons, 'taut', '6NF → T*', 1);
+    } else if (asms.length && beacons.length) {
+      pushNearest(t, asms, beacons, 'taut', 'ASM → T*', 1);
+    } else if (qts.length && beacons.length && !lisps.length) {
+      pushNearest(t, qts.slice(0, 2), beacons, 'taut', 'Qt<T> → T*', 1);
+    }
+
+    if (qts.length && lisps.length && beacons.length === 0) {
+      pushNearest(t, qts.slice(0, 1), lisps.slice(0, 1), 'conflict', 'Unsealed Qt↔Lisp', 1);
+    }
+  }
+
+  return edges;
+}
+
+/**
+ * Scores how well the physical X-axis block layout reflects an application flow pipeline:
+ *   () Origin (left) -> Qt<T> -> Lisp -> ASM -> 6NF -> T* (right)
+ */
+export function evaluateFlowLayout(world: VoxelWorld): FlowLayoutReport {
+  const sumX: Partial<Record<VoxelBlockId, number>> = {};
+  const cnt: Partial<Record<VoxelBlockId, number>> = {};
+  let totalBlocks = 0;
+
+  for (let t = 0; t < VOXEL_EPOCHS; t += 1) {
+    for (let z = 0; z < 4; z += 1) {
+      for (let y = 0; y < 4; y += 1) {
+        for (let x = 0; x < 4; x += 1) {
+          const id = getVoxel(world, t, x, y, z);
+          if (id === 0) continue;
+          totalBlocks += 1;
+          sumX[id] = (sumX[id] ?? 0) + x;
+          cnt[id] = (cnt[id] ?? 0) + 1;
+        }
+      }
+    }
+  }
+
+  if (totalBlocks === 0) {
+    return {
+      score: 0,
+      status: 'EMPTY',
+      tubeCount: 0,
+      forwardEdgeCount: 0,
+      reverseEdgeCount: 0,
+      stageMeanX: {},
+      issues: ['No blocks placed yet'],
+      summary: 'Place Origin, Qt<T>, Lisp, ASM, and 6NF blocks left→right to form an app flow.',
+    };
+  }
+
+  const stageMeanX: Partial<Record<VoxelBlockId, number>> = {};
+  for (const bid of [1, 2, 3, 4, 5, 6] as const) {
+    if (cnt[bid]) {
+      stageMeanX[bid] = Math.round(((sumX[bid] ?? 0) / (cnt[bid] ?? 1)) * 100) / 100;
+    }
+  }
+
+  const edges = computeVoxelFlowEdges(world);
+  let forwardEdgeCount = 0;
+  let reverseEdgeCount = 0;
+  for (const e of edges) {
+    if (e.kind === 'conflict') continue;
+    const sf = FLOW_STAGE_ORDER[e.from.blockId] ?? 0;
+    const st = FLOW_STAGE_ORDER[e.to.blockId] ?? 0;
+    if (sf <= st) {
+      if (e.from.x <= e.to.x) forwardEdgeCount += 1;
+      else reverseEdgeCount += 1;
+    } else if (e.from.x >= e.to.x) {
+      forwardEdgeCount += 1;
+    } else {
+      reverseEdgeCount += 1;
+    }
+  }
+
+  const issues: string[] = [];
+  let penalty = 0;
+  const checks: Array<[VoxelBlockId, VoxelBlockId, string]> = [
+    [2, 3, 'Qt<T> should sit left of or aligned with Lisp'],
+    [3, 4, 'Lisp should sit left of or aligned with ASM'],
+    [4, 5, 'ASM should sit left of or aligned with 6NF'],
+  ];
+  for (const [a, b, msg] of checks) {
+    if (stageMeanX[a] !== undefined && stageMeanX[b] !== undefined && stageMeanX[a]! > stageMeanX[b]! + 0.1) {
+      issues.push(msg);
+      penalty += 18;
+    }
+  }
+  if (!cnt[2]) {
+    issues.push('Missing Qt<T> UI block');
+    penalty += 10;
+  }
+  if (!cnt[3]) {
+    issues.push('Missing Lisp rule block');
+    penalty += 10;
+  }
+  if (!cnt[4]) {
+    issues.push('Missing ASM compute block');
+    penalty += 10;
+  }
+  if (!cnt[5]) {
+    issues.push('Missing 6NF store block');
+    penalty += 8;
+  }
+  if (!cnt[6]) {
+    issues.push('Missing T* tautology seal');
+    penalty += 10;
+  }
+
+  const conflictEdges = edges.filter((e) => e.kind === 'conflict').length;
+  penalty += conflictEdges * 12;
+
+  const score = Math.max(0, Math.min(100, 100 - penalty));
+  const status: FlowLayoutReport['status'] = issues.length === 0 ? 'FLOW_OK' : 'ORDER_WARN';
+  const summary =
+    status === 'FLOW_OK'
+      ? `Flow aligned (${score}%) · ${edges.length} tube${edges.length === 1 ? '' : 's'} linking stages`
+      : `Flow ${score}% · ${issues[0]}`;
+
+  return {
+    score,
+    status,
+    tubeCount: edges.length,
+    forwardEdgeCount,
+    reverseEdgeCount,
+    stageMeanX,
+    issues,
+    summary,
+  };
+}
+

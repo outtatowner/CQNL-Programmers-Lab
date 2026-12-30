@@ -587,5 +587,3 @@ export function buildAspChain(
 export function getAtomById(id: AtomKindId): QtRoleAtom {
   return QT_ROLE_ATOMS.find((a) => a.id === id) ?? QT_ROLE_ATOMS[0];
 }
-
-

@@ -404,4 +404,3 @@ inline void dispatch_render(const WidgetBase* items, size_t count, DrawFn&& draw
 } // namespace cqnl::qt_mocless
 `;
 }
-

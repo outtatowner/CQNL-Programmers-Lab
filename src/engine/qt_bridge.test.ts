@@ -107,5 +107,3 @@ test('QT_ROLE_ATOMS includes AtomShell inheriting Chrome + Surface + Tick and 4 
   assert.deepEqual([...shell.inherits].sort(), ['Chrome', 'Surface', 'Tick']);
   assert.equal(GOLD_MODALS.length, 4);
 });
-
-

@@ -3,9 +3,12 @@ import {
   Copy,
   Download,
   FolderOpen,
+  Monitor,
   Plug,
+  Radio,
   Save,
   Send,
+  Server,
   Terminal,
   Trash2,
   Upload,
@@ -25,6 +28,7 @@ interface Esp32ProjectModalProps {
   onDeleteProject: (projectId: string) => void;
   onExportBundle: () => void;
   onImportBundle: (rawJson: string) => { ok: boolean; error?: string };
+  onLoadCqnlNetExample?: (mode: 'node_a' | 'node_b' | 'workbench') => void;
 }
 
 interface SerialPortLike {
@@ -46,6 +50,7 @@ export function Esp32ProjectModal({
   onDeleteProject,
   onExportBundle,
   onImportBundle,
+  onLoadCqnlNetExample,
 }: Esp32ProjectModalProps) {
   const [tab, setTab] = useState<'projects' | 'serial'>(initialTab);
   const [projectName, setProjectName] = useState(currentAppName);
@@ -260,6 +265,58 @@ export function Esp32ProjectModal({
               <p className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
                 {statusMsg}
               </p>
+            )}
+
+            {onLoadCqnlNetExample && (
+              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-[#0B0F17]">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <Radio className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Loadable Proof Example: CQNL_NET_A|B</span>
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                    Wi-Fi + BLE → native cqnl_net
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  Full end-to-end dual ESP32-S3 stress test comparing 2001 IDC SRA &amp; NetManager2 against zero-heap CQNL.
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLoadCqnlNetExample('node_a');
+                      onClose();
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+                  >
+                    <Monitor className="h-3 w-3" />
+                    <span>Load Node A (NetManager2 Display)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLoadCqnlNetExample('node_b');
+                      onClose();
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
+                  >
+                    <Server className="h-3 w-3" />
+                    <span>Load Node B (SRA Headless)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLoadCqnlNetExample('workbench');
+                      onClose();
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-200"
+                  >
+                    <Radio className="h-3 w-3" />
+                    <span>Open Dual-Node Proof</span>
+                  </button>
+                </div>
+              </div>
             )}
 
             <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">

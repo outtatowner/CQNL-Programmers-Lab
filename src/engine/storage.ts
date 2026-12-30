@@ -29,5 +29,3 @@ export function savePreferences(prefs: SavedPreferences): void {
     // ignore quota errors in restricted frames
   }
 }
-
-

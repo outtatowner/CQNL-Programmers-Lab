@@ -1,0 +1,947 @@
+import { useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Code2,
+  Copy,
+  Cpu,
+  GitBranch,
+  Layers,
+  Link2,
+  Plus,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import type { Esp32BoardConfig } from '../engine/esp32s3';
+import {
+  compileUmlToScheme,
+  createUmlPreset,
+  exportUmlToTextDsl,
+  materializeUmlToStudio5d,
+  parseUmlTextDsl,
+  type MaterializedUmlBundle,
+  type UmlClassNode,
+  type UmlModel,
+  type UmlPresetId,
+  type UmlStereotype,
+} from '../engine/uml_to_scheme';
+import { CodeHighlight, type CodeLang } from './CodeHighlight';
+
+interface UmlSchemeStudioProps {
+  config: Esp32BoardConfig;
+  model: UmlModel;
+  onChangeModel: (next: UmlModel) => void;
+  onMaterializeToStudio: (bundle: MaterializedUmlBundle, targetView: 'studio' | 'epoc' | 'wysiwyg') => void;
+}
+
+type CodeViewTab = 'r5rs' | 'cqnl' | 'asm' | 'epoc_cpp' | 'perl5005';
+
+const CODE_TABS: Array<{ id: CodeViewTab; label: string; lang: CodeLang }> = [
+  { id: 'r5rs', label: 'R5RS Scheme', lang: 'lisp' },
+  { id: 'cqnl', label: 'CQNL Static', lang: 'lisp' },
+  { id: 'asm', label: 'ASM', lang: 'asm' },
+  { id: 'epoc_cpp', label: 'EPOC 44:16:4', lang: 'cpp' },
+  { id: 'perl5005', label: 'Perl 5.005', lang: 'plain' },
+];
+
+const STEREOTYPES: UmlStereotype[] = [
+  'specialist',
+  'state-machine',
+  'contract',
+  'actor',
+  'boundary',
+  'entity',
+];
+
+const STEREO_ACCENT: Record<UmlStereotype, string> = {
+  specialist: 'border-sky-400/70 bg-sky-50/90 text-sky-900 dark:border-sky-500/60 dark:bg-sky-500/15 dark:text-sky-200',
+  'state-machine': 'border-violet-400/70 bg-violet-50/90 text-violet-900 dark:border-violet-500/60 dark:bg-violet-500/15 dark:text-violet-200',
+  contract: 'border-emerald-400/70 bg-emerald-50/90 text-emerald-900 dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-200',
+  actor: 'border-amber-400/70 bg-amber-50/90 text-amber-900 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200',
+  boundary: 'border-cyan-400/70 bg-cyan-50/90 text-cyan-900 dark:border-cyan-500/60 dark:bg-cyan-500/15 dark:text-cyan-200',
+  entity: 'border-slate-400/70 bg-slate-100 text-slate-900 dark:border-slate-600 dark:bg-slate-800/80 dark:text-slate-100',
+};
+
+const CARD_W = 238;
+const CARD_H = 164;
+
+export function UmlSchemeStudio({
+  config,
+  model,
+  onChangeModel,
+  onMaterializeToStudio,
+}: UmlSchemeStudioProps) {
+  const [selectedClassId, setSelectedClassId] = useState<string | null>(
+    () => model.classes[0]?.id ?? null
+  );
+  const [editorMode, setEditorMode] = useState<'diagram' | 'dsl'>('diagram');
+  const [dslDraft, setDslDraft] = useState<string>(() => exportUmlToTextDsl(model));
+  const [dslErrors, setDslErrors] = useState<string[]>([]);
+  const [codeTab, setCodeTab] = useState<CodeViewTab>('r5rs');
+  const [copied, setCopied] = useState(false);
+  const [materializedNotice, setMaterializedNotice] = useState<string | null>(null);
+
+  const dragRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  const compiled = useMemo(() => compileUmlToScheme(model, config), [model, config]);
+  const selectedClass = model.classes.find((c) => c.id === selectedClassId) ?? model.classes[0] ?? null;
+
+  const commitModel = (next: UmlModel) => {
+    onChangeModel(next);
+    setDslDraft(exportUmlToTextDsl(next));
+    setDslErrors([]);
+  };
+
+  const handleLoadPreset = (preset: UmlPresetId) => {
+    const next = createUmlPreset(preset);
+    commitModel(next);
+    setSelectedClassId(next.classes[0]?.id ?? null);
+    setMaterializedNotice(null);
+  };
+
+  const handleAddClass = () => {
+    const idx = model.classes.length;
+    const slot = (idx % 4) as 0 | 1 | 2 | 3;
+    const core = (slot >= 2 ? 1 : 0) as 0 | 1;
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const newCls: UmlClassNode = {
+      id: `cls_custom_${Date.now().toString(36).slice(-4)}`,
+      name: `Specialist${idx + 1}`,
+      stereotype: 'specialist',
+      core,
+      threadSlot: slot,
+      x: 24 + col * 292,
+      y: 26 + row * 204,
+      attributes: [{ visibility: '+', name: 'level', type: 'int16', initialValue: '42' }],
+      operations: [
+        {
+          visibility: '+',
+          name: 'step',
+          params: '',
+          returnType: 'int32',
+          schemeExpr: '(+ level 1)',
+        },
+      ],
+      invariants: ['(>= level 1)'],
+    };
+    const next: UmlModel = { ...model, classes: [...model.classes, newCls] };
+    commitModel(next);
+    setSelectedClassId(newCls.id);
+  };
+
+  const handleAddRelation = () => {
+    if (model.classes.length < 2) return;
+    const from = selectedClass ?? model.classes[0];
+    const others = model.classes.filter((c) => c.id !== from.id);
+    const existingTargets = new Set(
+      model.relations.filter((r) => r.fromId === from.id).map((r) => r.toId)
+    );
+    const target = others.find((c) => !existingTargets.has(c.id)) ?? others[0];
+    if (!target) return;
+    const nextRel = {
+      id: `rel_${Date.now().toString(36).slice(-4)}`,
+      fromId: from.id,
+      toId: target.id,
+      kind: 'message' as const,
+      label: `<<44:16:4>> ${from.operations[0]?.name ?? 'sync'}()`,
+    };
+    commitModel({ ...model, relations: [...model.relations, nextRel] });
+  };
+
+  const handleUpdateClass = (classId: string, patch: Partial<UmlClassNode>) => {
+    commitModel({
+      ...model,
+      classes: model.classes.map((c) => (c.id === classId ? { ...c, ...patch } : c)),
+    });
+  };
+
+  const handleDeleteClass = (classId: string) => {
+    if (model.classes.length <= 1) return;
+    const nextClasses = model.classes.filter((c) => c.id !== classId);
+    const nextRelations = model.relations.filter(
+      (r) => r.fromId !== classId && r.toId !== classId
+    );
+    commitModel({ ...model, classes: nextClasses, relations: nextRelations });
+    setSelectedClassId(nextClasses[0]?.id ?? null);
+  };
+
+  const handleDslChange = (raw: string) => {
+    setDslDraft(raw);
+    const parsed = parseUmlTextDsl(raw, model);
+    setDslErrors(parsed.errors);
+    if (parsed.errors.length === 0) {
+      onChangeModel(parsed.model);
+    }
+  };
+
+  const handlePointerDownCard = (e: React.PointerEvent, cls: UmlClassNode) => {
+    e.stopPropagation();
+    setSelectedClassId(cls.id);
+    dragRef.current = {
+      id: cls.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: cls.x,
+      origY: cls.y,
+    };
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    const nx = Math.max(8, Math.min(540, Math.round((drag.origX + dx) / 8) * 8));
+    const ny = Math.max(8, Math.min(340, Math.round((drag.origY + dy) / 8) * 8));
+    onChangeModel({
+      ...model,
+      classes: model.classes.map((c) => (c.id === drag.id ? { ...c, x: nx, y: ny } : c)),
+    });
+  };
+
+  const handleCanvasPointerUp = () => {
+    if (dragRef.current) {
+      setDslDraft(exportUmlToTextDsl(model));
+    }
+    dragRef.current = null;
+  };
+
+  const handleMaterialize = (targetView: 'studio' | 'epoc' | 'wysiwyg') => {
+    const bundle = materializeUmlToStudio5d(model, config);
+    onMaterializeToStudio(bundle, targetView);
+    setMaterializedNotice(
+      `Materialized ${Math.min(4, model.classes.length)} UML specialists into ${
+        targetView === 'studio' ? 'Studio 5D' : targetView === 'epoc' ? 'EPOC Planet' : 'Qt<T> Static UI'
+      }`
+    );
+  };
+
+  const activeCodeText =
+    codeTab === 'r5rs'
+      ? compiled.r5rsScheme
+      : codeTab === 'cqnl'
+        ? compiled.cqnlScheme
+        : codeTab === 'asm'
+          ? compiled.compiledAsm
+          : codeTab === 'epoc_cpp'
+            ? compiled.epocCppHeader
+            : compiled.perl5005Wire;
+
+  const activeCodeLang = CODE_TABS.find((t) => t.id === codeTab)?.lang ?? 'lisp';
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(activeCodeText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch {
+      // Ignore clipboard restriction in iframe
+    }
+  };
+
+  const contractsByClass = useMemo(() => {
+    const map = new Map<string, typeof compiled.contracts>();
+    for (const c of compiled.contracts) {
+      const arr = map.get(c.classId);
+      if (arr) arr.push(c);
+      else map.set(c.classId, [c]);
+    }
+    return map;
+  }, [compiled.contracts]);
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      {/* Top Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-[#0F141F]">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <GitBranch className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+            <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+              UML 2.x → Executable Scheme
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { id: 'sat_net', label: "Sat-Net Quorum ('99→'26)" },
+                { id: 'eclipse_scheme', label: 'Eclipse Scheme AST' },
+                { id: 'reactor_fsm', label: 'Thermal FSM' },
+              ] as const
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => handleLoadPreset(p.id)}
+                className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  model.preset === p.id
+                    ? 'border-sky-500 bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex rounded border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-[#0B0F17]">
+            <button
+              type="button"
+              onClick={() => setEditorMode('diagram')}
+              className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                editorMode === 'diagram'
+                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Diagram
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDslDraft(exportUmlToTextDsl(model));
+                setEditorMode('dsl');
+              }}
+              className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                editorMode === 'dsl'
+                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              UML DSL
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleAddClass}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Plus className="h-3 w-3" />
+            <span>Class</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleAddRelation}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Link2 className="h-3 w-3" />
+            <span>Link</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleMaterialize('epoc')}
+            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
+          >
+            <Cpu className="h-3 w-3" />
+            <span>→ EPOC</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleMaterialize('studio')}
+            className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Materialize → Studio 5D</span>
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+
+      {materializedNotice && (
+        <div className="flex items-center justify-between rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-mono text-[11px] text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200">
+          <span className="inline-flex items-center gap-1.5">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {materializedNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setMaterializedNotice(null)}
+            className="text-[10px] underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main 2-Column Workspace: Interactive UML Diagram/DSL (Left) + Live Inspector & Scheme/VM (Right) */}
+      <div className="grid min-w-0 gap-2 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        {/* Left: UML Canvas + 1999 vs 2026 EPOC Proof Bar */}
+        <section className="flex min-w-0 flex-col overflow-hidden rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0F141F]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-slate-800">
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                {model.name}
+              </div>
+              <div className="truncate text-[10.5px] text-slate-500 dark:text-slate-400">
+                {model.description}
+              </div>
+            </div>
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
+                compiled.allContractsPass && !compiled.compileError && !compiled.vmError
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                  : 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300'
+              }`}
+            >
+              {compiled.allContractsPass ? (
+                <ShieldCheck className="h-3.5 w-3.5" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5" />
+              )}
+              <span>
+                Contracts {compiled.contracts.filter((c) => c.passed).length}/{compiled.contracts.length}
+              </span>
+            </span>
+          </div>
+
+          {editorMode === 'diagram' ? (
+            <div
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerLeave={handleCanvasPointerUp}
+              className="relative min-h-[430px] flex-1 overflow-auto bg-slate-50/90 p-3 dark:bg-[#080C12]"
+              style={{
+                backgroundImage:
+                  'radial-gradient(rgba(148,163,184,0.22) 1px, transparent 1px)',
+                backgroundSize: '18px 18px',
+              }}
+            >
+              <div className="relative h-[420px] min-w-[590px]">
+                {/* SVG UML Relationship Connectors */}
+                <svg
+                  className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <marker
+                      id="uml-arrow-msg"
+                      viewBox="0 0 10 10"
+                      refX="9"
+                      refY="5"
+                      markerWidth="7"
+                      markerHeight="7"
+                      orient="auto"
+                    >
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7" />
+                    </marker>
+                    <marker
+                      id="uml-arrow-inherit"
+                      viewBox="0 0 12 12"
+                      refX="10"
+                      refY="6"
+                      markerWidth="9"
+                      markerHeight="9"
+                      orient="auto"
+                    >
+                      <path
+                        d="M 1 1 L 11 6 L 1 11 z"
+                        fill="#ffffff"
+                        stroke="#7c3aed"
+                        strokeWidth="1.6"
+                      />
+                    </marker>
+                    <marker
+                      id="uml-arrow-comp"
+                      viewBox="0 0 12 12"
+                      refX="2"
+                      refY="6"
+                      markerWidth="9"
+                      markerHeight="9"
+                      orient="auto"
+                    >
+                      <path d="M 0 6 L 6 2 L 12 6 L 6 10 z" fill="#059669" />
+                    </marker>
+                  </defs>
+
+                  {model.relations.map((rel) => {
+                    const from = model.classes.find((c) => c.id === rel.fromId);
+                    const to = model.classes.find((c) => c.id === rel.toId);
+                    if (!from || !to) return null;
+                    const fx = from.x + CARD_W / 2;
+                    const fy = from.y + CARD_H / 2;
+                    const tx = to.x + CARD_W / 2;
+                    const ty = to.y + CARD_H / 2;
+                    const dx = tx - fx;
+                    const dy = ty - fy;
+                    const isHoriz = Math.abs(dx) > Math.abs(dy) * 1.4;
+                    const sx = isHoriz
+                      ? dx >= 0
+                        ? from.x + CARD_W + 2
+                        : from.x - 2
+                      : fx;
+                    const sy = isHoriz
+                      ? fy
+                      : dy >= 0
+                        ? from.y + CARD_H + 2
+                        : from.y - 2;
+                    const ex = isHoriz
+                      ? dx >= 0
+                        ? to.x - 4
+                        : to.x + CARD_W + 4
+                      : tx;
+                    const ey = isHoriz
+                      ? ty
+                      : dy >= 0
+                        ? to.y - 4
+                        : to.y + CARD_H + 4;
+
+                    const stroke =
+                      rel.kind === 'inheritance'
+                        ? '#7c3aed'
+                        : rel.kind === 'composition'
+                          ? '#059669'
+                          : '#0284c7';
+
+                    return (
+                      <line
+                        key={rel.id}
+                        x1={sx}
+                        y1={sy}
+                        x2={ex}
+                        y2={ey}
+                        stroke={stroke}
+                        strokeWidth={2}
+                        strokeDasharray={rel.kind === 'dependency' ? '5 4' : undefined}
+                        markerStart={rel.kind === 'composition' ? 'url(#uml-arrow-comp)' : undefined}
+                        markerEnd={
+                          rel.kind === 'inheritance'
+                            ? 'url(#uml-arrow-inherit)'
+                            : 'url(#uml-arrow-msg)'
+                        }
+                      />
+                    );
+                  })}
+                </svg>
+
+                {/* Unoccluded UML Relation Label Layer (always legible above cards) */}
+                <svg
+                  className="pointer-events-none absolute inset-0 z-30 h-full w-full"
+                  aria-hidden="true"
+                >
+                  {model.relations.map((rel) => {
+                    const from = model.classes.find((c) => c.id === rel.fromId);
+                    const to = model.classes.find((c) => c.id === rel.toId);
+                    if (!from || !to) return null;
+                    const fx = from.x + CARD_W / 2;
+                    const fy = from.y + CARD_H / 2;
+                    const tx = to.x + CARD_W / 2;
+                    const ty = to.y + CARD_H / 2;
+                    const dx = tx - fx;
+                    const dy = ty - fy;
+                    const isHoriz = Math.abs(dx) > Math.abs(dy) * 1.4;
+                    const sx = isHoriz ? (dx >= 0 ? from.x + CARD_W : from.x) : fx;
+                    const sy = isHoriz ? fy : dy >= 0 ? from.y + CARD_H : from.y;
+                    const ex = isHoriz ? (dx >= 0 ? to.x : to.x + CARD_W) : tx;
+                    const ey = isHoriz ? ty : dy >= 0 ? to.y : to.y + CARD_H;
+                    const mx = (sx + ex) / 2;
+                    const my = isHoriz ? (sy + ey) / 2 - 14 : (sy + ey) / 2;
+                    const text = rel.label.slice(0, 22);
+                    const pillW = Math.min(138, Math.max(66, Math.round(text.length * 6.2) + 14));
+
+                    return (
+                      <g key={`lbl_${rel.id}`}>
+                        <rect
+                          x={mx - pillW / 2}
+                          y={my - 9}
+                          width={pillW}
+                          height={18}
+                          rx={4}
+                          fill="#0f172a"
+                          fillOpacity={0.92}
+                          stroke="#38bdf8"
+                          strokeOpacity={0.35}
+                          strokeWidth={0.75}
+                        />
+                        <text
+                          x={mx}
+                          y={my + 3}
+                          textAnchor="middle"
+                          fontSize="9.2"
+                          fontFamily="monospace"
+                          fill="#e0f2fe"
+                        >
+                          {text}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+
+                {/* Draggable UML 2.x 3-Compartment Class Cards */}
+                {model.classes.map((cls) => {
+                  const isSel = selectedClass?.id === cls.id;
+                  const clsContracts = contractsByClass.get(cls.id) ?? [];
+                  const allOk = clsContracts.every((c) => c.passed);
+
+                  return (
+                    <div
+                      key={cls.id}
+                      onPointerDown={(e) => handlePointerDownCard(e, cls)}
+                      style={{
+                        left: cls.x,
+                        top: cls.y,
+                        width: CARD_W,
+                      }}
+                      className={`absolute cursor-grab select-none overflow-hidden rounded-md border bg-white shadow-sm transition-shadow active:cursor-grabbing dark:bg-[#0E1523] ${
+                        isSel
+                          ? 'z-20 border-sky-500 ring-2 ring-sky-400/50'
+                          : 'z-10 border-slate-300 hover:border-sky-400 dark:border-slate-700'
+                      }`}
+                    >
+                      {/* Compartment 1: Stereotype + Class Name + EPOC Core/Slot */}
+                      <div
+                        className={`flex items-center justify-between gap-1 border-b px-2 py-1 ${STEREO_ACCENT[cls.stereotype]}`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono text-[9px] leading-none opacity-80">
+                            &laquo;{cls.stereotype}&raquo;
+                          </div>
+                          <div className="truncate font-mono text-xs font-bold leading-tight">
+                            {cls.name}
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded bg-slate-950/80 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-sky-300 tabular-nums">
+                          C{cls.core}·S{cls.threadSlot}
+                        </span>
+                      </div>
+
+                      {/* Compartment 2: Attributes */}
+                      <div className="border-b border-slate-200 px-2 py-1 font-mono text-[10px] text-slate-700 dark:border-slate-800 dark:text-slate-300">
+                        {cls.attributes.map((a, idx) => (
+                          <div key={a.name + idx} className="flex items-center justify-between gap-1 truncate">
+                            <span className="truncate">
+                              {a.visibility}
+                              {a.name}: <span className="text-slate-400">{a.type}</span>
+                            </span>
+                            <span className="font-semibold text-sky-700 tabular-nums dark:text-sky-300">
+                              = {a.initialValue}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Compartment 3: Operations & Corriveau Invariants */}
+                      <div className="flex flex-col gap-0.5 px-2 py-1 font-mono text-[10px]">
+                        {cls.operations.map((op, idx) => (
+                          <div
+                            key={op.name + idx}
+                            className="truncate text-slate-800 dark:text-slate-200"
+                          >
+                            {op.visibility}
+                            {op.name}({op.params}):{' '}
+                            <span className="text-violet-600 dark:text-violet-300">
+                              {op.returnType}
+                            </span>
+                          </div>
+                        ))}
+                        {clsContracts.length > 0 && (
+                          <div className="mt-0.5 flex flex-wrap gap-1 border-t border-slate-100 pt-1 dark:border-slate-800">
+                            {clsContracts.map((ct, idx) => (
+                              <span
+                                key={ct.invariant + idx}
+                                title={`Evaluated: ${ct.evaluatedValue}`}
+                                className={`inline-flex items-center gap-0.5 rounded px-1 py-px text-[9px] font-medium ${
+                                  ct.passed
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                    : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                                }`}
+                              >
+                                {ct.passed ? '✓' : '✗'} inv {ct.invariant}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {cls.states && cls.states.length > 0 && (
+                          <div className="truncate text-[9px] text-violet-600 dark:text-violet-300">
+                            FSM: {cls.states.map((s) => `${s.from}→${s.to}`).join(' · ')}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Bottom status stripe */}
+                      <div
+                        className={`h-0.5 w-full ${allOk ? 'bg-emerald-500/70' : 'bg-rose-500'}`}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="flex min-h-[430px] flex-1 flex-col gap-1.5 bg-slate-50 p-2.5 dark:bg-[#080C12]">
+              <textarea
+                aria-label="UML text DSL editor"
+                value={dslDraft}
+                onChange={(e) => handleDslChange(e.target.value)}
+                spellCheck={false}
+                className="min-h-[380px] flex-1 resize-none rounded border border-slate-300 bg-white p-2.5 font-mono text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+              />
+              {dslErrors.length > 0 ? (
+                <div className="rounded border border-rose-300 bg-rose-50 px-2 py-1 font-mono text-[10.5px] text-rose-800 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200">
+                  {dslErrors[0]}
+                </div>
+              ) : (
+                <div className="font-mono text-[10.5px] text-emerald-700 dark:text-emerald-300">
+                  UML DSL synced live → R5RS Scheme + CQNL Static VM + EPOC 44:16:4
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 1999 Single-Core Closure Scheme vs 2026 Studio 5D EPOC 44:16:4 Proof Bar */}
+          <div className="grid gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 sm:grid-cols-2 dark:border-slate-800 dark:bg-[#0B0F17]">
+            <div className="rounded border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0F141F]">
+              <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                1999 Single-Threaded R5RS Closures
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] text-slate-700 tabular-nums dark:text-slate-300">
+                {(compiled.benchmark.legacy1999HeapBytes / 1024).toFixed(1)} KB heap ·{' '}
+                {compiled.benchmark.legacy1999Closures} closures · ~
+                {compiled.benchmark.legacy1999SingleCoreCycles} cyc · 1 core
+              </div>
+            </div>
+            <div className="rounded border border-emerald-300/70 bg-emerald-50/70 px-2.5 py-1.5 dark:border-emerald-500/35 dark:bg-emerald-500/10">
+              <div className="flex items-center justify-between font-mono text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
+                <span>2026 Studio 5D · EPOC 44:16:4</span>
+                <span>
+                  {compiled.benchmark.ramReductionPct}% less RAM · {compiled.benchmark.speedupFactor}× faster
+                </span>
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] font-semibold text-emerald-950 tabular-nums dark:text-emerald-100">
+                {compiled.benchmark.epoc2026StaticBytes} B static · 0 B heap · 0 GC ·{' '}
+                {compiled.benchmark.epoc2026ParallelCores} core
+                {compiled.benchmark.epoc2026ParallelCores > 1 ? 's' : ''} · {compiled.vmCycles} VM cyc
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Right: Class Inspector + Multi-Target Scheme / ASM / EPOC / Perl 5.005 Output */}
+        <section className="flex min-w-0 flex-col gap-2">
+          {/* Selected UML Class Live Editor */}
+          {selectedClass && (
+            <div className="rounded-md border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
+              <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-200 pb-1.5 dark:border-slate-800">
+                <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-sky-700 dark:text-sky-300">
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>Edit &laquo;{selectedClass.stereotype}&raquo; {selectedClass.name}</span>
+                </div>
+                {model.classes.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteClass(selectedClass.id)}
+                    aria-label={`Delete class ${selectedClass.name}`}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Remove</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <label className="col-span-2 flex flex-col gap-0.5">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">Class Name</span>
+                  <input
+                    type="text"
+                    value={selectedClass.name}
+                    onChange={(e) => handleUpdateClass(selectedClass.id, { name: e.target.value })}
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">Stereotype</span>
+                  <select
+                    value={selectedClass.stereotype}
+                    onChange={(e) =>
+                      handleUpdateClass(selectedClass.id, {
+                        stereotype: e.target.value as UmlStereotype,
+                      })
+                    }
+                    className="rounded border border-slate-200 bg-slate-50 px-1.5 py-1 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                  >
+                    {STEREOTYPES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="grid grid-cols-2 gap-1">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">Core</span>
+                    <select
+                      value={selectedClass.core}
+                      onChange={(e) =>
+                        handleUpdateClass(selectedClass.id, {
+                          core: (Number(e.target.value) === 1 ? 1 : 0) as 0 | 1,
+                        })
+                      }
+                      className="rounded border border-slate-200 bg-slate-50 px-1 py-1 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                    >
+                      <option value={0}>C0</option>
+                      <option value={1}>C1</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">Slot</span>
+                    <select
+                      value={selectedClass.threadSlot}
+                      onChange={(e) =>
+                        handleUpdateClass(selectedClass.id, {
+                          threadSlot: (Number(e.target.value) & 3) as 0 | 1 | 2 | 3,
+                        })
+                      }
+                      className="rounded border border-slate-200 bg-slate-50 px-1 py-1 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                    >
+                      <option value={0}>S0</option>
+                      <option value={1}>S1</option>
+                      <option value={2}>S2</option>
+                      <option value={3}>S3</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              {/* Editable Attributes (tweak values live to test Corriveau invariants!) */}
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    Attributes (live VM bindings)
+                  </span>
+                  {selectedClass.attributes.map((attr, idx) => (
+                    <div key={attr.name + idx} className="flex min-w-0 items-center gap-1">
+                      <span className="min-w-[82px] truncate font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                        {attr.name}
+                      </span>
+                      <input
+                        type="number"
+                        aria-label={`${selectedClass.name} ${attr.name} value`}
+                        value={attr.initialValue}
+                        onChange={(e) => {
+                          const nextAttrs = selectedClass.attributes.map((a, i) =>
+                            i === idx ? { ...a, initialValue: e.target.value } : a
+                          );
+                          handleUpdateClass(selectedClass.id, { attributes: nextAttrs });
+                        }}
+                        className="w-20 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-right font-mono text-[11px] text-slate-900 tabular-nums dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Executable Corriveau Invariants */}
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    Executable Contracts (inv)
+                  </span>
+                  {selectedClass.invariants.map((inv, idx) => {
+                    const audit = (contractsByClass.get(selectedClass.id) ?? [])[idx];
+                    return (
+                      <div key={idx} className="flex min-w-0 items-center gap-1.5 pr-1">
+                        <input
+                          type="text"
+                          aria-label={`${selectedClass.name} invariant ${idx + 1}`}
+                          value={inv}
+                          onChange={(e) => {
+                            const nextInvs = selectedClass.invariants.map((v, i) =>
+                              i === idx ? e.target.value : v
+                            );
+                            handleUpdateClass(selectedClass.id, { invariants: nextInvs });
+                          }}
+                          className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 font-mono text-[10.5px] focus:outline-none ${
+                            audit?.passed
+                              ? 'border-emerald-300 bg-emerald-50/50 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200'
+                              : 'border-rose-400 bg-rose-50 text-rose-900 dark:border-rose-500/50 dark:bg-rose-500/15 dark:text-rose-200'
+                          }`}
+                        />
+                        <span className="shrink-0 font-mono text-[10px] font-bold">
+                          {audit?.passed ? '✓' : '✗'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Multi-Target Generated Code + Live VM Proof */}
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0F141F]">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 px-2.5 py-1.5 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-1">
+                <Code2 className="mr-0.5 h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                {CODE_TABS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setCodeTab(t.id)}
+                    className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      codeTab === t.id
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                        : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+              >
+                {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                <span>{copied ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+
+            <CodeHighlight
+              code={activeCodeText}
+              lang={activeCodeLang}
+              className="max-h-[295px] flex-1 p-2.5 text-[11px]"
+            />
+
+            {/* Live VM Verification Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-[10.5px] dark:border-slate-800 dark:bg-[#0B0F17]">
+              <span
+                className={
+                  compiled.compileError || compiled.vmError
+                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                    : 'font-semibold text-emerald-700 dark:text-emerald-300'
+                }
+              >
+                {compiled.compileError
+                  ? `ERR: ${compiled.compileError}`
+                  : compiled.vmError
+                    ? `VM ERR: ${compiled.vmError}`
+                    : `VM HALT OK · ${compiled.asmOps} ops · ${compiled.vmCycles} cyc`}
+              </span>
+              <span className="truncate text-slate-600 tabular-nums dark:text-slate-300">
+                OUT: [{compiled.vmOutput.join(', ')}]
+              </span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

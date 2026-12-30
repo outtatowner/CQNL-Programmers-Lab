@@ -47,4 +47,3 @@ export function CodeHighlight({ code, lang, className = '' }: CodeHighlightProps
     </pre>
   );
 }
-

@@ -3,6 +3,7 @@ import { crc32 } from './esp32_ide';
 import { compileLispToAsm } from './lisp';
 import { assemble, createInitialVMState, runVM } from './vm';
 import type { QtCanvasWidget, QtElementClass } from './qt_wysiwyg';
+import { resolveStaticLayout } from './qt_nested_layout';
 import type { CalcOp } from './ui_hwa';
 
 export type FbBindTarget = 'fb1' | 'fb0' | 'mix';
@@ -66,9 +67,13 @@ export function buildFb1FrameData(
         : width * height * 2
     : 0;
 
+  const layout = resolveStaticLayout(widgets, width, height);
   const enc = new TextEncoder();
-  const payload = `${config.profile}|${width}x${height}|${displayValue}|${epoch}|${widgets
-    .map((w) => `${w.id}:${w.qtClass}:${w.x},${w.y},${w.w},${w.h}:${w.label}:${w.value}:${w.color}`)
+  const payload = `${config.profile}|${width}x${height}|${displayValue}|${epoch}|${layout.resolved
+    .map(
+      (r) =>
+        `${r.widget.id}:${r.widget.qtClass}:${r.absX},${r.absY},${r.absW},${r.absH}:${r.parentId ?? ''}:${r.visible ? 1 : 0}:${r.widget.label}:${r.widget.value}:${r.widget.color}`
+    )
     .join(';')}`;
   const hash = crc32(enc.encode(payload));
   const checksumHex = `0x${hash.toString(16).toUpperCase().padStart(8, '0')}`;
@@ -77,13 +82,14 @@ export function buildFb1FrameData(
   const bytes: number[] = [];
   if (bpp === 1) {
     for (let i = 0; i < 32; i += 1) {
-      const w = widgets[i % Math.max(1, widgets.length)];
-      const seed = w ? (w.x + w.y + w.w + hash + i * 17) : (hash + i * 13);
+      const r = layout.resolved[i % Math.max(1, layout.resolved.length)];
+      const seed = r ? r.absX + r.absY + r.absW + hash + i * 17 : hash + i * 13;
       bytes.push((seed ^ (seed >>> 5)) & 0xff);
     }
   } else {
     for (let i = 0; i < 16; i += 1) {
-      const w = widgets[i % Math.max(1, widgets.length)];
+      const r = layout.resolved[i % Math.max(1, layout.resolved.length)];
+      const w = r?.widget;
       const rgb565 = !w
         ? 0x0842
         : w.color === 'sky'
@@ -180,5 +186,3 @@ export function evaluateQtButtonAction(action: string, label: string): QtButtonI
 
   return { kind: 'noop' };
 }
-
-

@@ -693,4 +693,3 @@ export function findMatchingParen(pairs: ReadonlyArray<ParenPair>, cursorIndex: 
   }
   return null;
 }
-

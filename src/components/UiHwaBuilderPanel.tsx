@@ -577,5 +577,3 @@ export function UiHwaBuilderPanel({
     </div>
   );
 }
-
-

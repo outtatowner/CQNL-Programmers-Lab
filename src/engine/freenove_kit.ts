@@ -1446,4 +1446,3 @@ export function buildFreenoveProjectBundle(
     headerCpp: generateFreenoveHeader(project.id),
   };
 }
-

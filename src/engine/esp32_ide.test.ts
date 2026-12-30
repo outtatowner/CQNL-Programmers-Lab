@@ -204,5 +204,3 @@ test('all 8 CALC_TEXTBOOK_CHAPTERS code examples compile and execute accurately 
     assert.deepEqual(vm.output, ch.example.expectedOutput, `${ch.id} output mismatch`);
   }
 });
-
-

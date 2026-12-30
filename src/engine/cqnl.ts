@@ -1050,5 +1050,3 @@ export function getEquationLedger(state: CqnlSystemState): EquationRow[] {
     },
   ];
 }
-
-

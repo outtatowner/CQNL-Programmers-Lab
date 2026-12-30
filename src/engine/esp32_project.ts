@@ -7,6 +7,7 @@
  */
 
 import type { Datastore6nfDiskState } from './datastore_6nf';
+import type { EpocPlanet, EpocPlanetScope } from './epoc_planet';
 import type { Esp32BoardConfig } from './esp32s3';
 import type { QtLispHandler } from './lisp_handlers';
 import type { NapkinSketchDoc } from './napkin_sketch';
@@ -32,6 +33,8 @@ export interface Esp32ProjectSnapshot {
   disk6nf: Datastore6nfDiskState;
   napkinDoc: NapkinSketchDoc;
   activeKitProjectId: string | null;
+  epocPlanet?: EpocPlanet;
+  projectScope?: EpocPlanetScope;
 }
 
 export interface StorageLike {

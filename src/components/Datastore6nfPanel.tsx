@@ -431,4 +431,3 @@ export function Datastore6nfPanel({
     </div>
   );
 }
-

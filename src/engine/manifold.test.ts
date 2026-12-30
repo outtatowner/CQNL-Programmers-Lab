@@ -125,5 +125,3 @@ test('stepWildcardCycle evolves self[256] deterministically under *->self->*', (
   assert.ok(s1.cycle.selfExpr.includes('(. self (.'));
   assert.equal(s2.cycle.emitted.length, 2);
 });
-
-

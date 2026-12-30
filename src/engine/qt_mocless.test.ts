@@ -43,4 +43,3 @@ test('generateMoclessHeader emits valid header-only C++17 with hwa dispatch and 
   const ram = estimateMoclessRamBytes(['QLCDNumber', 'QDial']);
   assert.ok(ram > 0 && ram < 512);
 });
-

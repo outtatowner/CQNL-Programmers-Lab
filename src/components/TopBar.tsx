@@ -114,5 +114,3 @@ export function TopBar({ activeTab, onSelectTab, isRunning, onPrimaryAction, has
     </header>
   );
 }
-
-

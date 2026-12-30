@@ -526,6 +526,12 @@ export function buildFlashPackageFiles(
     cqnlNativeHeaderCpp?: string;
     cqnlNativeLisp?: string;
     napkinSvg?: string;
+    bomMd?: string;
+    assemblyGuideMd?: string;
+    deploymentGuideMd?: string;
+    epocHeaderCpp?: string;
+    epocManifestJson?: string;
+    planetSpecMd?: string;
     libraryFiles?: FlashProjectFile[];
   }
 ): FlashProjectFile[] {
@@ -694,7 +700,7 @@ Connect to WiFi AP \`CQNL-ESP32S3\` (password \`4dos-cqnl\`) and open \`http://1
 - \`logic/cqnl_native.lisp\` — Runnable Lisp FFI bindings for CQNL native hardware drivers
 - \`logic/app.asm\` — Compiled register-machine assembly (${summary.asmLines.length} ops)
 - \`docs/wiring.txt\` — Verified ${getEsp32Chip(config.chip).label} ↔ Display pinout table
-- \`docs/trace_5d_manifest.json\` — 5D code-path datum & factum provenance manifest${opts?.napkinSvg ? '\n- `docs/napkin_sketch.svg` — Original napkin sketch blueprint SVG' : ''}${opts?.libraryFiles?.length ? `\n- \`lib/ESP32_CQNL_QT/*\` — Freestanding zero-moc HWA := (. HWA HWA[]) & ESP32* library (${opts.libraryFiles.length} files)` : ''}
+- \`docs/trace_5d_manifest.json\` — 5D code-path datum & factum provenance manifest${opts?.bomMd ? '\n- `docs/BOM.md` — Bill of Materials (MCU, display, sensors, passives, GPIO map & est. cost)' : ''}${opts?.assemblyGuideMd ? '\n- `docs/HARDWARE_ASSEMBLY.md` — Step-by-step hardware assembly, wiring & safety checklist' : ''}${opts?.deploymentGuideMd ? '\n- `docs/DEPLOYMENT_GUIDE.md` — PlatformIO build, USB flash, HTTP/serial & troubleshooting guide' : ''}${opts?.epocHeaderCpp ? '\n- `src/epoc_planet.h` — EPOC (EBBE Planet On a Chip) 44:16:4 bus & concurrent `ebbe_specialist` runtime' : ''}${opts?.epocManifestJson ? '\n- `docs/epoc_planet_manifest.json` — EPOC concurrent entry-point & quorum manifest' : ''}${opts?.planetSpecMd ? '\n- `docs/PLANET_SPEC.md` — Live EPOC planet scope, capabilities & bound thread specification' : ''}${opts?.napkinSvg ? '\n- `docs/napkin_sketch.svg` — Original napkin sketch blueprint SVG' : ''}${opts?.libraryFiles?.length ? `\n- \`lib/ESP32_CQNL_QT/*\` — Freestanding zero-moc HWA := (. HWA HWA[]) & ESP32* library (${opts.libraryFiles.length} files)` : ''}
 `;
 
   const files: FlashProjectFile[] = [
@@ -716,6 +722,24 @@ Connect to WiFi AP \`CQNL-ESP32S3\` (password \`4dos-cqnl\`) and open \`http://1
     { path: 'docs/wiring.txt', content: base.wiringTable },
     { path: 'docs/trace_5d_manifest.json', content: traceManifestJson },
   ];
+  if (opts?.epocHeaderCpp) {
+    files.push({ path: 'src/epoc_planet.h', content: opts.epocHeaderCpp });
+  }
+  if (opts?.epocManifestJson) {
+    files.push({ path: 'docs/epoc_planet_manifest.json', content: opts.epocManifestJson });
+  }
+  if (opts?.planetSpecMd) {
+    files.push({ path: 'docs/PLANET_SPEC.md', content: opts.planetSpecMd });
+  }
+  if (opts?.bomMd) {
+    files.push({ path: 'docs/BOM.md', content: opts.bomMd });
+  }
+  if (opts?.assemblyGuideMd) {
+    files.push({ path: 'docs/HARDWARE_ASSEMBLY.md', content: opts.assemblyGuideMd });
+  }
+  if (opts?.deploymentGuideMd) {
+    files.push({ path: 'docs/DEPLOYMENT_GUIDE.md', content: opts.deploymentGuideMd });
+  }
   if (opts?.napkinSvg) {
     files.push({ path: 'docs/napkin_sketch.svg', content: opts.napkinSvg });
   }
@@ -829,5 +853,3 @@ export function buildStoreZip(files: FlashProjectFile[]): Uint8Array {
   out.set(eocd, pos);
   return out;
 }
-
-

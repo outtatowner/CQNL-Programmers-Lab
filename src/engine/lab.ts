@@ -604,5 +604,3 @@ export function buildUniversalPair(rawInput: string): UniversalPairResult {
     vm,
   };
 }
-
-

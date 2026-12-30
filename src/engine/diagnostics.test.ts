@@ -71,4 +71,3 @@ test('findMatchingParen returns the matching pair at cursor', () => {
   assert.equal(outer.openIndex, 0);
   assert.equal(outer.closeIndex, src.length - 1);
 });
-

@@ -454,5 +454,3 @@ export function CalcTextbookPanel({
     </div>
   );
 }
-
-

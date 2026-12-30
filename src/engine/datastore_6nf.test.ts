@@ -83,4 +83,3 @@ test('exports valid 6NF JSON, SQL DDL, snapshot hex, and C++17 ESP32 header', ()
   assert.ok(header.includes('/db/query'));
   assert.ok(header.includes('cqnl_6nf_register_http'));
 });
-

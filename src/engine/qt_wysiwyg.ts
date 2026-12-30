@@ -10,6 +10,11 @@
 import { compileLispToAsm } from './lisp';
 import { getEsp32Profile, type Esp32DisplayProfile } from './esp32s3';
 import type { QtElementCategory } from './qt_mocless';
+import {
+  createNestedDashboardPreset,
+  formatHwaHierarchySexpr,
+  resolveStaticLayout,
+} from './qt_nested_layout';
 
 export type QtElementClass =
   // Classic core 7
@@ -177,6 +182,16 @@ export interface QtCanvasWidget {
   hwInterface?: string;
   pins?: number[];
   unit?: string;
+  /** Optional container nesting (HWA := (. HWA HWA[])). Absent or undefined = Root Screen. */
+  parentId?: string;
+  /** Auto-layout inner gap in integer pixels (compile-time static ESP32 layout). */
+  layoutGap?: number;
+  /** Container inner padding in integer pixels (compile-time static ESP32 layout). */
+  layoutPadding?: number;
+  /** Column count for QGridLayout (default 2). */
+  layoutCols?: number;
+  /** Active visible child index for QTabWidget / QStackedWidget (default 0). */
+  activeChildIdx?: number;
 }
 
 export function getCatalogItem(qtClass: QtElementClass): QtElementCatalogItem {
@@ -247,10 +262,13 @@ export function clampWidgetToCircle(
 
 export function defaultWysiwygWidgets(
   profile: Esp32DisplayProfile,
-  preset: 'calculator' | 'sensor' | 'blank' = 'calculator'
+  preset: 'calculator' | 'sensor' | 'nested' | 'blank' = 'calculator'
 ): QtCanvasWidget[] {
   if (preset === 'blank') {
     return [];
+  }
+  if (preset === 'nested') {
+    return createNestedDashboardPreset(profile);
   }
 
   const meta = getEsp32Profile(profile);
@@ -390,9 +408,17 @@ export function generateWysiwygCode(
   const h = meta.hasScreen ? meta.height : 240;
   const safeName = sanitizeSym(appName);
 
-  const lispRows = widgets.map((item) => {
+  const layout = resolveStaticLayout(widgets, w, h);
+  const hwaTreeComment = formatHwaHierarchySexpr(widgets, w, h)
+    .split('\n')
+    .map((line) => `;   ${line}`)
+    .join('\n');
+
+  const lispRows = layout.resolved.map((entry) => {
+    const item = entry.widget;
     const kind = getCatalogItem(item.qtClass).lispKind;
-    return `  '(${sanitizeSym(item.id)} ${kind} "${item.label.replace(/"/g, '\\"')}")`;
+    const parentSym = entry.parentId ? sanitizeSym(entry.parentId) : 'root';
+    return `  '(${sanitizeSym(item.id)} ${kind} ${parentSym} "${item.label.replace(/"/g, '\\"')}")`;
   });
 
   const sampleEvalWidget = widgets.find((item) => /\([+\-*/]\s+\d+\s+\d+\)/.test(item.action));
@@ -401,30 +427,36 @@ export function generateWysiwygCode(
     : '(* 6 7)';
 
   const lisp = `; Qt<T> WYSIWYG Generated UI — ${appName}
-; Target: ${meta.label} (${w}x${h}) · ${widgets.length} elements
+; Target: ${meta.label} (${w}x${h}) · ${layout.resolved.length} elements · depth ${layout.maxDepth} · 0 runtime heap
+; HWA := (. HWA HWA[]) && HWA := (. asm (. lisp ()))
+${hwaTreeComment}
 (define ui_name '${safeName})
 (define ui_widgets (list
-${lispRows.join('\n') || "  '(empty label \"Empty\")"}
+${lispRows.join('\n') || "  '(empty label root \"Empty\")"}
 ))
 (define HWA (. asm (. Qt<T> (. lisp ()))))
 
 (emit HWA)
 (emit ui_name)
-(emit ${widgets.length})
+(emit ${layout.resolved.length})
 (emit ${sampleExpr})`;
 
   const compiled = compileLispToAsm(lisp);
   const asm = compiled.errors.length === 0 ? compiled.asm : `; Fix syntax error: ${compiled.errors[0].message}`;
 
-  const cppWidgets = widgets
-    .map((item) => {
+  const cppWidgets = layout.resolved
+    .map((entry) => {
+      const item = entry.widget;
       const partAttr = item.partId ?? '';
       const pinsAttr = item.pins && item.pins.length > 0 ? item.pins.join(',') : '';
-      return `  { "${item.id}", "${item.qtClass}", "${item.label.replace(/"/g, '\\"')}", ${item.x}, ${item.y}, ${item.w}, ${item.h}, "${item.value.replace(/"/g, '\\"')}", "${item.action.replace(/"/g, '\\"')}", "${item.color}", "${partAttr}", "${pinsAttr}" },`;
+      const parentAttr = entry.parentId ?? '';
+      const visFlag = entry.visible ? 1 : 0;
+      return `  { "${item.id}", "${item.qtClass}", "${item.label.replace(/"/g, '\\"')}", ${entry.absX}, ${entry.absY}, ${entry.absW}, ${entry.absH}, "${item.value.replace(/"/g, '\\"')}", "${item.action.replace(/"/g, '\\"')}", "${item.color}", "${partAttr}", "${pinsAttr}", "${parentAttr}", ${entry.depth}, ${visFlag} },`;
     })
     .join('\n');
 
-  const cpp = `// Auto-generated zero-moc Qt<T> UI Layout for /dev/fb1 (${meta.driver} ${w}x${h})
+  const cpp = `// Auto-generated zero-moc Qt<T> Static UI Layout for /dev/fb1 (${meta.driver} ${w}x${h})
+// Compile-time flattened HWA := (. HWA HWA[]) tree — 0 runtime layout solver, 0 heap malloc (${layout.staticTableBytes}B flash table).
 // /dev/fb0 = CQNL heartbeat pixel provenance | /dev/fb1 = Qt<T> App View UI surface.
 #pragma once
 #include <cstdint>
@@ -439,12 +471,16 @@ struct QtFb1Widget {
   const char* accent;
   const char* part_id;
   const char* safe_pins;
+  const char* parent_id;
+  uint8_t depth;
+  uint8_t visible;
 };
 
 static constexpr int CQNL_UI_W = ${w};
 static constexpr int CQNL_UI_H = ${h};
 static constexpr int CQNL_UI_ROUND = ${meta.shape === 'round' ? 1 : 0};
-static constexpr int CQNL_UI_COUNT = ${widgets.length};
+static constexpr int CQNL_UI_COUNT = ${layout.resolved.length};
+static constexpr int CQNL_UI_MAX_DEPTH = ${layout.maxDepth};
 
 static const QtFb1Widget CQNL_UI_WIDGETS[] = {
 ${cppWidgets || '  // (empty layout — built from ())'}
@@ -454,6 +490,7 @@ template <typename DrawFn>
 inline void cqnl_render_qt_fb1(DrawFn&& draw_rect, const char* live_result) {
   for (int i = 0; i < CQNL_UI_COUNT; ++i) {
     const auto& el = CQNL_UI_WIDGETS[i];
+    if (!el.visible) continue;
     draw_rect(el.x, el.y, el.w, el.h, el.qt_class, el.label, el.value, el.accent, live_result);
   }
 }`;
@@ -492,5 +529,3 @@ inline void cqnl_render_qt_fb1(DrawFn&& draw_rect, const char* live_result) {
 
   return { lisp, asm, cpp, html };
 }
-
-

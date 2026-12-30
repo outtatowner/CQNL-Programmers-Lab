@@ -17,6 +17,9 @@ interface QtWidgetFaceProps {
   lastTrace?: string;
   hasClickHandler?: boolean;
   clickHandlerLabel?: string;
+  /** True when nested child widgets are rendered inside this container's bounds. */
+  hasNestedChildren?: boolean;
+  nestedChildCount?: number;
   onButtonClick?: () => void;
   onWidgetClick?: () => void;
   onValueChange?: (nextVal: string) => void;
@@ -35,6 +38,8 @@ export function QtWidgetFace({
   lastTrace,
   hasClickHandler = false,
   clickHandlerLabel,
+  hasNestedChildren = false,
+  nestedChildCount = 0,
   onButtonClick,
   onWidgetClick,
   onValueChange,
@@ -295,7 +300,7 @@ export function QtWidgetFace({
     case 'QGroupBox':
       return (
         <div className="relative flex h-full w-full flex-col rounded-xs border border-slate-600/80 bg-slate-900/25 p-1">
-          <span className="inline-block w-fit bg-[#060E1A] px-1 font-mono text-[8.5px] font-semibold text-slate-300">
+          <span className="inline-block w-fit bg-[#060E1A] px-1 font-mono text-[8px] font-semibold leading-none text-slate-300">
             {w.label}
           </span>
         </div>
@@ -303,26 +308,36 @@ export function QtWidgetFace({
 
     case 'QTabWidget': {
       const tabs = (rawVal || 'Main | IO').split('|').map((s) => s.trim()).filter(Boolean);
+      const activeIdx = Math.max(0, Math.min(Math.max(0, tabs.length - 1), w.activeChildIdx ?? 0));
       return (
-        <div className="flex h-full w-full items-stretch gap-0.5 rounded-xs border border-slate-700 bg-slate-950 p-0.5 font-mono text-[8.5px]">
-          {tabs.slice(0, 4).map((t, idx) => (
-            <div
-              key={t + idx}
-              className={`flex flex-1 items-center justify-center truncate rounded-xs px-1 ${
-                idx === 0 ? `${accent.bar} font-bold text-slate-950` : 'text-slate-400'
-              }`}
-            >
-              {t}
+        <div className="flex h-full w-full flex-col rounded-xs border border-slate-700 bg-slate-950/85 font-mono text-[8px]">
+          <div className="flex h-[16px] shrink-0 items-stretch gap-0.5 border-b border-slate-800 p-0.5">
+            {tabs.slice(0, 4).map((t, idx) => (
+              <div
+                key={t + idx}
+                className={`flex flex-1 items-center justify-center truncate rounded-xs px-1 ${
+                  idx === activeIdx ? `${accent.bar} font-bold text-slate-950` : 'text-slate-400'
+                }`}
+              >
+                {t}
+              </div>
+            ))}
+          </div>
+          {!hasNestedChildren && (
+            <div className="flex flex-1 items-center justify-center text-[7.5px] text-slate-500">
+              Empty tabs
             </div>
-          ))}
+          )}
         </div>
       );
     }
 
     case 'QScrollArea':
       return (
-        <div className="flex h-full w-full items-stretch rounded-xs border border-slate-700 bg-slate-900/70">
-          <div className="flex-1 truncate p-1.5 font-mono text-[9px] text-slate-300">{rawVal || w.label}</div>
+        <div className="flex h-full w-full items-stretch rounded-xs border border-slate-700 bg-slate-900/45">
+          <div className="flex-1 truncate p-1 font-mono text-[8.5px] text-slate-300">
+            {hasNestedChildren ? '' : rawVal || w.label}
+          </div>
           <div className="w-1.5 bg-slate-800 p-px">
             <div className="h-1/2 w-full rounded-full bg-slate-500" />
           </div>
@@ -331,16 +346,22 @@ export function QtWidgetFace({
 
     case 'QSplitter':
       return (
-        <div className="flex h-full w-full items-stretch rounded-xs border border-slate-700 bg-slate-900/70 font-mono text-[8.5px] text-slate-300">
-          <div className="flex flex-1 items-center justify-center border-r border-slate-600">A</div>
-          <div className="flex flex-1 items-center justify-center">B</div>
+        <div className="flex h-full w-full items-stretch rounded-xs border border-slate-700/80 bg-slate-900/35 font-mono text-[8.5px] text-slate-300">
+          {hasNestedChildren ? (
+            <div className="h-full w-full" />
+          ) : (
+            <>
+              <div className="flex flex-1 items-center justify-center border-r border-slate-600">A</div>
+              <div className="flex flex-1 items-center justify-center">B</div>
+            </>
+          )}
         </div>
       );
 
     case 'QStackedWidget':
       return (
-        <div className="flex h-full w-full items-center justify-center rounded-xs border border-sky-500/40 bg-slate-900/80 font-mono text-[9px] text-sky-200">
-          {rawVal || w.label}
+        <div className="flex h-full w-full items-center justify-center rounded-xs border border-sky-500/40 bg-slate-900/35 font-mono text-[8.5px] text-sky-200">
+          {hasNestedChildren ? null : rawVal || w.label}
         </div>
       );
 
@@ -379,11 +400,20 @@ export function QtWidgetFace({
     case 'QGridLayout':
       return (
         <div
-          className={`flex h-full w-full items-center justify-center rounded-xs border border-dashed border-sky-500/45 bg-sky-500/5 font-mono text-[8.5px] text-sky-300 ${
+          className={`flex h-full w-full items-center justify-center rounded-xs border border-dashed ${
+            hasNestedChildren
+              ? 'border-sky-500/35 bg-sky-950/15'
+              : 'border-sky-500/55 bg-sky-500/10'
+          } font-mono text-[8.5px] text-sky-300 ${
             w.qtClass === 'QVBoxLayout' ? 'flex-col' : 'flex-row'
           }`}
         >
-          <span className="truncate px-1">{w.qtClass}</span>
+          {!hasNestedChildren && (
+            <span className="truncate px-1">
+              {w.qtClass}
+              {nestedChildCount > 0 ? ` (${nestedChildCount})` : ' · empty'}
+            </span>
+          )}
         </div>
       );
 
@@ -417,9 +447,13 @@ export function QtWidgetFace({
 
     case 'QDialog':
       return (
-        <div className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-violet-400/60 bg-slate-900 font-mono text-[8.5px]">
-          <div className="bg-violet-600/80 px-1.5 py-0.5 font-semibold text-white">{w.label}</div>
-          <div className="flex-1 truncate p-1.5 text-slate-200">{rawVal || 'Confirm action'}</div>
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-violet-400/60 bg-slate-900/80 font-mono text-[8.5px]">
+          <div className="bg-violet-600/80 px-1.5 py-0.5 font-semibold leading-tight text-white">
+            {w.label}
+          </div>
+          {!hasNestedChildren && (
+            <div className="flex-1 truncate p-1.5 text-slate-200">{rawVal || 'Confirm action'}</div>
+          )}
         </div>
       );
 
@@ -958,4 +992,3 @@ export function QtWidgetFace({
 
   return content;
 }
-

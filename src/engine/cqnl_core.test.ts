@@ -74,5 +74,3 @@ test('gammaStepBudget and bare-metal osmosis HAL match CQNL specs', () => {
   assert.equal(spike.banachViolation, true);
   assert.equal(spike.dampedQ16, QCNL10_SANCTUARY);
 });
-
-

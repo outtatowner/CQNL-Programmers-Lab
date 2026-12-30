@@ -579,5 +579,3 @@ export function Esp32Fb0Preview({
     </section>
   );
 }
-
-

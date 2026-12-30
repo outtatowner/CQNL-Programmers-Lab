@@ -6,6 +6,7 @@ import {
   type QtLispHandler,
 } from '../engine/lisp_handlers';
 import { evaluateQtButtonAction } from '../engine/qt_fb1';
+import { resolveStaticLayout } from '../engine/qt_nested_layout';
 import {
   VIRTUAL_VERB_LABELS,
   getVirtualProfileForWidget,
@@ -61,6 +62,7 @@ export function QtAppSurface({
   const targetW = 248;
   const scale = targetW / screenW;
   const stageH = Math.round(screenH * scale);
+  const staticLayout = resolveStaticLayout(widgets, screenW, screenH);
 
   const handleSetVal = (w: QtCanvasWidget, nextVal: string) => {
     onUpdateWidgetValue?.(w.id, nextVal);
@@ -128,6 +130,7 @@ export function QtAppSurface({
           </h2>
           <p className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
             {appName} · {widgets.length} Qt&lt;T&gt;
+            {staticLayout.maxDepth > 0 ? ` · depth ${staticLayout.maxDepth}` : ''}
             {fsmStateId ? ` · ${fsmStateId}` : ''}
           </p>
         </div>
@@ -160,63 +163,70 @@ export function QtAppSurface({
               </span>
             </div>
           ) : (
-            widgets.map((w) => {
-              const attached = getHandlersForWidget(handlers, w.id);
-              const clickHandler = attached.find((h) => h.event === 'onClick');
-              return (
-                <div
-                  key={w.id}
-                  style={{
-                    left: w.x * scale,
-                    top: w.y * scale,
-                    width: w.w * scale,
-                    height: w.h * scale,
-                  }}
-                  className="absolute overflow-hidden"
-                >
-                  <QtWidgetFace
-                    widget={w}
-                    displayValue={displayValue}
-                    interactive
-                    compact={config.profile === 'ssd1306_128'}
-                    lastTrace={lastTrace}
-                    hasClickHandler={Boolean(clickHandler)}
-                    clickHandlerLabel={
-                      clickHandler
-                        ? `#${w.id}.onClick → ${clickHandler.targetState} (${clickHandler.label})`
-                        : undefined
-                    }
-                    onButtonClick={() => handleButtonClick(w)}
-                    onWidgetClick={() => handleWidgetClick(w)}
-                    onValueChange={(val) => handleSetVal(w, val)}
-                  />
-                  {attached.length > 0 && (
-                    <span
-                      title={`${attached.map((h) => h.event).join(', ')} handler attached`}
-                      className="pointer-events-none absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-xs"
+            staticLayout.resolved
+              .filter((entry) => entry.visible)
+              .map((entry) => {
+                const w = entry.widget;
+                const attached = getHandlersForWidget(handlers, w.id);
+                const clickHandler = attached.find((h) => h.event === 'onClick');
+                const isPopulatedContainer = entry.isContainer && entry.directChildCount > 0;
+                return (
+                  <div
+                    key={w.id}
+                    style={{
+                      left: entry.absX * scale,
+                      top: entry.absY * scale,
+                      width: entry.absW * scale,
+                      height: entry.absH * scale,
+                    }}
+                    className={`absolute overflow-hidden ${isPopulatedContainer ? 'pointer-events-none' : ''}`}
+                  >
+                    <QtWidgetFace
+                      widget={w}
+                      displayValue={displayValue}
+                      interactive={!isPopulatedContainer}
+                      compact={config.profile === 'ssd1306_128'}
+                      lastTrace={lastTrace}
+                      hasNestedChildren={isPopulatedContainer}
+                      nestedChildCount={entry.directChildCount}
+                      hasClickHandler={Boolean(clickHandler)}
+                      clickHandlerLabel={
+                        clickHandler
+                          ? `#${w.id}.onClick → ${clickHandler.targetState} (${clickHandler.label})`
+                          : undefined
+                      }
+                      onButtonClick={() => handleButtonClick(w)}
+                      onWidgetClick={() => handleWidgetClick(w)}
+                      onValueChange={(val) => handleSetVal(w, val)}
                     />
-                  )}
-                  {(() => {
-                    const vp = getVirtualProfileForWidget(w);
-                    if (!vp || !onSimulateVirtualStep) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const trace = onSimulateVirtualStep(w.id, vp.defaultVerb);
-                          if (trace) setLastAction(trace);
-                        }}
-                        title={`Virtual ${vp.defaultVerb} on #${w.id}`}
-                        className="absolute right-0.5 bottom-0.5 rounded bg-slate-950/85 px-1 py-0 font-mono text-[7px] font-semibold uppercase tracking-tight text-emerald-300 ring-1 ring-emerald-400/50 hover:bg-emerald-500/30"
-                      >
-                        {VIRTUAL_VERB_LABELS[vp.defaultVerb]}
-                      </button>
-                    );
-                  })()}
-                </div>
-              );
-            })
+                    {attached.length > 0 && !isPopulatedContainer && (
+                      <span
+                        title={`${attached.map((h) => h.event).join(', ')} handler attached`}
+                        className="pointer-events-none absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-xs"
+                      />
+                    )}
+                    {!isPopulatedContainer &&
+                      (() => {
+                        const vp = getVirtualProfileForWidget(w);
+                        if (!vp || !onSimulateVirtualStep) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const trace = onSimulateVirtualStep(w.id, vp.defaultVerb);
+                              if (trace) setLastAction(trace);
+                            }}
+                            title={`Virtual ${vp.defaultVerb} on #${w.id}`}
+                            className="absolute right-0.5 bottom-0.5 rounded bg-slate-950/85 px-1 py-0 font-mono text-[7px] font-semibold uppercase tracking-tight text-emerald-300 ring-1 ring-emerald-400/50 hover:bg-emerald-500/30"
+                          >
+                            {VIRTUAL_VERB_LABELS[vp.defaultVerb]}
+                          </button>
+                        );
+                      })()}
+                  </div>
+                );
+              })
           )}
         </div>
       </div>
@@ -231,4 +241,3 @@ export function QtAppSurface({
     </section>
   );
 }
-

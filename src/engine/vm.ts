@@ -807,5 +807,3 @@ export function runVM(
   }
   return cur;
 }
-
-

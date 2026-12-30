@@ -12,7 +12,9 @@ import {
   ExternalLink,
   FolderArchive,
   FolderOpen,
+  GitBranch,
   Globe,
+  Globe2,
   GraduationCap,
   Grid3X3,
   HardDrive,
@@ -24,6 +26,7 @@ import {
   Moon,
   PenTool,
   Play,
+  Radio,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -72,13 +75,31 @@ import type { VMState } from '../engine/types';
 import {
   evaluatePhysicalResolution,
   evaluateTautologicalResolution,
+  getHolonAt,
+  getVoxel,
+  holonCoordKey,
   setVoxel,
+  setVoxelWithHolon,
+  updateHolonMeta,
   VOXEL_PALETTE,
+  type HolonMorphShape,
   type VoxelBlockId,
   type VoxelWorld,
 } from '../engine/voxel_world';
+import {
+  buildHolonOnChangeHandler,
+  createHolonBlockMeta,
+  evaluateHolonOnChange,
+  type HolonToolboxItem,
+} from '../engine/holon_toolbox';
+import {
+  getSpecialistColor,
+  updateEpocSpecialist,
+  type EpocPlanet,
+} from '../engine/epoc_planet';
 import type { ActiveTab } from './TopBar';
 import { BlockInternalsModal } from './BlockInternalsModal';
+import { HolonToolboxDrawer } from './HolonToolboxDrawer';
 import { ManifoldBackdrop5d } from './ManifoldBackdrop5d';
 import { QtAppSurface } from './QtAppSurface';
 import { StudioCodePane } from './StudioCodePane';
@@ -89,6 +110,7 @@ export interface Mc5dFlowStudioProps {
   config: Esp32BoardConfig;
   appName: string;
   world: VoxelWorld;
+  epocPlanet?: EpocPlanet;
   widgets: QtCanvasWidget[];
   handlers: QtLispHandler[];
   disk6nf: Datastore6nfDiskState;
@@ -106,6 +128,7 @@ export interface Mc5dFlowStudioProps {
   onChangeChip: (chip: Esp32ChipVariantId) => void;
   onChangeProfile: (profile: Esp32DisplayProfile) => void;
   onChangeWorld: (next: VoxelWorld) => void;
+  onChangePlanet?: (next: EpocPlanet) => void;
   onChangeLispCode: (next: string) => void;
   onAddWidget: (widget: QtCanvasWidget) => void;
   onUpdateWidget: (widget: QtCanvasWidget) => void;
@@ -136,17 +159,20 @@ export interface Mc5dFlowStudioProps {
   onCalcEquals: () => void;
   onCustomLispEval: (expr: string, output: string[], error: string | null) => void;
   onDownloadZip: () => void;
-  onOpenIdeTab: (tab: IdeMc5dTab) => void;
+  onOpenIdeTab: (tab: IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet') => void;
   onNavigateSuite: (tab: Exclude<ActiveTab, 'esp32ide'>) => void;
   onOpenProjectsModal: () => void;
   onOpenSerialModal: () => void;
 }
 
 const IDE_PANEL_LAUNCHERS: ReadonlyArray<{
-  id: IdeMc5dTab;
+  id: IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet';
   label: string;
   icon: typeof Box;
 }> = [
+  { id: 'cqnlnet', label: 'CQNL_NET A|B', icon: Radio },
+  { id: 'uml', label: 'UML→Scheme', icon: GitBranch },
+  { id: 'epoc', label: 'EPOC', icon: Globe2 },
   { id: 'voxel', label: 'Minecraft 5D', icon: Box },
   { id: 'quadbit5d', label: '5D→1D', icon: Grid3X3 },
   { id: 'narrative', label: '3D+t', icon: Compass },
@@ -172,6 +198,7 @@ export function Mc5dFlowStudio({
   config,
   appName,
   world,
+  epocPlanet,
   widgets,
   handlers,
   disk6nf,
@@ -189,6 +216,7 @@ export function Mc5dFlowStudio({
   onChangeChip,
   onChangeProfile,
   onChangeWorld,
+  onChangePlanet,
   onChangeLispCode,
   onAddWidget,
   onUpdateWidget,
@@ -225,6 +253,16 @@ export function Mc5dFlowStudio({
   const [viewMode, setViewMode] = useState<VoxelViewMode>('strata4d');
   const [selectedTool, setSelectedTool] = useState<VoxelBlockId>(2);
   const [showOverlays, setShowOverlays] = useState(true);
+  const [showTubes, setShowTubes] = useState(true);
+  const [showAllLabels, setShowAllLabels] = useState(false);
+  const [toolboxOpen, setToolboxOpen] = useState(false);
+  const [activeHolonBrush, setActiveHolonBrush] = useState<HolonToolboxItem | null>(null);
+  const [selectedHolonCoord, setSelectedHolonCoord] = useState<{
+    t: 0 | 1 | 2 | 3;
+    x: number;
+    y: number;
+    z: number;
+  } | null>(null);
   const [flowPath, setFlowPath] = useState<string[]>([]);
   const [explodedBlock, setExplodedBlock] = useState<ExplodedBlockCoord | null>(null);
   const [panelsOpen, setPanelsOpen] = useState(false);
@@ -351,6 +389,72 @@ export function Mc5dFlowStudio({
       }
     },
     [activeFlowNode, flowTrail]
+  );
+
+  const selectedHolonKey = selectedHolonCoord
+    ? holonCoordKey(selectedHolonCoord.t, selectedHolonCoord.x, selectedHolonCoord.y, selectedHolonCoord.z)
+    : null;
+  const selectedHolon = selectedHolonCoord
+    ? getHolonAt(world, selectedHolonCoord.t, selectedHolonCoord.x, selectedHolonCoord.y, selectedHolonCoord.z) ?? null
+    : null;
+
+  const handleDropHolon = useCallback(
+    (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, item: HolonToolboxItem) => {
+      const coordTag = `${t}:${x}:${y}:${z}`;
+      const linkedWidget = item.linkedQtClass
+        ? widgets.find((w) => w.qtClass === item.linkedQtClass)?.id
+        : undefined;
+      const meta = createHolonBlockMeta(item, coordTag, { linkedWidgetId: linkedWidget });
+      const handler = buildHolonOnChangeHandler(meta, coordTag, linkedWidget);
+      meta.linkedHandlerId = handler.id;
+      onChangeWorld(setVoxelWithHolon(world, t, x, y, z, item.voxelBlockId, meta));
+      const existing = handlers.find((h) => h.id === handler.id);
+      if (existing) {
+        onUpdateHandler(handler);
+      } else {
+        onAddHandler(handler);
+      }
+      setSelectedHolonCoord({ t, x, y, z });
+      setToolboxOpen(true);
+    },
+    [handlers, onAddHandler, onChangeWorld, onUpdateHandler, widgets, world]
+  );
+
+  const handleTriggerHolonOnChange = useCallback(
+    (
+      coord: { t: 0 | 1 | 2 | 3; x: number; y: number; z: number },
+      newValue: string,
+      opts?: { morphShape?: HolonMorphShape; onChangeExpr?: string }
+    ) => {
+      const existingMeta = getHolonAt(world, coord.t, coord.x, coord.y, coord.z);
+      if (!existingMeta) return;
+      const coordTag = `${coord.t}:${coord.x}:${coord.y}:${coord.z}`;
+      const nextMeta = evaluateHolonOnChange(existingMeta, newValue, {
+        ...opts,
+        coordTag,
+      });
+      onChangeWorld(updateHolonMeta(world, coord.t, coord.x, coord.y, coord.z, nextMeta));
+      const updatedHandler = buildHolonOnChangeHandler(nextMeta, coordTag, nextMeta.linkedWidgetId);
+      const found = handlers.find((h) => h.id === updatedHandler.id);
+      if (found) onUpdateHandler(updatedHandler);
+      else onAddHandler(updatedHandler);
+    },
+    [handlers, onAddHandler, onChangeWorld, onUpdateHandler, world]
+  );
+
+  const handleQuickPlaceHolon = useCallback(
+    (item: HolonToolboxItem) => {
+      for (let x = 0; x < 4; x += 1) {
+        for (let z = 0; z < 4; z += 1) {
+          if (getVoxel(world, activeT, x, 0, z) === 0) {
+            handleDropHolon(activeT, x, 0, z, item);
+            return;
+          }
+        }
+      }
+      handleDropHolon(activeT, 1, 1, 1, item);
+    },
+    [activeT, handleDropHolon, world]
   );
 
   const stageStatuses = useMemo(
@@ -606,7 +710,7 @@ export function Mc5dFlowStudio({
                     }`}
                   />
                   <span>{stage.code}</span>
-                  <span className="hidden text-[9.5px] font-normal opacity-80 xl:inline">
+                  <span className="hidden text-[9.5px] font-normal opacity-80 2xl:inline">
                     {stage.label}
                   </span>
                 </button>
@@ -653,6 +757,26 @@ export function Mc5dFlowStudio({
             >
               <RotateCcw className="h-3 w-3" />
               <span className="hidden sm:inline">New ()</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenIdeTab('cqnlnet')}
+              title="Open CQNL_NET_A|B Dual-Node Proof & Stress-Test Example"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-emerald-400/60 bg-emerald-50/90 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
+            >
+              <Radio className="h-3 w-3" />
+              <span className="hidden sm:inline">CQNL_NET A|B</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenIdeTab('uml')}
+              title="Open UML 2.x → Executable Scheme & EPOC 44:16:4 Compiler"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-indigo-300 bg-indigo-50/90 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200 dark:hover:bg-indigo-500/25"
+            >
+              <GitBranch className="h-3 w-3" />
+              <span className="hidden sm:inline">UML→Scheme</span>
             </button>
 
             <button
@@ -831,21 +955,42 @@ export function Mc5dFlowStudio({
               selectedTool={selectedTool}
               showGhosts={true}
               showOverlays={showOverlays}
+              showTubes={showTubes}
+              showAllLabels={showAllLabels}
               theme={theme}
               physicalReport={physicalReport}
               tautReport={tautReport}
+              epocPlanet={epocPlanet}
               activeFlowNode={activeFlowNode}
               flowTrail={flowTrail}
+              selectedHolonKey={selectedHolonKey}
+              activeHolonBrush={activeHolonBrush}
               onPlaceVoxel={(t, x, y, z, id) => onChangeWorld(setVoxel(world, t, x, y, z, id))}
               onBreakVoxel={(t, x, y, z) => onChangeWorld(setVoxel(world, t, x, y, z, 0))}
               onSelectEpoch={(t) => setActiveT(t)}
               onDrillFlowNode={handleDrillFlowNode}
               onExplodeBlock={(coord) => setExplodedBlock(coord)}
+              onDropHolon={handleDropHolon}
+              onSelectHolon={(coord) => {
+                setSelectedHolonCoord(coord);
+                if (coord) setToolboxOpen(true);
+              }}
             />
 
-            {/* Minimal Floating Stage HUD */}
+            <HolonToolboxDrawer
+              open={toolboxOpen}
+              onClose={() => setToolboxOpen(false)}
+              activeBrush={activeHolonBrush}
+              onSelectBrush={setActiveHolonBrush}
+              selectedCoord={selectedHolonCoord}
+              selectedHolon={selectedHolon}
+              onTriggerOnChange={handleTriggerHolonOnChange}
+              onQuickPlace={handleQuickPlaceHolon}
+            />
+
+            {/* Minimal Floating Stage HUD (solid/rgba — no backdrop-blur over WebGL) */}
             <div className="pointer-events-none absolute inset-x-2 top-2 flex flex-wrap items-center justify-between gap-1.5">
-              <div className="pointer-events-auto flex items-center gap-0.5 rounded-md border border-slate-200/80 bg-white/85 p-0.5 backdrop-blur-md dark:border-slate-700/80 dark:bg-[#0D121C]/85">
+              <div className="pointer-events-auto flex items-center gap-0.5 rounded-md border border-slate-200/80 bg-white/95 p-0.5 dark:border-slate-700/80 dark:bg-[#0D121C]/95">
                 {([0, 1, 2, 3] as const).map((t) => (
                   <button
                     key={t}
@@ -862,7 +1007,37 @@ export function Mc5dFlowStudio({
                 ))}
               </div>
 
-              <div className="pointer-events-auto flex items-center gap-1 rounded-md border border-slate-200/80 bg-white/85 p-0.5 backdrop-blur-md dark:border-slate-700/80 dark:bg-[#0D121C]/85">
+              {epocPlanet && epocPlanet.specialists.length > 1 && (
+                <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-md border border-slate-200/80 bg-white/95 px-1.5 py-0.5 font-mono text-[10px] dark:border-slate-700/80 dark:bg-[#0D121C]/95">
+                  <span className="text-[9px] font-bold uppercase text-slate-500 dark:text-slate-400">Rails</span>
+                  {epocPlanet.specialists.map((sp) => {
+                    const col = sp.enabled ? getSpecialistColor(sp.threadSlot) : '#64748B';
+                    return (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        disabled={!onChangePlanet}
+                        onClick={() =>
+                          onChangePlanet?.(
+                            updateEpocSpecialist(epocPlanet, sp.id, { enabled: !sp.enabled }, config)
+                          )
+                        }
+                        title={`${sp.name} (slot ${sp.threadSlot}, core ${sp.core}) — click to bind/unbind rail`}
+                        className="rounded border px-1.5 py-0.5 text-[9.5px] font-semibold transition-opacity"
+                        style={{
+                          borderColor: col,
+                          color: sp.enabled ? col : undefined,
+                          opacity: sp.enabled ? 1 : 0.45,
+                        }}
+                      >
+                        s{sp.threadSlot}:{sp.name.slice(0, 6)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="pointer-events-auto flex items-center gap-1 rounded-md border border-slate-200/80 bg-white/95 p-0.5 dark:border-slate-700/80 dark:bg-[#0D121C]/95">
                 {(
                   [
                     { id: 'edit3dt', label: '3D+t' },
@@ -885,6 +1060,42 @@ export function Mc5dFlowStudio({
                 ))}
                 <button
                   type="button"
+                  onClick={() => setShowTubes((v) => !v)}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                    showTubes
+                      ? 'bg-sky-500/20 text-sky-800 dark:text-sky-300'
+                      : 'text-slate-500 hover:bg-slate-200/70 dark:text-slate-400'
+                  }`}
+                >
+                  Tubes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAllLabels((v) => !v)}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                    showAllLabels
+                      ? 'bg-violet-500/20 text-violet-800 dark:text-violet-300'
+                      : 'text-slate-500 hover:bg-slate-200/70 dark:text-slate-400'
+                  }`}
+                  title="Toggle hover-only floating tooltips vs all-on labels"
+                >
+                  {showAllLabels ? 'Labels: All' : 'Labels: Hover'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setToolboxOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                    toolboxOpen
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-emerald-500/15 text-emerald-800 hover:bg-emerald-500/25 dark:text-emerald-300'
+                  }`}
+                  title="Open drag-and-drop sensor, Qt<T> & Lisp holon toolbox"
+                >
+                  <Wrench className="h-3 w-3" />
+                  <span>Toolbox</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowOverlays((v) => !v)}
                   className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                     showOverlays
@@ -903,14 +1114,14 @@ export function Mc5dFlowStudio({
               <button
                 type="button"
                 onClick={() => setDockTab('flow')}
-                className="pointer-events-auto inline-flex max-w-[72%] items-center gap-1 truncate rounded-md border border-slate-200/80 bg-white/85 px-2 py-1 font-mono text-[10px] font-semibold text-slate-800 backdrop-blur-md hover:border-sky-500 dark:border-slate-700/80 dark:bg-[#0D121C]/85 dark:text-slate-200"
+                className="pointer-events-auto inline-flex max-w-[72%] items-center gap-1 truncate rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-800 hover:border-sky-500 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-200"
               >
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: activeFlowNode.accentHex }} />
                 <span className="truncate">
                   {flowTrail.map((n) => n.shortLabel).join(' › ')}
                 </span>
               </button>
-              <span className="rounded-md border border-slate-200/80 bg-white/85 px-2 py-1 font-mono text-[10px] font-semibold text-slate-700 backdrop-blur-md dark:border-slate-700/80 dark:bg-[#0D121C]/85 dark:text-slate-300">
+              <span className="rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-700 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-300">
                 {physicalReport.status === 'PASS' && tautReport.status === 'TAUT'
                   ? '5D OK'
                   : `${physicalReport.floatingCoords.length}↑ ${tautReport.conflictPairs.length}◇`}

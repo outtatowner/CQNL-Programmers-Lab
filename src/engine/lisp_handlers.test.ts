@@ -117,5 +117,3 @@ test('attaching onClick to #title links to #disp and evaluates set_widget values
   const renamed = renameWidgetInHandlers([setWidgetHandler], 'disp', 'lcd_main');
   assert.equal(renamed[0].blocks[1].targetWidgetId, 'lcd_main');
 });
-
-

@@ -1227,5 +1227,3 @@ export const ESP32_CHALLENGES: ReadonlyArray<Esp32Challenge> = [
     },
   },
 ];
-
-

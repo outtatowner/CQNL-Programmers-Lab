@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -14,7 +14,9 @@ import {
   FileCode2,
   FolderArchive,
   FolderOpen,
+  GitBranch,
   Globe,
+  Globe2,
   GraduationCap,
   Grid3X3,
   HardDrive,
@@ -22,6 +24,7 @@ import {
   LayoutTemplate,
   Moon,
   PenTool,
+  Radio,
   RotateCcw,
   Sparkles,
   Sun,
@@ -100,6 +103,11 @@ import {
   generateCqnlNativeLispBindings,
 } from '../engine/cqnl_native';
 import {
+  generateDeploymentGuide,
+  generateHardwareAssemblyGuide,
+  generateProjectBom,
+} from '../engine/project_docs';
+import {
   buildAllVirtualSensorHandlers,
   generateVirtualHandlersHeader,
   getVirtualProfileForWidget,
@@ -110,6 +118,7 @@ import { BeBrainstormPanel } from './BeBrainstormPanel';
 import { CodeEditor } from './CodeEditor';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
 import { Datastore6nfPanel } from './Datastore6nfPanel';
+import { EpocPlanetPanel } from './EpocPlanetPanel';
 import { Esp32Fb0Preview } from './Esp32Fb0Preview';
 import { Esp32GuidePanel } from './Esp32GuidePanel';
 import { Esp32HttpFb0Panel } from './Esp32HttpFb0Panel';
@@ -120,7 +129,21 @@ import { IdeDebuggerPanel } from './IdeDebuggerPanel';
 import { LispHandlerEditor } from './LispHandlerEditor';
 import { QtAppSurface } from './QtAppSurface';
 import { QtWysiwygEditor } from './QtWysiwygEditor';
+import { SensorSimPanel } from './SensorSimPanel';
 import { Tensor5dView } from './Tensor5dView';
+import { UmlSchemeStudio } from './UmlSchemeStudio';
+import { CqnlNetProofPanel } from './CqnlNetProofPanel';
+import {
+  buildCqnlNetProjectBundle,
+  generateCqnlNetCppHeader,
+  generateCqnlNetPerl5005Bridge,
+  type CqnlNetProjectBundle,
+} from '../engine/cqnl_net_ab';
+import {
+  createUmlPreset,
+  type MaterializedUmlBundle,
+  type UmlModel,
+} from '../engine/uml_to_scheme';
 import {
   NAPKIN_PRESETS,
   cloneNapkinDoc,
@@ -177,6 +200,24 @@ import {
   IDE_MC5D_EQUATIONS,
   type LiveIdeSnapshot,
 } from '../engine/ide_mc5d_map';
+import {
+  clampPlanetCoresForChip,
+  createEpocPlanet,
+  createPlanetForGeneratedApp,
+  deriveEpocPlanetSpec,
+  emitEpocManifestJson,
+  emitEpocPlanetHeader,
+  emitEpocPlanetSpecMarkdown,
+  projectPlanetToVoxelCells,
+  type EpocPlanet,
+  type EpocPlanetScope,
+} from '../engine/epoc_planet';
+import { validateLiveProject } from '../engine/live_validation';
+import {
+  issuesToToasts,
+  LiveValidationToasts,
+  type ValidationToastItem,
+} from './LiveValidationToasts';
 import type { ActiveTab } from './TopBar';
 import type { GuideIdeTab } from '../engine/esp32_guide';
 
@@ -198,6 +239,9 @@ export type IdeTab =
   | 'http'
   | 'datastore'
   | 'library'
+  | 'epoc'
+  | 'uml'
+  | 'cqnlnet'
   | 'package'
   | 'guide';
 
@@ -325,6 +369,14 @@ export function Esp32IdeView({
   const [voxelWorld, setVoxelWorld] = useState<VoxelWorld>(() =>
     createVoxelWorld('flat_world')
   );
+  const [epocPlanet, setEpocPlanet] = useState<EpocPlanet>(() =>
+    createEpocPlanet('empty', EMPTY_APP_NAME)
+  );
+  const [umlModel, setUmlModel] = useState<UmlModel>(() => createUmlPreset('sat_net'));
+  const [projectScope, setProjectScope] = useState<EpocPlanetScope>('single');
+  const [toasts, setToasts] = useState<ValidationToastItem[]>([]);
+  const lastValidationSigRef = useRef<string>('');
+  const hadValidationErrRef = useRef<boolean>(false);
   const [activeKitProjectId, setActiveKitProjectId] = useState<string | null>(null);
   const [napkinDoc, setNapkinDoc] = useState<NapkinSketchDoc>(() =>
     cloneNapkinDoc(NAPKIN_PRESETS[0].doc)
@@ -658,26 +710,236 @@ export function Esp32IdeView({
     ];
   }, [config, hwaStore, appliedAppName, appliedWidgets, quadbitLattice, voxelWorld, liveIdeSnapshot]);
 
-  const flashFiles = useMemo(
+  const bomReport = useMemo(
+    () => generateProjectBom(config, appliedWidgets, appliedAppName),
+    [config, appliedWidgets, appliedAppName]
+  );
+
+  const assemblyGuideMd = useMemo(
+    () => generateHardwareAssemblyGuide(config, appliedWidgets, appliedAppName),
+    [config, appliedWidgets, appliedAppName]
+  );
+
+  const epocPlanetSpec = useMemo(
     () =>
-      buildFlashPackageFiles(config, effectiveLisp, effectiveAsm, uiSpec, liveSummary, qtLayoutCpp, {
-        datastoreHeaderCpp,
-        datastoreDatasetJson,
-        handlersHeaderCpp,
-        freenoveHeaderCpp,
-        traceManifestJson,
-        cqnlNativeHeaderCpp,
-        cqnlNativeLisp,
-        napkinSvg: napkinCompiledForExport.napkinSvg,
-        libraryFiles: esp32CqnlQtLibFiles,
+      deriveEpocPlanetSpec(epocPlanet, config, {
+        widgetCount: appliedWidgets.length,
+        handlerCount: handlers.length,
+        atomCount: disk6nf.atoms.length,
       }),
+    [epocPlanet, config, appliedWidgets.length, handlers.length, disk6nf.atoms.length]
+  );
+
+  const planetSpecMd = useMemo(
+    () => emitEpocPlanetSpecMarkdown(epocPlanetSpec, epocPlanet),
+    [epocPlanetSpec, epocPlanet]
+  );
+
+  const deploymentGuideMd = useMemo(
+    () =>
+      generateDeploymentGuide(config, appliedWidgets, {
+        appName: liveSummary.appName,
+        mode: liveSummary.mode,
+        asmOps: liveSummary.asmLines.length,
+        checksumHex: liveSummary.checksumHex,
+        outputPreview: liveSummary.output.join(' | ') || '(none)',
+        planetSpecSummary: epocPlanetSpec.summary,
+        planetBoundCount: epocPlanetSpec.enabledCount,
+        planetCapabilities: epocPlanetSpec.aggregatedCapabilities,
+      }),
+    [config, appliedWidgets, liveSummary, epocPlanetSpec]
+  );
+
+  const epocHeaderCpp = useMemo(
+    () => emitEpocPlanetHeader(epocPlanet, config),
+    [epocPlanet, config]
+  );
+
+  const epocManifestJson = useMemo(
+    () => emitEpocManifestJson(epocPlanet, config),
+    [epocPlanet, config]
+  );
+
+  const liveValidation = useMemo(
+    () =>
+      validateLiveProject({
+        config,
+        world: voxelWorld,
+        widgets: appliedWidgets,
+        epocPlanet,
+        codeErrors: logicExec.errors.map((e) => e.message),
+      }),
+    [config, voxelWorld, appliedWidgets, epocPlanet, logicExec.errors]
+  );
+
+  useEffect(() => {
+    if (liveValidation.signature === lastValidationSigRef.current) return;
+    lastValidationSigRef.current = liveValidation.signature;
+    if (liveValidation.issues.length > 0) {
+      hadValidationErrRef.current = true;
+      setToasts(issuesToToasts(liveValidation.issues));
+    } else if (hadValidationErrRef.current) {
+      hadValidationErrRef.current = false;
+      setToasts([
+        {
+          id: `valid-ok-${Date.now().toString(36)}`,
+          severity: 'ok',
+          source: '5D · Validated',
+          message: 'All live checks passed across 5D, Qt<T>, GPIO, Code, and EPOC.',
+        },
+      ]);
+    }
+  }, [liveValidation]);
+
+  const handleDismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const handleChangeVoxelWorld = useCallback((nextWorld: VoxelWorld) => {
+    setVoxelWorld(nextWorld);
+    setQuadbitLattice((prev) => ({
+      ...exportEpochToQuadbitLattice(nextWorld, 0),
+      name: nextWorld.name || prev.name,
+    }));
+  }, []);
+
+  const handleChangeEpocPlanet = useCallback(
+    (next: EpocPlanet, forceProjectTo5d = true) => {
+      setEpocPlanet(next);
+      if (forceProjectTo5d) {
+        const projected: VoxelWorld = {
+          name: next.name || voxelWorld.name,
+          revision: voxelWorld.revision + 1,
+          cells: projectPlanetToVoxelCells(next) as VoxelWorld['cells'],
+        };
+        setVoxelWorld(projected);
+        setQuadbitLattice({
+          ...exportEpochToQuadbitLattice(projected, 0),
+          name: projected.name,
+        });
+      }
+      setFb0Epoch((e) => e + 1);
+    },
+    [voxelWorld.name, voxelWorld.revision]
+  );
+
+  const handleChangeProjectScope = useCallback(
+    (nextScope: EpocPlanetScope) => {
+      setProjectScope(nextScope);
+      if (nextScope === 'planet' && epocPlanet.specialists.length <= 1) {
+        const expanded = createPlanetForGeneratedApp(appliedAppName, 'planet', config, {
+          hasSensors: appliedWidgets.some((w) => Boolean(w.partId)),
+          hasDisplay: meta.hasScreen,
+          handlerCount: handlers.length,
+          lispCode: effectiveLisp,
+        });
+        handleChangeEpocPlanet(expanded, true);
+      } else if (nextScope === 'single' && epocPlanet.specialists.length > 1) {
+        const single = createPlanetForGeneratedApp(appliedAppName, 'single', config, {
+          lispCode: effectiveLisp,
+        });
+        handleChangeEpocPlanet(single, true);
+      }
+    },
     [
+      epocPlanet.specialists.length,
+      appliedAppName,
       config,
+      appliedWidgets,
+      meta.hasScreen,
+      handlers.length,
       effectiveLisp,
-      effectiveAsm,
-      uiSpec,
-      liveSummary,
-      qtLayoutCpp,
+      handleChangeEpocPlanet,
+    ]
+  );
+
+  const handleMaterializeUml = useCallback(
+    (bundle: MaterializedUmlBundle, targetView: 'studio' | 'epoc' | 'wysiwyg') => {
+      handleChangeEpocPlanet(bundle.epocPlanet, true);
+      setProjectScope('planet');
+      setActiveKitProjectId(null);
+      setWysiwygAppName(bundle.appName);
+      setAppliedAppName(bundle.appName);
+      setWysiwygWidgets(bundle.widgets);
+      setAppliedWidgets(bundle.widgets);
+      widgetsRef.current = bundle.widgets;
+      const defaultHandlers = buildDefaultHandlersForWidgets(bundle.widgets, bundle.appName);
+      setHandlers(defaultHandlers);
+      handlersRef.current = defaultHandlers;
+      setLispCode(bundle.lispCode);
+      setLogicMode('lisp');
+      setDisplaySource('code');
+      setFbBindTarget('fb1');
+      setFb0Epoch((e) => e + 1);
+      setHandlerFireLog((prev) => [
+        `[UML→Scheme] Materialized "${bundle.appName}" (${bundle.epocPlanet.specialists.length} parallel EPOC lanes, ${bundle.widgets.length} Qt<T> widgets)`,
+        ...prev.slice(0, 7),
+      ]);
+      setIdeTab(targetView);
+    },
+    [handleChangeEpocPlanet]
+  );
+
+  const handleLoadCqnlNetBundle = useCallback(
+    (bundle: CqnlNetProjectBundle, targetView: 'studio' | 'wysiwyg' | 'trace') => {
+      setConfig(bundle.config);
+      setProjectScope('planet');
+      setActiveKitProjectId(null);
+      setWysiwygAppName(bundle.appName);
+      setAppliedAppName(bundle.appName);
+      setIdeaPrompt(bundle.ideaPrompt);
+      setWysiwygWidgets(bundle.widgets);
+      setAppliedWidgets(bundle.widgets);
+      widgetsRef.current = bundle.widgets;
+      const gen = generateWysiwygCode(bundle.widgets, bundle.appName, bundle.config.profile);
+      setQtLayoutCpp(gen.cpp);
+      setHandlers(bundle.handlers);
+      handlersRef.current = bundle.handlers;
+      setLispCode(bundle.lispCode);
+      setLogicMode('lisp');
+      setDisplaySource('code');
+      updateDisk(() => bundle.disk6nf);
+      setUmlModel(bundle.umlModel);
+      handleChangeEpocPlanet(bundle.epocPlanet, true);
+      setFbBindTarget(bundle.config.profile === 'headless' ? 'fb0' : 'fb1');
+      setFsmStateId('JOINED_CQNL_NET');
+      setFb0Epoch((e) => e + 1);
+      setHandlerFireLog((prev) => [
+        `[CQNL_NET_A|B] Loaded ${bundle.appName} (${bundle.config.profile} · ${bundle.epocPlanet.specialists.length} EPOC lanes · ${bundle.disk6nf.atoms.length} 6NF atoms)`,
+        ...prev.slice(0, 7),
+      ]);
+      setIdeTab(targetView);
+    },
+    [handleChangeEpocPlanet, updateDisk]
+  );
+
+  const handleLoadCqnlNetFromModal = useCallback(
+    (mode: 'node_a' | 'node_b' | 'workbench') => {
+      if (mode === 'workbench') {
+        setIdeTab('cqnlnet');
+        return;
+      }
+      handleLoadCqnlNetBundle(buildCqnlNetProjectBundle(mode), 'studio');
+    },
+    [handleLoadCqnlNetBundle]
+  );
+
+  const handleLiveWidgetsMirror = useCallback(
+    (next: QtCanvasWidget[]) => {
+      const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+      setWysiwygWidgets(next);
+      setAppliedWidgets(next.map((w) => ({ ...w })));
+      setAppliedAppName(wysiwygAppName);
+      setLispCode(code.lisp);
+      setAsmCode(code.asm);
+      setQtLayoutCpp(code.cpp);
+      setFb0Epoch((e) => e + 1);
+    },
+    [wysiwygAppName, config.profile]
+  );
+
+  const flashFiles = useMemo(() => {
+    const base = buildFlashPackageFiles(config, effectiveLisp, effectiveAsm, uiSpec, liveSummary, qtLayoutCpp, {
       datastoreHeaderCpp,
       datastoreDatasetJson,
       handlersHeaderCpp,
@@ -685,16 +947,66 @@ export function Esp32IdeView({
       traceManifestJson,
       cqnlNativeHeaderCpp,
       cqnlNativeLisp,
-      napkinCompiledForExport.napkinSvg,
-      esp32CqnlQtLibFiles,
-    ]
-  );
+      bomMd: bomReport.markdown,
+      assemblyGuideMd,
+      deploymentGuideMd,
+      epocHeaderCpp,
+      epocManifestJson,
+      planetSpecMd,
+      napkinSvg: napkinCompiledForExport.napkinSvg,
+      libraryFiles: esp32CqnlQtLibFiles,
+    });
+    if (appliedAppName.startsWith('CQNL_NET_')) {
+      const role = appliedAppName.includes('NET_B') ? 'node_b' : 'node_a';
+      return [
+        ...base,
+        {
+          path: 'src/cqnl_net_ab.h',
+          summary: 'CQNL_NET_A|B Wi-Fi/BLE 44:16:4 framing & static report reassembler',
+          content: generateCqnlNetCppHeader(role),
+        },
+        {
+          path: 'scripts/sra_cqnl_bridge.pl',
+          summary: 'Strict Perl 5.005 legacy SRA/NetManager2 Webmin 64B wire-frame bridge',
+          content: generateCqnlNetPerl5005Bridge(),
+        },
+      ];
+    }
+    return base;
+  }, [
+    config,
+    effectiveLisp,
+    effectiveAsm,
+    uiSpec,
+    liveSummary,
+    qtLayoutCpp,
+    datastoreHeaderCpp,
+    datastoreDatasetJson,
+    handlersHeaderCpp,
+    freenoveHeaderCpp,
+    traceManifestJson,
+    cqnlNativeHeaderCpp,
+    cqnlNativeLisp,
+    bomReport.markdown,
+    assemblyGuideMd,
+    deploymentGuideMd,
+    epocHeaderCpp,
+    epocManifestJson,
+    planetSpecMd,
+    napkinCompiledForExport.napkinSvg,
+    esp32CqnlQtLibFiles,
+    appliedAppName,
+  ]);
 
   const activeFile = flashFiles.find((f) => f.path === selectedFilePath) ?? flashFiles[0];
   const sramPct = Math.min(100, budget.sramPercent);
 
   const handleChipChange = (nextChip: Esp32ChipVariantId) => {
-    setConfig((prev) => applyChipDefaultPins(prev, nextChip));
+    setConfig((prev) => {
+      const updated = applyChipDefaultPins(prev, nextChip);
+      setEpocPlanet((cur) => clampPlanetCoresForChip(cur, updated));
+      return updated;
+    });
     setFb0Epoch((e) => e + 1);
   };
 
@@ -914,6 +1226,13 @@ export function Esp32IdeView({
     setLogicMode('lisp');
     setDisplaySource('code');
     setFbBindTarget('fb1');
+    const bpPlanet = createPlanetForGeneratedApp(bp.title, projectScope, { ...config, profile: bp.profile }, {
+      hasSensors: bp.widgets.some((w) => Boolean(w.partId)),
+      hasDisplay: getEsp32Profile(bp.profile).hasScreen,
+      handlerCount: bp.widgets.length,
+      lispCode: bp.lispCode,
+    });
+    handleChangeEpocPlanet(bpPlanet, projectScope === 'planet');
     setFb0Epoch((e) => e + 1);
     setIdeTab(nextTab);
   };
@@ -946,6 +1265,13 @@ export function Esp32IdeView({
     setLogicMode('lisp');
     setDisplaySource('code');
     setFbBindTarget('fb1');
+    const kitPlanet = createPlanetForGeneratedApp(bundle.appName, projectScope, config, {
+      hasSensors: bundle.widgets.some((w) => Boolean(w.partId)),
+      hasDisplay: meta.hasScreen,
+      handlerCount: bundle.handlers.length,
+      lispCode: bundle.lispCode,
+    });
+    handleChangeEpocPlanet(kitPlanet, projectScope === 'planet');
     setFb0Epoch((e) => e + 1);
     setIdeTab(targetTab);
   };
@@ -1026,6 +1352,13 @@ export function Esp32IdeView({
     setDisplaySource('code');
     setFbBindTarget('fb1');
     updateDisk(() => createDiskFromDataset(compiled.datasetId));
+    const napPlanet = createPlanetForGeneratedApp(compiled.appName, projectScope, config, {
+      hasSensors: compiled.widgets.some((w) => Boolean(w.partId)),
+      hasDisplay: meta.hasScreen,
+      handlerCount: compiled.handlers.length,
+      lispCode: compiled.lispCode,
+    });
+    handleChangeEpocPlanet(napPlanet, projectScope === 'planet');
     setFb0Epoch((e) => e + 1);
     setHandlerFireLog([
       `[napkin] Compiled "${compiled.appName}": ${compiled.widgets.length} Qt<T> · ${compiled.bom.length} HW · ${compiled.wireLinks.length} wires.`,
@@ -1050,6 +1383,8 @@ export function Esp32IdeView({
     disk6nf,
     napkinDoc: cloneNapkinDoc(napkinDoc),
     activeKitProjectId,
+    epocPlanet,
+    projectScope,
   });
 
   const handleSaveProject = (name: string) => {
@@ -1075,6 +1410,8 @@ export function Esp32IdeView({
     updateDisk(() => proj.disk6nf);
     setNapkinDoc(cloneNapkinDoc(proj.napkinDoc));
     setActiveKitProjectId(proj.activeKitProjectId);
+    setEpocPlanet(proj.epocPlanet ?? createEpocPlanet('empty', proj.appName));
+    setProjectScope(proj.projectScope ?? (proj.epocPlanet && proj.epocPlanet.specialists.length > 1 ? 'planet' : 'single'));
     setCustomOutOverride(null);
     setFb0Epoch((e) => e + 1);
     setHandlerFireLog([`[project] Loaded "${proj.name}".`]);
@@ -1124,6 +1461,7 @@ export function Esp32IdeView({
     setLastFiredEdgeId(null);
     setHandlerFireLog([]);
     setVoxelWorld(createVoxelWorld('flat_world'));
+    setEpocPlanet(createEpocPlanet('empty', CLEAN_STUDIO_APP_NAME));
     setQuadbitLattice(createQuadbitLattice('mesh_wave', CLEAN_STUDIO_APP_NAME, 0));
     setUiSpec({ ...EMPTY_UI_SPEC, widgets: [] });
     updateDisk(() => createDiskFromDataset('empty'));
@@ -1169,8 +1507,27 @@ export function Esp32IdeView({
     setHandlerFireLog([
       `[ai] ${bundle.appName} · ${bundle.widgets.length} UI · ${bundle.handlers.length} HDL · ${bundle.atoms6nf.length} 6NF`,
     ]);
-    setVoxelWorld(nextWorld);
-    setQuadbitLattice(nextLattice);
+    const aiPlanet = createPlanetForGeneratedApp(bundle.appName, projectScope, config, {
+      hasSensors: bundle.widgets.some((w) => Boolean(w.partId)),
+      hasDisplay: meta.hasScreen,
+      handlerCount: bundle.handlers.length,
+      lispCode: nextLisp,
+    });
+    const aiWorld: VoxelWorld =
+      projectScope === 'planet'
+        ? {
+            name: `${bundle.appName} Planet`,
+            revision: nextWorld.revision + 1,
+            cells: projectPlanetToVoxelCells(aiPlanet) as VoxelWorld['cells'],
+          }
+        : nextWorld;
+    setEpocPlanet(aiPlanet);
+    setVoxelWorld(aiWorld);
+    setQuadbitLattice(
+      projectScope === 'planet'
+        ? { ...exportEpochToQuadbitLattice(aiWorld, 0), name: aiWorld.name }
+        : nextLattice
+    );
     setHwaStore((prev) =>
       prependHwaHolon(prev, {
         tag: bundle.appName.slice(0, 12).toUpperCase(),
@@ -1192,6 +1549,7 @@ export function Esp32IdeView({
           config={config}
           appName={wysiwygAppName}
           world={voxelWorld}
+          epocPlanet={epocPlanet}
           widgets={wysiwygWidgets}
           handlers={handlers}
           disk6nf={disk6nf}
@@ -1212,7 +1570,8 @@ export function Esp32IdeView({
           }}
           onChangeChip={handleChipChange}
           onChangeProfile={handleProfileChange}
-          onChangeWorld={setVoxelWorld}
+          onChangeWorld={handleChangeVoxelWorld}
+          onChangePlanet={handleChangeEpocPlanet}
           onChangeLispCode={(nextLisp) => {
             setLogicMode('lisp');
             setLispCode(nextLisp);
@@ -1300,8 +1659,14 @@ export function Esp32IdeView({
             onDeleteProject={(id) => setSavedProjects(deleteProjectFromStore(id))}
             onExportBundle={handleExportProjectBundle}
             onImportBundle={handleImportProjectBundle}
+            onLoadCqnlNetExample={handleLoadCqnlNetFromModal}
           />
         )}
+        <LiveValidationToasts
+          toasts={toasts}
+          onDismiss={handleDismissToast}
+          onJumpToTab={(t) => setIdeTab(t)}
+        />
       </>
     );
   }
@@ -1409,6 +1774,9 @@ export function Esp32IdeView({
             [
               { id: 'studio', label: 'Studio 5D', icon: Sparkles, primary: true },
               { id: 'voxel', label: 'Minecraft 5D · IDE', icon: Box, primary: true },
+              { id: 'epoc', label: 'EPOC', icon: Globe2, primary: true },
+              { id: 'uml', label: 'UML→Scheme', icon: GitBranch, primary: true },
+              { id: 'cqnlnet', label: 'CQNL_NET A|B', icon: Radio, primary: true },
               { id: 'quadbit5d', label: '5D→1D', icon: Grid3X3, primary: true },
               { id: 'narrative', label: '3D+t', icon: Compass, primary: true },
               { id: 'sketch', label: 'Napkin', icon: PenTool, primary: true },
@@ -1471,6 +1839,27 @@ export function Esp32IdeView({
               </option>
             ))}
           </select>
+
+          <select
+            aria-label="Project scope"
+            value={projectScope}
+            onChange={(e) => handleChangeProjectScope(e.target.value as EpocPlanetScope)}
+            title={epocPlanetSpec.summary}
+            className="rounded border border-emerald-500/40 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-800 focus:outline-none dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+          >
+            <option value="single">()</option>
+            <option value="planet">Planet ({epocPlanetSpec.enabledCount}/4)</option>
+          </select>
+
+          {liveValidation.errorCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setIdeTab(liveValidation.issues[0]?.targetTab ?? 'voxel')}
+              className="rounded border border-rose-500/50 bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+            >
+              {liveValidation.errorCount} err
+            </button>
+          )}
 
           <label htmlFor="esp32-ide-profile" className="sr-only">
             Target display profile
@@ -1546,6 +1935,74 @@ export function Esp32IdeView({
 
       {/* Portal-in Breadcrumb: shows exact Minecraft 5d voxel room while inside any IDE tool */}
       {ideTab !== 'voxel' && (() => {
+        if (ideTab === 'epoc') {
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/25 bg-emerald-50/70 px-2.5 py-1 dark:border-emerald-500/25 dark:bg-emerald-500/10">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px] text-emerald-950 dark:text-emerald-100">
+                <Globe2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="font-semibold">EPOC · EBBE Planet On a Chip</span>
+                <span className="text-emerald-700/70 dark:text-emerald-300/70">/</span>
+                <span className="tabular-nums">t=3 (EPOC) · 44:16:4 bus</span>
+                <span className="text-emerald-700/70 dark:text-emerald-300/70">·</span>
+                <span className="font-semibold">
+                  {epocPlanet.specialists.length}/4 concurrent ebbe_specialist threads
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIdeTab('voxel')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-emerald-600 px-2 py-0.5 font-mono text-[10px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+              >
+                <Box className="h-3 w-3" />
+                <span>← Minecraft 5D World</span>
+              </button>
+            </div>
+          );
+        }
+        if (ideTab === 'uml') {
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-500/25 bg-indigo-50/70 px-2.5 py-1 dark:border-indigo-500/25 dark:bg-indigo-500/10">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px] text-indigo-950 dark:text-indigo-100">
+                <GitBranch className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                <span className="font-semibold">UML 2.x → Executable Scheme</span>
+                <span className="text-indigo-700/70 dark:text-indigo-300/70">/</span>
+                <span>Carleton &apos;99→&apos;26 · EPOC 44:16:4 + Perl 5.005</span>
+                <span className="text-indigo-700/70 dark:text-indigo-300/70">·</span>
+                <span className="font-semibold">
+                  {umlModel.classes.length} classes · {umlModel.relations.length} links
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIdeTab('studio')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-indigo-600 px-2 py-0.5 font-mono text-[10px] font-semibold text-white hover:bg-indigo-700 dark:bg-indigo-500 dark:text-slate-950"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>← Studio 5D</span>
+              </button>
+            </div>
+          );
+        }
+        if (ideTab === 'cqnlnet') {
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/25 bg-emerald-50/70 px-2.5 py-1 dark:border-emerald-500/25 dark:bg-emerald-500/10">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px] text-emerald-950 dark:text-emerald-100">
+                <Radio className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="font-semibold">CQNL_NET_A|B · Dual-Node Proof</span>
+                <span className="text-emerald-700/70 dark:text-emerald-300/70">/</span>
+                <span>Node A (NetManager2 Display) ↔ Node B (SRA Headless Webmin) · Wi-Fi + BLE → cqnl_net</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIdeTab('studio')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-emerald-600 px-2 py-0.5 font-mono text-[10px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>← Studio 5D</span>
+              </button>
+            </div>
+          );
+        }
         const activePortal = getPortalByTab(ideTab);
         return (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/25 bg-emerald-50/70 px-2.5 py-1 dark:border-emerald-500/25 dark:bg-emerald-500/10">
@@ -1612,16 +2069,7 @@ export function Esp32IdeView({
           onChangeIdeaPrompt={setIdeaPrompt}
           onChangeProfile={handleProfileChange}
           onChangeConfig={setConfig}
-          onChangeWidgets={(next) => {
-            const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
-            setWysiwygWidgets(next);
-            setAppliedWidgets(next.map((w) => ({ ...w })));
-            setAppliedAppName(wysiwygAppName);
-            setLispCode(code.lisp);
-            setAsmCode(code.asm);
-            setQtLayoutCpp(code.cpp);
-            setFb0Epoch((e) => e + 1);
-          }}
+          onChangeWidgets={handleLiveWidgetsMirror}
           onChangeLispCode={(next) => {
             setLispCode(next);
             setLogicMode('lisp');
@@ -1649,6 +2097,7 @@ export function Esp32IdeView({
         <Tensor5dView
           graph={trace5dGraph}
           theme={theme}
+          epocPlanet={epocPlanet}
           onOpenStage={(stage) => setIdeTab(stage)}
           onQuickSeedTemplate={handleQuickSeedTemplate}
           onDownloadFlashZip={handleDownloadZip}
@@ -1695,6 +2144,7 @@ export function Esp32IdeView({
 
       {/* STAGE 4: Simulated Visual ESP32-S3 + Selected Display Module */}
       {ideTab === 'trace' && (
+        <div className="flex min-w-0 flex-col gap-1.5">
         <div className="grid min-w-0 gap-1.5 xl:grid-cols-[296px_minmax(0,1fr)]">
           {/* Left Rail: Live Qt<T> App View + Dual /dev/fb1 & /dev/fb0 Preview + GPIO Pin Editor */}
           <div className="flex min-w-0 flex-col gap-1.5">
@@ -1720,6 +2170,9 @@ export function Esp32IdeView({
               onCustomLispEval={handleCustomLispEval}
               onUpdateWidgetValue={(id, nextVal) => {
                 setAppliedWidgets((prev) =>
+                  prev.map((w) => (w.id === id ? { ...w, value: nextVal } : w))
+                );
+                setWysiwygWidgets((prev) =>
                   prev.map((w) => (w.id === id ? { ...w, value: nextVal } : w))
                 );
                 setFb0Epoch((e) => e + 1);
@@ -1804,6 +2257,45 @@ export function Esp32IdeView({
             onStepNext={() => setActiveTraceStep((s) => Math.min(frames.length - 1, s + 1))}
           />
         </div>
+        <SensorSimPanel
+          config={config}
+          widgets={appliedWidgets}
+          onPlaceHardwarePart={(partId, pins, value) => {
+            const currentWidgets = widgetsRef.current;
+            const currentHandlers = handlersRef.current;
+            const created = createHardwareQtWidget(partId, currentWidgets, config.profile);
+            const nextHw: QtCanvasWidget = { ...created, pins: pins.length ? [...pins] : created.pins, value };
+            const nextWidgets = [...currentWidgets, nextHw];
+            widgetsRef.current = nextWidgets;
+            const code = generateWysiwygCode(nextWidgets, wysiwygAppName, config.profile);
+            setWysiwygWidgets(nextWidgets);
+            setAppliedWidgets(nextWidgets.map((w) => ({ ...w })));
+            setAppliedAppName(wysiwygAppName);
+            setLispCode(code.lisp);
+            setAsmCode(code.asm);
+            setQtLayoutCpp(code.cpp);
+            const merged = buildAllVirtualSensorHandlers(nextWidgets, currentHandlers);
+            if (merged.length !== currentHandlers.length) {
+              handlersRef.current = merged;
+              setHandlers(merged);
+            }
+            setFb0Epoch((e) => e + 1);
+          }}
+          onSyncPartValue={(partId, value) => {
+            setAppliedWidgets((prev) => {
+              const hasMatch = prev.some((w) => w.partId === partId);
+              if (!hasMatch) return prev;
+              return prev.map((w) => (w.partId === partId ? { ...w, value } : w));
+            });
+            setWysiwygWidgets((prev) => {
+              const hasMatch = prev.some((w) => w.partId === partId);
+              if (!hasMatch) return prev;
+              return prev.map((w) => (w.partId === partId ? { ...w, value } : w));
+            });
+            setFb0Epoch((e) => e + 1);
+          }}
+        />
+        </div>
       )}
 
       {/* TAB 2: Qt<T> WYSIWYG UI Editor */}
@@ -1816,8 +2308,11 @@ export function Esp32IdeView({
           liveDisplayValue={effectiveDisplayValue}
           hasUnappliedChanges={hasUnappliedWysiwyg}
           focusWidgetId={focusWysiwygWidgetId}
-          onChangeWidgets={setWysiwygWidgets}
-          onChangeAppName={setWysiwygAppName}
+          onChangeWidgets={handleLiveWidgetsMirror}
+          onChangeAppName={(next) => {
+            setWysiwygAppName(next);
+            setAppliedAppName(next);
+          }}
           onRenameWidgetId={(oldId, newId) => {
             setHandlers((prev) => renameWidgetInHandlers(prev, oldId, newId));
           }}
@@ -2073,6 +2568,7 @@ export function Esp32IdeView({
           config={config}
           world={voxelWorld}
           quadbitLattice={quadbitLattice}
+          epocPlanet={epocPlanet}
           hwaStore={hwaStore}
           ideSnapshot={liveIdeSnapshot}
           widgets={wysiwygWidgets}
@@ -2081,7 +2577,8 @@ export function Esp32IdeView({
           lispCode={effectiveLisp}
           asmCode={asmCode}
           theme={theme}
-          onChangeWorld={setVoxelWorld}
+          onChangeWorld={handleChangeVoxelWorld}
+          onChangePlanet={handleChangeEpocPlanet}
           onSyncToQuadbit={(nextLattice) => {
             setQuadbitLattice(nextLattice);
             setFb0Epoch((e) => e + 1);
@@ -2150,6 +2647,34 @@ export function Esp32IdeView({
       )}
 
       {/* TAB: ESP32_CQNL_QT<T> Library, HWA := (. HWA HWA[]) & (. target (. max ())) */}
+      {ideTab === 'epoc' && (
+        <EpocPlanetPanel
+          config={config}
+          planet={epocPlanet}
+          projectScope={projectScope}
+          onChangeProjectScope={handleChangeProjectScope}
+          onChangePlanet={handleChangeEpocPlanet}
+          onOpen5dPlanet={() => setIdeTab('voxel')}
+          onOpenHeaderInPackage={() => {
+            setSelectedFilePath('src/epoc_planet.h');
+            setIdeTab('package');
+          }}
+        />
+      )}
+
+      {ideTab === 'uml' && (
+        <UmlSchemeStudio
+          config={config}
+          model={umlModel}
+          onChangeModel={setUmlModel}
+          onMaterializeToStudio={handleMaterializeUml}
+        />
+      )}
+
+      {ideTab === 'cqnlnet' && (
+        <CqnlNetProofPanel onLoadProjectBundle={handleLoadCqnlNetBundle} />
+      )}
+
       {ideTab === 'library' && (
         <Esp32CqnlQtLibPanel
           config={config}
@@ -2176,10 +2701,41 @@ export function Esp32IdeView({
       {ideTab === 'package' && (
         <div className="grid min-w-0 gap-1.5 lg:grid-cols-[248px_minmax(0,1fr)]">
           <aside className="flex min-w-0 flex-col gap-1.5 rounded-md border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#0F141F]">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                Flash Bundle ({flashFiles.length} files)
-              </span>
+            <div className="flex flex-col gap-1.5 border-b border-slate-200 pb-2 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  Flash Bundle ({flashFiles.length} files)
+                </span>
+                <span className="font-mono text-[10px] text-emerald-700 tabular-nums dark:text-emerald-400">
+                  ${bomReport.estimatedTotalUsd.toFixed(0)} est.
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { label: 'BOM', path: 'docs/BOM.md' },
+                    { label: 'Asm', path: 'docs/HARDWARE_ASSEMBLY.md' },
+                    { label: 'Deploy', path: 'docs/DEPLOYMENT_GUIDE.md' },
+                    { label: 'EPOC', path: 'src/epoc_planet.h' },
+                  ] as const
+                ).map((doc) => {
+                  const isActive = activeFile.path === doc.path;
+                  return (
+                    <button
+                      key={doc.path}
+                      type="button"
+                      onClick={() => setSelectedFilePath(doc.path)}
+                      className={`rounded border px-1.5 py-1 font-mono text-[10px] font-semibold transition-colors ${
+                        isActive
+                          ? 'border-sky-500 bg-sky-50 text-sky-900 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-400 hover:bg-sky-50/50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300'
+                      }`}
+                    >
+                      {doc.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             <div className="flex flex-col gap-1">
               {flashFiles.map((file) => {
@@ -2276,10 +2832,14 @@ export function Esp32IdeView({
           onDeleteProject={(id) => setSavedProjects(deleteProjectFromStore(id))}
           onExportBundle={handleExportProjectBundle}
           onImportBundle={handleImportProjectBundle}
+          onLoadCqnlNetExample={handleLoadCqnlNetFromModal}
         />
       )}
+      <LiveValidationToasts
+        toasts={toasts}
+        onDismiss={handleDismissToast}
+        onJumpToTab={(t) => setIdeTab(t)}
+      />
     </div>
   );
 }
-
-

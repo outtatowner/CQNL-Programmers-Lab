@@ -1225,5 +1225,3 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
     </div>
   );
 }
-
-

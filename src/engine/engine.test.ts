@@ -106,5 +106,3 @@ test('supports let expressions and arithmetic comparisons', () => {
   const { final } = execLisp('(emit (let ((x 6) (y 7)) (* x y)))');
   assert.deepEqual(final.output, ['42']);
 });
-
-

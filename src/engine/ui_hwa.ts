@@ -374,5 +374,3 @@ HWA := (. asm (. Qt<T> (. lisp ())))
     heapCells: vm.heap.length,
   };
 }
-
-

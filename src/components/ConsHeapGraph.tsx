@@ -276,5 +276,3 @@ export function ConsHeapGraph({ heap, compact = false, rootAddr = null }: ConsHe
     </div>
   );
 }
-
-

@@ -5,8 +5,10 @@ import { createQuadbitLattice, verifyLosslessBijection } from './quadbit_5d';
 import {
   applyPhysicalSupport,
   applyTautologySeal,
+  computeVoxelFlowEdges,
   createVoxelWorld,
   emitVoxelWorldHeader,
+  evaluateFlowLayout,
   evaluatePhysicalResolution,
   evaluateTautologicalResolution,
   exportEpochToQuadbitLattice,
@@ -81,4 +83,31 @@ test('voxel world syncs losslessly to 5D->1D quadbit lattice and emits packed C+
   assert.match(header, /namespace cqnl::voxel4d/);
   assert.match(header, /Physical Proof:/);
   assert.match(header, /Tautological Proof:/);
+});
+
+test('app_flow preset routes tubes strictly between non-touching blocks and scores FLOW_OK', () => {
+  const flowWorld = createVoxelWorld('app_flow');
+  const phys = evaluatePhysicalResolution(flowWorld, DEFAULT_ESP32_CONFIG);
+  const taut = evaluateTautologicalResolution(flowWorld);
+  const edges = computeVoxelFlowEdges(flowWorld);
+  const layout = evaluateFlowLayout(flowWorld);
+
+  assert.equal(phys.status, 'PASS', phys.summary);
+  assert.equal(taut.status, 'TAUT', taut.summary);
+  assert.ok(edges.length >= 8, `expected >= 8 flow tubes, got ${edges.length}`);
+  for (const e of edges) {
+    assert.ok(e.manhattanDist > 1, `tube ${e.id} must only connect non-touching blocks`);
+  }
+  assert.equal(layout.status, 'FLOW_OK', layout.issues.join(', '));
+  assert.equal(layout.score, 100);
+
+  // Reversed pipeline order (Qt<T> placed to the right of Lisp/ASM/6NF) lowers flow score
+  let reversed = createVoxelWorld('flat_world');
+  reversed = setVoxel(reversed, 0, 3, 0, 0, 2); // Qt<T> on far right
+  reversed = setVoxel(reversed, 0, 2, 0, 2, 3); // Lisp left of Qt<T>
+  reversed = setVoxel(reversed, 0, 1, 0, 0, 4); // ASM left of Lisp
+  reversed = setVoxel(reversed, 0, 0, 0, 2, 5); // 6NF far left
+  const revReport = evaluateFlowLayout(reversed);
+  assert.equal(revReport.status, 'ORDER_WARN');
+  assert.ok(revReport.score < 60, `expected reversed layout score < 60, got ${revReport.score}`);
 });

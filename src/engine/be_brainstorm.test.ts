@@ -43,4 +43,3 @@ test('brainstormFromIdea infers domain and title from free-form text', () => {
   assert.ok(bp.widgets.some((w) => w.qtClass === 'QLCDNumber'));
   assert.ok(bp.estimatedRamBytes > 0);
 });
-

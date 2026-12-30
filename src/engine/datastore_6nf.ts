@@ -492,4 +492,3 @@ export function saveDiskToStorage(disk: Datastore6nfDiskState): void {
     // Ignore storage quota errors in restricted frames
   }
 }
-

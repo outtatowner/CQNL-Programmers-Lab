@@ -33,21 +33,42 @@ import {
   computeEpochCounts,
   createVoxelWorld,
   emitVoxelWorldHeader,
+  evaluateFlowLayout,
   evaluatePhysicalResolution,
   evaluateTautologicalResolution,
   exportEpochToQuadbitLattice,
+  getHolonAt,
+  getVoxel,
+  holonCoordKey,
   resolveBothPhysicalAndTautological,
   applyPhysicalSupport,
   applyTautologySeal,
   setVoxel,
+  setVoxelWithHolon,
+  updateHolonMeta,
   VOXEL_PALETTE,
+  type HolonMorphShape,
   type VoxelBlockId,
   type VoxelWorld,
   type VoxelWorldPresetId,
 } from '../engine/voxel_world';
+import {
+  buildHolonOnChangeHandler,
+  createHolonBlockMeta,
+  evaluateHolonOnChange,
+  type HolonToolboxItem,
+} from '../engine/holon_toolbox';
 import type { Esp32BoardConfig } from '../engine/esp32s3';
 import type { HwaConsStore } from '../engine/hwa_cons';
 import type { QuadbitLattice5D } from '../engine/quadbit_5d';
+import {
+  computeSpecialistMessages,
+  evaluateEpocQuorum,
+  getSpecialistColor,
+  projectPlanetToVoxelCells,
+  updateEpocSpecialist,
+  type EpocPlanet,
+} from '../engine/epoc_planet';
 import {
   getPortalsByEpoch,
   IDE_MC5D_EQUATIONS,
@@ -80,12 +101,14 @@ import {
 import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
 import { BlockInternalsModal } from './BlockInternalsModal';
 import { HolonCrudPanel } from './HolonCrudPanel';
+import { HolonToolboxDrawer } from './HolonToolboxDrawer';
 import { VoxelMinecraftStage, type VoxelViewMode } from './VoxelMinecraftStage';
 
 export interface VoxelMinecraftIdePanelProps {
   config: Esp32BoardConfig;
   world: VoxelWorld;
   quadbitLattice: QuadbitLattice5D;
+  epocPlanet?: EpocPlanet;
   hwaStore?: HwaConsStore;
   ideSnapshot?: LiveIdeSnapshot;
   widgets?: ReadonlyArray<QtCanvasWidget>;
@@ -95,6 +118,7 @@ export interface VoxelMinecraftIdePanelProps {
   asmCode?: string;
   theme: 'light' | 'dark';
   onChangeWorld: (next: VoxelWorld) => void;
+  onChangePlanet?: (next: EpocPlanet) => void;
   onSyncToQuadbit: (nextLattice: QuadbitLattice5D) => void;
   onCommitHwaHolon?: (input: { tag: string; layer: string; payload: string }) => void;
   onOpenIdeTab?: (tab: IdeMc5dTab) => void;
@@ -121,6 +145,7 @@ export function VoxelMinecraftIdePanel({
   config,
   world,
   quadbitLattice,
+  epocPlanet,
   hwaStore,
   ideSnapshot,
   widgets,
@@ -130,6 +155,7 @@ export function VoxelMinecraftIdePanel({
   asmCode,
   theme,
   onChangeWorld,
+  onChangePlanet,
   onSyncToQuadbit,
   onCommitHwaHolon,
   onOpenIdeTab,
@@ -150,6 +176,8 @@ export function VoxelMinecraftIdePanel({
   const [selectedTool, setSelectedTool] = useState<VoxelBlockId>(6);
   const [showGhosts, setShowGhosts] = useState(true);
   const [showOverlays, setShowOverlays] = useState(true);
+  const [showTubes, setShowTubes] = useState(true);
+  const [showAllLabels, setShowAllLabels] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [copiedCpp, setCopiedCpp] = useState(false);
   const [copiedSelfCpp, setCopiedSelfCpp] = useState(false);
@@ -162,12 +190,29 @@ export function VoxelMinecraftIdePanel({
   const [committedHwaMsg, setCommittedHwaMsg] = useState(false);
   const [flowPath, setFlowPath] = useState<string[]>([]);
   const [explodedBlock, setExplodedBlock] = useState<ExplodedBlockCoord | null>(null);
+  const [toolboxOpen, setToolboxOpen] = useState(false);
+  const [activeHolonBrush, setActiveHolonBrush] = useState<HolonToolboxItem | null>(null);
+  const [selectedHolonCoord, setSelectedHolonCoord] = useState<{
+    t: 0 | 1 | 2 | 3;
+    x: number;
+    y: number;
+    z: number;
+  } | null>(null);
   const [ideaInput, setIdeaInput] = useState('');
   const [aiBusyMode, setAiBusyMode] = useState<'idea' | 'handler' | 'lisp_loop' | '6nf' | null>(null);
   const [aiStatus, setAiStatus] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const phys = useMemo(() => evaluatePhysicalResolution(world, config), [world, config]);
   const taut = useMemo(() => evaluateTautologicalResolution(world), [world]);
+  const flowLayout = useMemo(() => evaluateFlowLayout(world), [world]);
+  const epocQuorum = useMemo(
+    () => (epocPlanet ? evaluateEpocQuorum(epocPlanet) : null),
+    [epocPlanet]
+  );
+  const epocMsgEdges = useMemo(
+    () => (epocPlanet ? computeSpecialistMessages(epocPlanet) : []),
+    [epocPlanet]
+  );
   const epochCounts = useMemo(() => computeEpochCounts(world), [world]);
   const selfVerify = useMemo(() => verifySelfFixedPoint(world, config), [world, config]);
   const hwaSlots = useMemo(() => buildHwaMc5dArray(world, config, hwaStore), [world, config, hwaStore]);
@@ -255,6 +300,63 @@ export function VoxelMinecraftIdePanel({
     Boolean(onAddHandler) &&
     Boolean(onUpdateHandler) &&
     Boolean(onDeleteHandler);
+
+  const selectedHolonKey = selectedHolonCoord
+    ? holonCoordKey(selectedHolonCoord.t, selectedHolonCoord.x, selectedHolonCoord.y, selectedHolonCoord.z)
+    : null;
+  const selectedHolon = selectedHolonCoord
+    ? getHolonAt(world, selectedHolonCoord.t, selectedHolonCoord.x, selectedHolonCoord.y, selectedHolonCoord.z) ?? null
+    : null;
+
+  const handleDropHolon = (
+    t: 0 | 1 | 2 | 3,
+    x: number,
+    y: number,
+    z: number,
+    item: HolonToolboxItem
+  ) => {
+    const coordTag = `${t}:${x}:${y}:${z}`;
+    const linkedWidget = item.linkedQtClass
+      ? (widgets ?? []).find((w) => w.qtClass === item.linkedQtClass)?.id
+      : undefined;
+    const meta = createHolonBlockMeta(item, coordTag, { linkedWidgetId: linkedWidget });
+    const handler = buildHolonOnChangeHandler(meta, coordTag, linkedWidget);
+    meta.linkedHandlerId = handler.id;
+    onChangeWorld(setVoxelWithHolon(world, t, x, y, z, item.voxelBlockId, meta));
+    const existing = (handlers ?? []).find((h) => h.id === handler.id);
+    if (existing) onUpdateHandler?.(handler);
+    else onAddHandler?.(handler);
+    setSelectedHolonCoord({ t, x, y, z });
+    setToolboxOpen(true);
+  };
+
+  const handleTriggerHolonOnChange = (
+    coord: { t: 0 | 1 | 2 | 3; x: number; y: number; z: number },
+    newValue: string,
+    opts?: { morphShape?: HolonMorphShape; onChangeExpr?: string }
+  ) => {
+    const existingMeta = getHolonAt(world, coord.t, coord.x, coord.y, coord.z);
+    if (!existingMeta) return;
+    const coordTag = `${coord.t}:${coord.x}:${coord.y}:${coord.z}`;
+    const nextMeta = evaluateHolonOnChange(existingMeta, newValue, { ...opts, coordTag });
+    onChangeWorld(updateHolonMeta(world, coord.t, coord.x, coord.y, coord.z, nextMeta));
+    const updatedHandler = buildHolonOnChangeHandler(nextMeta, coordTag, nextMeta.linkedWidgetId);
+    const found = (handlers ?? []).find((h) => h.id === updatedHandler.id);
+    if (found) onUpdateHandler?.(updatedHandler);
+    else onAddHandler?.(updatedHandler);
+  };
+
+  const handleQuickPlaceHolon = (item: HolonToolboxItem) => {
+    for (let x = 0; x < 4; x += 1) {
+      for (let z = 0; z < 4; z += 1) {
+        if (getVoxel(world, activeT, x, 0, z) === 0) {
+          handleDropHolon(activeT, x, 0, z, item);
+          return;
+        }
+      }
+    }
+    handleDropHolon(activeT, 1, 1, 1, item);
+  };
 
   // Keep draft synchronized with compiled (. asm (. lisp ()))) unless user is actively editing
   useEffect(() => {
@@ -450,6 +552,7 @@ export function VoxelMinecraftIdePanel({
             className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
           >
             <option value="sanctuary">() Sanctuary (Resolved)</option>
+            <option value="app_flow">App Flow (Tubes)</option>
             <option value="live_ide">Live IDE Projection</option>
             <option value="floating_bug">Broken Island (Fix Me)</option>
             <option value="flat_world">Empty () Bedrock</option>
@@ -592,6 +695,79 @@ export function VoxelMinecraftIdePanel({
         </div>
       </section>
 
+      {/* Planet Boundary Specialist Chains Strip (independent chains + 44:16:4 inter-specialist messaging) */}
+      {epocPlanet && epocQuorum && (
+        <section
+          aria-label="EPOC Planet boundary specialist chains"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-1.5 font-mono text-[10.5px] dark:border-slate-800 dark:bg-[#0F141F]"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-bold text-slate-700 dark:text-slate-200">
+              Planet: {epocPlanet.name}
+            </span>
+            <span className="text-slate-400">
+              (bind4 {epocQuorum.bindMaskBin} · {epocQuorum.status})
+            </span>
+            {epocPlanet.specialists.map((sp) => {
+              const color = sp.enabled
+                ? sp.status === 'FAULT'
+                  ? '#FB7185'
+                  : getSpecialistColor(sp.threadSlot)
+                : '#64748B';
+              return (
+                <button
+                  key={sp.id}
+                  type="button"
+                  onClick={() => {
+                    if (!onChangePlanet) return;
+                    const nextPlanet = updateEpocSpecialist(
+                      epocPlanet,
+                      sp.id,
+                      { enabled: !sp.enabled },
+                      config
+                    );
+                    onChangePlanet(nextPlanet);
+                  }}
+                  title={`Toggle ${sp.name} (slot ${sp.threadSlot}, core ${sp.core}) in planet space`}
+                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                    sp.enabled
+                      ? 'border-slate-300 bg-slate-50 text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100'
+                      : 'border-dashed border-slate-300 bg-transparent text-slate-400 line-through dark:border-slate-700'
+                  }`}
+                >
+                  <span
+                    className="inline-block h-2 w-2 rounded-full"
+                    style={{ backgroundColor: color }}
+                  />
+                  <span>
+                    s{sp.threadSlot}:{sp.name}
+                  </span>
+                  <span className="text-[9px] opacity-75">c{sp.core}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+              {flowLayout.tubeCount} internal · {epocMsgEdges.length} bus tubes
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeWorld({
+                  name: `${epocPlanet.name} (${epocQuorum.enabledCount}S)`,
+                  revision: world.revision + 1,
+                  cells: projectPlanetToVoxelCells(epocPlanet) as VoxelBlockId[],
+                })
+              }
+              className="rounded border border-emerald-500/40 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+            >
+              Project Chains to 5D
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Main Split: Interactive Voxel Canvas + Dual Physical/Tautological Inspector */}
       <div className="grid min-w-0 gap-1.5 lg:grid-cols-[minmax(0,1fr)_316px]">
         {/* Left: Three.js Minecraft Voxel Viewport + Floating Hotbar */}
@@ -603,20 +779,49 @@ export function VoxelMinecraftIdePanel({
             selectedTool={selectedTool}
             showGhosts={showGhosts}
             showOverlays={showOverlays}
+            showTubes={showTubes}
+            showAllLabels={showAllLabels}
+            liveUiLabel={(widgets ?? [])[0]?.label || ideSnapshot?.appName || 'App UI'}
+            liveUiValue={(widgets ?? [])[0]?.value || `${phys.totalBlocks}blk`}
+            liveLispSnippet={(lispCode && lispCode.trim()) || activeFlowNode.lispLines.join('\n')}
+            liveAsmSnippet={(asmCode && asmCode.trim()) || activeFlowNode.asmLines.join('\n')}
+            liveSensorValue={
+              (widgets ?? []).find((w) => Boolean(w.partId))?.value ||
+              String(disk6nf?.atoms.length ?? 0).padStart(4, '0')
+            }
             theme={theme}
             physicalReport={phys}
             tautReport={taut}
+            epocPlanet={epocPlanet}
             activeFlowNode={activeFlowNode}
             flowTrail={flowTrail}
+            selectedHolonKey={selectedHolonKey}
+            activeHolonBrush={activeHolonBrush}
             onDrillFlowNode={handleDrillFlowNode}
             onExplodeBlock={(coord) => setExplodedBlock(coord)}
             onPlaceVoxel={(t, x, y, z, blockId) => onChangeWorld(setVoxel(world, t, x, y, z, blockId))}
             onBreakVoxel={(t, x, y, z) => onChangeWorld(setVoxel(world, t, x, y, z, 0))}
             onSelectEpoch={setActiveT}
+            onDropHolon={handleDropHolon}
+            onSelectHolon={(coord) => {
+              setSelectedHolonCoord(coord);
+              if (coord) setToolboxOpen(true);
+            }}
+          />
+
+          <HolonToolboxDrawer
+            open={toolboxOpen}
+            onClose={() => setToolboxOpen(false)}
+            activeBrush={activeHolonBrush}
+            onSelectBrush={setActiveHolonBrush}
+            selectedCoord={selectedHolonCoord}
+            selectedHolon={selectedHolon}
+            onTriggerOnChange={handleTriggerHolonOnChange}
+            onQuickPlace={handleQuickPlaceHolon}
           />
 
           {/* Top-left subtle controls hint */}
-          <div className="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-2 rounded-md border border-slate-200/80 bg-white/85 px-2.5 py-1 font-mono text-[10.5px] text-slate-800 backdrop-blur-sm dark:border-slate-700/80 dark:bg-[#0B0F17]/80 dark:text-slate-100">
+          <div className="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-2 rounded-md border border-slate-200/80 bg-white/95 px-2.5 py-1 font-mono text-[10.5px] text-slate-800 dark:border-slate-700/80 dark:bg-[#0B0F17]/95 dark:text-slate-100">
             <span className="font-semibold">t={activeT} · {epochCounts[activeT].name}</span>
             <span className="hidden text-slate-500 sm:inline dark:text-slate-400">
               · Click to place · Shift/Right break · Double-click block to explode
@@ -629,7 +834,7 @@ export function VoxelMinecraftIdePanel({
               <button
                 type="button"
                 onClick={() => setShowGhosts((g) => !g)}
-                className="inline-flex items-center gap-1 rounded border border-slate-200/80 bg-white/85 px-2 py-1 font-mono text-[10px] font-medium text-slate-700 backdrop-blur-sm hover:bg-white dark:border-slate-700/80 dark:bg-[#0B0F17]/80 dark:text-slate-200"
+                className="inline-flex items-center gap-1 rounded border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-medium text-slate-700 hover:bg-white dark:border-slate-700/80 dark:bg-[#0B0F17]/95 dark:text-slate-200"
               >
                 {showGhosts ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
                 <span>Ghosts</span>
@@ -637,8 +842,44 @@ export function VoxelMinecraftIdePanel({
             )}
             <button
               type="button"
+              onClick={() => setShowTubes((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-mono text-[10px] font-medium ${
+                showTubes
+                  ? 'border-sky-500/60 bg-sky-50 text-sky-900 dark:border-sky-400/60 dark:bg-sky-950/90 dark:text-sky-200'
+                  : 'border-slate-200/80 bg-white/95 text-slate-600 dark:border-slate-700/80 dark:bg-[#0B0F17]/95 dark:text-slate-400'
+              }`}
+            >
+              <GitBranch className="h-3 w-3" />
+              <span>Tubes ({flowLayout.tubeCount + epocMsgEdges.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAllLabels((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-mono text-[10px] font-medium ${
+                showAllLabels
+                  ? 'border-violet-500/60 bg-violet-50 text-violet-900 dark:border-violet-400/60 dark:bg-violet-950/90 dark:text-violet-200'
+                  : 'border-slate-200/80 bg-white/95 text-slate-600 dark:border-slate-700/80 dark:bg-[#0B0F17]/95 dark:text-slate-400'
+              }`}
+              title="Toggle hover-only floating tooltips (clean default) vs all-on labels"
+            >
+              <span>{showAllLabels ? 'Labels: All' : 'Labels: Hover'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolboxOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-mono text-[10px] font-medium ${
+                toolboxOpen
+                  ? 'border-emerald-500 bg-emerald-600 text-white'
+                  : 'border-emerald-500/50 bg-emerald-50 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-950/80 dark:text-emerald-200'
+              }`}
+              title="Open drag-and-drop sensor, Qt<T> & Lisp holon toolbox"
+            >
+              <span>Toolbox</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowOverlays((o) => !o)}
-              className="inline-flex items-center gap-1 rounded border border-slate-200/80 bg-white/85 px-2 py-1 font-mono text-[10px] font-medium text-slate-700 backdrop-blur-sm hover:bg-white dark:border-slate-700/80 dark:bg-[#0B0F17]/80 dark:text-slate-200"
+              className="inline-flex items-center gap-1 rounded border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-medium text-slate-700 hover:bg-white dark:border-slate-700/80 dark:bg-[#0B0F17]/95 dark:text-slate-200"
             >
               <AlertTriangle className="h-3 w-3" />
               <span>{showOverlays ? 'Proofs On' : 'Proofs Off'}</span>
@@ -782,8 +1023,18 @@ export function VoxelMinecraftIdePanel({
                 </div>
               </div>
             </div>
-            <div className="mt-1.5 truncate font-mono text-[10px] text-slate-400 tabular-nums">
-              Merkle64 · {taut.merkle64}
+            <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[10px] tabular-nums">
+              <span className="truncate text-slate-400">Merkle64 · {taut.merkle64}</span>
+              <span
+                title={flowLayout.issues.join(' · ') || 'Left-to-right flow aligned'}
+                className={`shrink-0 font-semibold ${
+                  flowLayout.status === 'FLOW_OK'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                Flow {flowLayout.score}% · {flowLayout.tubeCount}t
+              </span>
             </div>
             {taut.status !== 'TAUT' && (
               <button

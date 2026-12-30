@@ -927,5 +927,3 @@ export function compileLispToAsm(source: string, existingGlobals: string[] = [])
     errors: ctx.errors,
   };
 }
-
-

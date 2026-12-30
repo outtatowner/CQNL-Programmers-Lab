@@ -601,5 +601,3 @@ export function QtInterposerDrawer({
     </aside>
   );
 }
-
-

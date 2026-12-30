@@ -54,5 +54,3 @@ test('buildUniversalPair constructs valid (. lisp ()) and (. asm ()) for any ()'
   assert.equal(prose.errors.length, 0);
   assert.equal(prose.output[0], '(asm "hello world")');
 });
-
-

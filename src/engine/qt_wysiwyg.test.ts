@@ -171,5 +171,3 @@ test('evaluateQtButtonAction dispatches calculator keys and runs custom Lisp act
     assert.deepEqual(custom.output, ['123']);
   }
 });
-
-
