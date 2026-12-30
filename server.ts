@@ -167,16 +167,22 @@ function extractJson(text: string): unknown {
  * No AbortSignal / fetch timeout — leave for the night, return to finished work.
  * Express default request timeout is also disabled for the AI route.
  */
-async function callOllama(system: string, user: string): Promise<string> {
-  const numPredict = Number(process.env.OLLAMA_NUM_PREDICT || 4096);
-  const keepAlive = process.env.OLLAMA_KEEP_ALIVE || '24h';
+async function callOllama(
+  system: string,
+  user: string,
+  opts?: { base?: string; model?: string; keepAlive?: string; numPredict?: number }
+): Promise<string> {
+  const base = (opts?.base || OLLAMA_BASE).replace(/\/$/, '');
+  const model = (opts?.model || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
+  const numPredict = opts?.numPredict ?? Number(process.env.OLLAMA_NUM_PREDICT || 4096);
+  const keepAlive = opts?.keepAlive || process.env.OLLAMA_KEEP_ALIVE || '24h';
 
   // Intentionally no AbortSignal.timeout — local inference may run for hours.
-  const res = await fetch(`${OLLAMA_BASE}/api/chat`, {
+  const res = await fetch(`${base}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: OLLAMA_MODEL,
+      model,
       stream: false,
       format: 'json',
       keep_alive: keepAlive,
@@ -215,13 +221,42 @@ async function startServer() {
 
   app.get('/api/health', async (_req, res) => {
     const up = await ollamaAvailable();
+    let models: unknown[] = [];
+    if (up) {
+      try {
+        const r = await fetch(`${OLLAMA_BASE}/api/tags`, { signal: AbortSignal.timeout(5000) });
+        if (r.ok) {
+          const j = (await r.json()) as { models?: unknown[] };
+          models = j.models ?? [];
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     res.json({
       ok: true,
       aiConfigured: up,
       provider: 'ollama',
       model: OLLAMA_MODEL,
       base: OLLAMA_BASE,
+      models,
     });
+  });
+
+  // Proxy tags so the browser avoids CORS when listing models
+  app.get('/api/ollama/tags', async (req, res) => {
+    const qBase = typeof req.query.base === 'string' ? req.query.base.replace(/\/$/, '') : '';
+    const base = qBase || OLLAMA_BASE;
+    try {
+      const r = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(8000) });
+      const body = await r.text();
+      res.status(r.status).type('json').send(body);
+    } catch (e) {
+      res.status(503).json({
+        error: e instanceof Error ? e.message : 'Ollama tags failed',
+        models: [],
+      });
+    }
   });
 
   app.post('/api/mc5d/ai-assist', async (req, res) => {
@@ -232,6 +267,12 @@ async function startServer() {
       mode?: AiAssistMode;
       prompt?: string;
       context?: Record<string, unknown>;
+      ollama?: {
+        baseUrl?: string;
+        model?: string;
+        keepAlive?: string;
+        numPredict?: number;
+      };
     };
 
     const mode: AiAssistMode =
@@ -243,6 +284,15 @@ async function startServer() {
       res.status(400).json({ error: 'prompt is required' });
       return;
     }
+
+    // Studio-saved overrides (per request) — fall back to env defaults
+    const reqBase = (body.ollama?.baseUrl || OLLAMA_BASE).replace(/\/$/, '');
+    const reqModel = (body.ollama?.model || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
+    const reqKeepAlive = body.ollama?.keepAlive || process.env.OLLAMA_KEEP_ALIVE || '24h';
+    const reqNumPredict =
+      typeof body.ollama?.numPredict === 'number' && body.ollama.numPredict > 0
+        ? Math.floor(body.ollama.numPredict)
+        : Number(process.env.OLLAMA_NUM_PREDICT || 4096);
 
     if (!(await ollamaAvailable())) {
       res.status(503).json({
@@ -287,7 +337,12 @@ async function startServer() {
     }
 
     try {
-      const text = await callOllama(SYSTEM_BASE, userInput);
+      const text = await callOllama(SYSTEM_BASE, userInput, {
+        base: reqBase,
+        model: reqModel,
+        keepAlive: reqKeepAlive,
+        numPredict: reqNumPredict,
+      });
       let parsed: unknown;
       try {
         parsed = extractJson(text);
@@ -300,7 +355,7 @@ async function startServer() {
         });
         return;
       }
-      res.json({ ok: true, mode, model: OLLAMA_MODEL, data: parsed });
+      res.json({ ok: true, mode, model: reqModel, data: parsed });
     } catch (err) {
       const e = err as { status?: number; message?: string };
       const status = typeof e.status === 'number' ? e.status : 502;

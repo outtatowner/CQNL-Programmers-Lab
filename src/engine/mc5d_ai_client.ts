@@ -1,9 +1,10 @@
 /**
- * Browser client for the server-side AI assistant route (`/api/mc5d/ai-assist`).
- * Backend is local Ollama — no API keys on the client.
+ * Browser client for `/api/mc5d/ai-assist` (local Ollama).
+ * Sends Studio-saved model config so the server uses the user's choice.
  */
 
 import type { QtCanvasWidget } from './qt_wysiwyg';
+import { loadOllamaConfig } from './ollama_config';
 
 export type Mc5dAiMode = 'idea' | 'handler' | 'lisp_loop' | '6nf';
 
@@ -29,12 +30,20 @@ export async function requestMc5dAiAssist(
   prompt: string,
   context?: Mc5dAiContext
 ): Promise<Mc5dAiResponse> {
+  const cfg = loadOllamaConfig();
+
   const res = await fetch('/api/mc5d/ai-assist', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       mode,
       prompt,
+      ollama: {
+        baseUrl: cfg.baseUrl,
+        model: cfg.model,
+        keepAlive: cfg.keepAlive,
+        numPredict: cfg.numPredict,
+      },
       context: {
         ...context,
         widgets: context?.widgets?.map((w) => ({
@@ -62,7 +71,7 @@ export async function requestMc5dAiAssist(
   return {
     ok: true,
     mode: payload.mode ?? mode,
-    model: payload.model ?? 'ollama',
+    model: payload.model ?? cfg.model,
     data: payload.data,
   };
 }

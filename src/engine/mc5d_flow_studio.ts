@@ -1,7 +1,7 @@
 /**
  * Pure-logic Progression, Context Hints & Clean Project State for Minecraft 5D Flow Studio
  *
- * Simple 6-stage flow around the central WYSIWYG Minecraft 5D world:
+ * 6-stage flow kept in sync with live project + local model output:
  *   () Empty -> AI Design -> UI Layout -> HDL Handlers -> LISP/6NF Logic -> TEST Sim/fb1/ZIP
  */
 
@@ -39,8 +39,33 @@ export interface FlowStageStatus {
   id: FlowStageId;
   done: boolean;
   count: number;
+  /** Optional detail for UI (model name, error, etc.) */
+  detail?: string;
 }
 
+/** VM-primitive surface the Flow Board treats as "real Lisp". */
+const VM_LISP_MARKERS = /\b(define|emit|if|list|cons|car|cdr|\+|\-|\*|\/)\b/;
+const UNBOUND_HELPER =
+  /\b(make-6nf-entity(?:-type|-tuple)?|set-game-state-|get-game-state-|count)\b/;
+
+export function analyzeLispForFlow(lispCode: string): {
+  hasCustom: boolean;
+  hasEmit: boolean;
+  looksVmLegal: boolean;
+  hasUnboundHelpers: boolean;
+} {
+  const trimmed = lispCode.trim();
+  const hasCustom = trimmed.length > 0 && trimmed !== '()';
+  const hasEmit = /\(\s*emit\b/.test(trimmed);
+  const hasUnboundHelpers = UNBOUND_HELPER.test(trimmed);
+  const looksVmLegal = hasCustom && VM_LISP_MARKERS.test(trimmed) && !hasUnboundHelpers;
+  return { hasCustom, hasEmit, looksVmLegal, hasUnboundHelpers };
+}
+
+/**
+ * Flow Board statuses — always derived from live Studio state so the board
+ * cannot drift from the model / Lisp / widgets / handlers / 6NF / VM.
+ */
 export function computeFlowStageStatuses(input: {
   appName: string;
   world: VoxelWorld;
@@ -49,28 +74,90 @@ export function computeFlowStageStatuses(input: {
   lispCode: string;
   disk6nf: Datastore6nfDiskState;
   vmOk: boolean;
+  /** Optional: last Ollama model that contributed design */
+  lastModel?: string;
 }): FlowStageStatus[] {
   let placedBlocks = 0;
   for (let i = 0; i < input.world.cells.length; i += 1) {
     if (input.world.cells[i] > 0) placedBlocks += 1;
   }
 
-  const trimmedLisp = input.lispCode.trim();
-  const hasCustomLisp = trimmedLisp.length > 0 && trimmedLisp !== '()';
+  const lisp = analyzeLispForFlow(input.lispCode);
   const hasAiDesign =
-    input.appName.trim() !== '' && input.appName.trim() !== CLEAN_STUDIO_APP_NAME;
+    (input.appName.trim() !== '' && input.appName.trim() !== CLEAN_STUDIO_APP_NAME) ||
+    input.widgets.length > 0 ||
+    lisp.hasCustom;
   const hasWidgets = input.widgets.length > 0;
   const hasHandlers = input.handlers.length > 0;
   const hasAtoms = input.disk6nf.atoms.length > 0;
 
+  // Logic is "done" only when there is custom Lisp that looks VM-legal OR real 6NF atoms.
+  // Unbound AI helpers keep logic incomplete so the Flow Board stays honest.
+  const logicDone = (lisp.looksVmLegal && lisp.hasEmit) || (hasAtoms && !lisp.hasUnboundHelpers);
+
+  // Publish only when VM is ok and we have something real to show.
+  const testDone =
+    input.vmOk && !lisp.hasUnboundHelpers && (hasWidgets || lisp.looksVmLegal);
+
   return [
-    { id: 'empty', done: true, count: placedBlocks },
-    { id: 'ai', done: hasAiDesign || hasWidgets, count: hasAiDesign ? 1 : 0 },
-    { id: 'layout', done: hasWidgets, count: input.widgets.length },
-    { id: 'handlers', done: hasHandlers, count: input.handlers.length },
-    { id: 'logic', done: hasCustomLisp || hasAtoms, count: input.disk6nf.atoms.length },
-    { id: 'test', done: input.vmOk && (hasWidgets || hasCustomLisp), count: input.vmOk ? 1 : 0 },
+    {
+      id: 'empty',
+      done: true,
+      count: placedBlocks,
+      detail: placedBlocks > 0 ? `${placedBlocks} blocks` : 'seed',
+    },
+    {
+      id: 'ai',
+      done: hasAiDesign,
+      count: hasAiDesign ? 1 : 0,
+      detail: input.lastModel ? `model ${input.lastModel}` : hasAiDesign ? 'named' : undefined,
+    },
+    {
+      id: 'layout',
+      done: hasWidgets,
+      count: input.widgets.length,
+      detail: hasWidgets ? `${input.widgets.length} widgets` : undefined,
+    },
+    {
+      id: 'handlers',
+      done: hasHandlers,
+      count: input.handlers.length,
+      detail: hasHandlers ? `${input.handlers.length} edges` : undefined,
+    },
+    {
+      id: 'logic',
+      done: logicDone,
+      count: hasAtoms ? input.disk6nf.atoms.length : lisp.hasEmit ? 1 : 0,
+      detail: lisp.hasUnboundHelpers
+        ? 'unbound helpers — tighten Lisp'
+        : lisp.looksVmLegal
+          ? 'VM-legal Lisp'
+          : hasAtoms
+            ? `${input.disk6nf.atoms.length} atoms`
+            : undefined,
+    },
+    {
+      id: 'test',
+      done: testDone,
+      count: testDone ? 1 : 0,
+      detail: !input.vmOk
+        ? 'VM error'
+        : lisp.hasUnboundHelpers
+          ? 'blocked by unbound'
+          : testDone
+            ? 'ready'
+            : undefined,
+    },
   ];
+}
+
+/** Active stage = first incomplete stage after empty (or test if all done). */
+export function activeFlowStageId(statuses: ReadonlyArray<FlowStageStatus>): FlowStageId {
+  for (const s of statuses) {
+    if (s.id === 'empty') continue;
+    if (!s.done) return s.id;
+  }
+  return 'test';
 }
 
 export function isCleanProject(input: {
@@ -115,9 +202,24 @@ const ASM_HINTS: ReadonlyArray<SyntaxHint> = [
 ];
 
 const JSON_6NF_HINTS: ReadonlyArray<SyntaxHint> = [
-  { label: 'int', insert: '{"entityType":"sensor","entityId":"s1","attr":"val","value":"24","valueType":"int"}', kind: 'data' },
-  { label: 'bool', insert: '{"entityType":"relay","entityId":"r1","attr":"on","value":"true","valueType":"bool"}', kind: 'ctrl' },
-  { label: 'text', insert: '{"entityType":"app","entityId":"main","attr":"state","value":"RUN","valueType":"text"}', kind: 'io' },
+  {
+    label: 'int',
+    insert:
+      '{"entityType":"sensor","entityId":"s1","attr":"val","value":"24","valueType":"int"}',
+    kind: 'data',
+  },
+  {
+    label: 'bool',
+    insert:
+      '{"entityType":"relay","entityId":"r1","attr":"on","value":"true","valueType":"bool"}',
+    kind: 'ctrl',
+  },
+  {
+    label: 'text',
+    insert:
+      '{"entityType":"app","entityId":"main","attr":"state","value":"RUN","valueType":"text"}',
+    kind: 'io',
+  },
 ];
 
 export function getContextualHints(source: string, lang: CodeLang): ReadonlyArray<SyntaxHint> {
