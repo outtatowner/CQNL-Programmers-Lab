@@ -73,6 +73,6 @@ test('emitIdeMc5dManifestHeader emits equations and all 18 portal rows', () => {
   assert.ok(hpp.includes(IDE_MC5D_EQUATIONS.forward));
   assert.ok(hpp.includes(IDE_MC5D_EQUATIONS.inverse));
   assert.ok(hpp.includes('kPortalCount = 18u'));
-  assert.ok(hpp.includes('{"voxel", "Minecraft 5D"'));
+  assert.ok(hpp.includes('{"voxel", "Voxel 5D"'));
   assert.ok(hpp.includes('{"logic", "Code"'));
 });

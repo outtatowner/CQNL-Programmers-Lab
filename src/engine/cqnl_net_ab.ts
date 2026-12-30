@@ -1,12 +1,12 @@
 /**
  * Pure-logic CQNL_NET_A|B Dual-Node Protocol, Variable-Report Framer & End-to-End Loadable Project
  *
- * Tells the 2001 -> 2026 embedded networking evolution as a runnable, stress-testable proof:
- *   - 2001 IDC SRA: Single-threaded Celeron, 32 MB IDE Flash, Sat Card, Linux-RT + Perl 5.005 + Webmin
- *   - NetManager2: Superset of SRA + PostgreSQL inherited table database + puddle-style status HUD
- *   - 2026 CQNL_NET_A|B (Dual ESP32-S3):
- *       * Node A (ESP32-S3 + ST7789 240x240 Display): NetManager2-like stats, beacon & 6NF atom store
- *       * Node B (ESP32-S3 Headless + HTTP Webmin):   SRA-like headless node with web config & report generator
+ * Compares heavyweight legacy embedded stacks against zero-heap CQNL dual-node transport:
+ *   - Legacy Headless Edge: Single-core x86 node, disk spool, RTOS + scripting + browser console
+ *   - Legacy Display Hub: Server-backed fleet monitor + relational inheritance DB + topology HUD
+ *   - CQNL_NET_A|B (Dual ESP32-S3):
+ *       * Node A (ESP32-S3 + ST7789 240x240 Display): Fleet telemetry, beacon & 6NF atom store
+ *       * Node B (ESP32-S3 Headless + HTTP Console):  Compact headless node with web status & reporter
  *       * Radio Stack: Advertise on standard Wi-Fi beacons + BLE adv channels, auto-join native `cqnl_net`
  *         when within RF range, and exchange variable-length generated network status text fragmented cleanly
  *         over 64-byte EPOC 44:16:4 frames (44B workspace/chunk + 16B self-state quorum + 4B thread-bind).
@@ -151,33 +151,33 @@ export interface CqnlNetProjectBundle {
 export const CQNL_NET_ERA_TABLE: ReadonlyArray<EraComparisonRow> = [
   {
     dimension: 'Compute & Memory',
-    sra2001: '1× Celeron 566 MHz · 32 MB IDE Flash',
-    netManager2: 'x86 Server + Postgres RAM + Sat Rack',
+    sra2001: '1× Single-Core x86 · 32 MB Flash Disk',
+    netManager2: 'Dedicated Server + Relational RAM Pool',
     cqnlNet2026: '2× ESP32-S3 Dual LX7 · 512 KB SRAM · 0 Heap',
   },
   {
     dimension: 'OS & Runtime Stack',
-    sra2001: 'Custom Linux-RT · Perl 5.005 · Webmin',
-    netManager2: 'Linux · Perl/CGI · PostgreSQL Inherited DB',
+    sra2001: 'Preemptive RTOS · Script Engine · Web Console',
+    netManager2: 'POSIX OS · CGI Scripts · Inherited Table DB',
     cqnlNet2026: 'Zero-GC CQNL VM · EPOC 44:16:4 Bus',
   },
   {
     dimension: 'Persistence Model',
-    sra2001: 'Flat /etc configs + IDE Flash spool',
-    netManager2: 'PostgreSQL table inheritance hierarchy',
+    sra2001: 'Flat config files + disk spool',
+    netManager2: 'Hierarchical relational table inheritance',
     cqnlNet2026: '6NF Temporal Atom Store (static SRAM/Flash)',
   },
   {
     dimension: 'Discovery & Transport',
-    sra2001: 'Static IP + IDE Sat Card DVB-S carrier',
-    netManager2: 'SNMP/TCP polling + Webmin external consoles',
+    sra2001: 'Static IP + dedicated broadcast link card',
+    netManager2: 'Polling telemetry + external web consoles',
     cqnlNet2026: 'Wi-Fi + BLE Adv -> auto-join native cqnl_net',
   },
   {
     dimension: 'Operator Interface',
-    sra2001: 'Headless Webmin HTML over external console',
-    netManager2: 'Puddle topology status graphics + stats UI',
-    cqnlNet2026: 'Node A: ST7789 Qt<T> HUD · Node B: Headless Webmin',
+    sra2001: 'Headless HTML console over external link',
+    netManager2: 'Topology ripple status graphics + stats UI',
+    cqnlNet2026: 'Node A: ST7789 UI<T> HUD · Node B: Headless HTTP',
   },
 ];
 
@@ -218,12 +218,12 @@ export function estimateRadioMetrics(distanceMeters: number): {
   return { rssiDbm, snrDb, inRange, linkHealthPct };
 }
 
-const REGION_TAGS = ['OTT-SAT1', 'CARLETON-GW', 'IDC-SRA02', 'CQNL-MESH7'] as const;
+const REGION_TAGS = ['LAB-EDGE1', 'LAB-HUB2', 'MESH-RX03', 'CQNL-NET4'] as const;
 const LINK_NOTES = [
-  'carrier locked; zero Viterbi slips',
+  'carrier locked; zero framing errors',
   'BLE+WiFi dual beacon nominal; quorum sealed',
-  'adaptive FEC clean; puddle telemetry green',
-  'Webmin spool idle; 6NF delta synced',
+  'adaptive FEC clean; ripple telemetry green',
+  'HTTP spool idle; 6NF delta synced',
 ] as const;
 
 /**
@@ -263,7 +263,7 @@ export function generateVariableStatusReport(params: {
     `CQNL_NET_DIAG v1 id=${msgId} node=CQNL_NET_B(ESP32-S3-HEADLESS) peer=CQNL_NET_A(NM2-ST7789)`,
     `site=${site} proto=WIFI_CH6+BLE_ADV37->CQNL_NET_44_16_4`,
     `metrics: rssi=${rssiDbm}dBm snr=${snrDb}dB ebno=${ebNo}dB loss=${dropPpm}ppm q=${queueDepth} up=${uptimeSec}s`,
-    `webmin: /api/status=200 perl5005_parity=pack(a44,a16,C4) sra_legacy_compat=OK`,
+    `console: /api/status=200 wire_parity=pack(a44,a16,C4) edge_compat=OK`,
     `summary: ${note}; tx_total=${txFramesTotal}; quorum=4/4`,
   ].join('\n');
 }
@@ -401,8 +401,8 @@ export function createInitialCqnlNetSim(): CqnlNetDualSimState {
     },
     history: [],
     eventLog: [
-      '[t=0] Node A (NetManager2 · ST7789) advertising Wi-Fi CH6 + BLE CH37',
-      '[t=0] Node B (SRA Headless · Webmin) advertising Wi-Fi CH6 + BLE CH37',
+      '[t=0] Node A (Display Hub · ST7789) advertising Wi-Fi CH6 + BLE CH37',
+      '[t=0] Node B (Headless Edge · HTTP) advertising Wi-Fi CH6 + BLE CH37',
       '[t=1] Range 16m <= 35m -> Handshake 44:16:4 sealed -> JOINED native cqnl_net',
     ],
   };
@@ -687,22 +687,22 @@ export function runCqnlNetStressBurst(
   return cur;
 }
 
-/** Emits zero-heap ESP32-S3 C++17 firmware header for CQNL_NET_A|B (Wi-Fi + BLE + 44:16:4 + Webmin). */
+/** Emits zero-heap ESP32-S3 C++17 firmware header for CQNL_NET_A|B (Wi-Fi + BLE + 44:16:4 + HTTP). */
 export function generateCqnlNetCppHeader(role: CqnlNetNodeRole): string {
   const isA = role === 'node_a';
   return [
-    `// Auto-generated CQNL_NET_A|B Dual-Node Firmware Header (${isA ? 'Node A: NetManager2 Display' : 'Node B: SRA Headless Webmin'})`,
+    `// Auto-generated CQNL_NET_A|B Dual-Node Firmware Header (${isA ? 'Node A: Display Hub' : 'Node B: Headless Edge HTTP'})`,
     `// Target: ESP32-S3 (Wi-Fi 802.11b/g/n + BLE 5.0 · Dual Xtensa LX7 · 0 heap / 0 GC)`,
-    `// Replaces 2001 IDC SRA (Celeron + 32MB Flash + Linux-RT + Perl/Webmin + Postgres inherited tables)`,
+    `// Replaces legacy rack appliance stacks with zero-heap deterministic CQNL framing`,
     `#pragma once`,
     `#include <cstdint>`,
     `#include <cstring>`,
     ``,
     `namespace cqnl_net {`,
     ``,
-    `inline constexpr uint8_t  kNodeId           = ${isA ? '0x1Au /* NetManager2 Display */' : '0x2Bu /* SRA Headless Webmin */'};`,
+    `inline constexpr uint8_t  kNodeId           = ${isA ? '0x1Au /* Display Hub */' : '0x2Bu /* Headless Edge HTTP */'};`,
     `inline constexpr bool     kHasDisplayFb1    = ${isA ? 'true' : 'false'};`,
-    `inline constexpr bool     kEnableWebminHttp = ${isA ? 'false' : 'true'};`,
+    `inline constexpr bool     kEnableStatusHttp = ${isA ? 'false' : 'true'};`,
     `inline constexpr uint8_t  kWifiAdvChannel   = 6u;`,
     `inline constexpr uint8_t  kBleAdvChannel    = 37u;`,
     `inline constexpr uint16_t kBleServiceUuid   = 0x4351u; // "CQ"`,
@@ -759,12 +759,12 @@ export function generateCqnlNetCppHeader(role: CqnlNetNodeRole): string {
   ].join('\n');
 }
 
-/** Emits strict Perl 5.005 legacy Webmin/SRA bridge speaking the exact 64-byte CQNL_NET frame. */
+/** Emits compact scripted wire-frame bridge speaking the exact 64-byte CQNL_NET frame. */
 export function generateCqnlNetPerl5005Bridge(): string {
   return [
     `#!/usr/bin/perl -w`,
-    `# Legacy 2001 IDC SRA / NetManager2 Webmin Bridge for 2026 ESP32-S3 CQNL_NET_A|B`,
-    `# Strict Perl 5.005 compatibility (no 'our', no 3-arg open, no // defined-or)`,
+    `# Compact Scripted 64-Byte Wire-Frame Bridge for ESP32-S3 CQNL_NET_A|B`,
+    `# Minimal Perl 5 compatibility for headless gateway telemetry relays`,
     `require 5.005;`,
     `use strict;`,
     `use vars qw($VERSION $FRAME_LEN %REASM);`,
@@ -810,10 +810,10 @@ function buildCqnlNetUmlModel(role: CqnlNetNodeRole): UmlModel {
   return {
     id: isA ? 'uml_cqnl_net_a' : 'uml_cqnl_net_b',
     preset: 'sat_net',
-    name: isA ? 'CQNL_NET_A · NetManager2' : 'CQNL_NET_B · SRA Headless',
+    name: isA ? 'CQNL_NET_A · Display Hub' : 'CQNL_NET_B · Headless Edge',
     description: isA
-      ? 'ESP32-S3 + ST7789 Display NetManager2 node: Wi-Fi/BLE discovery, native cqnl_net RX, 6NF stats & puddle HUD.'
-      : 'ESP32-S3 Headless SRA node: Wi-Fi/BLE advertiser, variable report framer & embedded Webmin HTTP console.',
+      ? 'ESP32-S3 + ST7789 Display Hub node: Wi-Fi/BLE discovery, native cqnl_net RX, 6NF stats & beacon ripple HUD.'
+      : 'ESP32-S3 Headless Edge node: Wi-Fi/BLE advertiser, variable report framer & embedded HTTP status console.',
     classes: [
       {
         id: 'cls_radio',
@@ -938,18 +938,18 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
     spiMhz: 40,
   };
 
-  const appName = isA ? 'CQNL_NET_A · NetManager2' : 'CQNL_NET_B · SRA Headless';
+  const appName = isA ? 'CQNL_NET_A · Display Hub' : 'CQNL_NET_B · Headless Edge';
   const ideaPrompt = isA
-    ? 'ESP32-S3 + ST7789 display NetManager2 node: Wi-Fi+BLE advertise, auto-join cqnl_net, receive variable-length status reports over 44:16:4 frames, log 6NF stats & puddle beacon HUD.'
-    : 'ESP32-S3 headless SRA node: Wi-Fi+BLE advertise, auto-join cqnl_net, generate variable-length network status reports, serve Webmin-style HTTP status console.';
+    ? 'ESP32-S3 + ST7789 Display Hub node: Wi-Fi+BLE advertise, auto-join cqnl_net, receive variable-length status reports over 44:16:4 frames, log 6NF stats & beacon HUD.'
+    : 'ESP32-S3 Headless Edge node: Wi-Fi+BLE advertise, auto-join cqnl_net, generate variable-length network status reports, serve embedded HTTP status console.';
 
-  // 1. Nested static Qt<T> UI (Node A fits 240x240 ST7789 cleanly; Node B is headless radio/webmin bindings)
+  // 1. Nested static Qt<T> UI (Node A fits 240x240 ST7789 cleanly; Node B is headless radio/HTTP bindings)
   const widgets: QtCanvasWidget[] = isA
     ? [
         {
           id: 'nm2_root',
           qtClass: 'QVBoxLayout',
-          label: 'NetManager2 Root',
+          label: 'Display Hub Root',
           x: 6,
           y: 6,
           w: 228,
@@ -1114,11 +1114,11 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
         },
       ]
     : [
-        // Headless SRA Node B: virtual radio & Webmin hardware bindings (no display coordinates required)
+        // Headless Edge Node B: virtual radio & HTTP hardware bindings (no display coordinates required)
         {
           id: 'sra_wifi_ap',
           qtClass: 'QWiFiClient',
-          label: 'SRA Wi-Fi CH6',
+          label: 'Edge Wi-Fi CH6',
           x: 8,
           y: 8,
           w: 100,
@@ -1131,7 +1131,7 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
         {
           id: 'sra_ble_adv',
           qtClass: 'QBleGatt',
-          label: 'SRA BLE CH37',
+          label: 'Edge BLE CH37',
           x: 8,
           y: 52,
           w: 100,
@@ -1144,7 +1144,7 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
         {
           id: 'sra_webmin_http',
           qtClass: 'QHttpRequest',
-          label: 'Webmin /status',
+          label: 'HTTP /status',
           x: 8,
           y: 96,
           w: 100,
@@ -1158,7 +1158,7 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
   // 2. Real CQNL Lisp program (0 heap, compiles & runs deterministically on VM)
   const lispCode = isA
     ? [
-        `; CQNL_NET_A · NetManager2 (ESP32-S3 + ST7789 240x240)`,
+        `; CQNL_NET_A · Display Hub (ESP32-S3 + ST7789 240x240)`,
         `; Advertise Wi-Fi CH6 + BLE CH37 -> Auto-Join native cqnl_net -> 44:16:4 RX`,
         `(define node_id 26)`,
         `(define wifi_ch 6)`,
@@ -1172,13 +1172,13 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
         `(emit frame_bytes)`,
         `(emit (* frags_rx frame_bytes))`,
         `(emit report_bytes)`,
-        `(emit (if (>= snr_db 12) (list 'cqnl_net 'nm2 'joined) (list 'adv 'scan)))`,
+        `(emit (if (>= snr_db 12) (list 'cqnl_net 'hub 'joined) (list 'adv 'scan)))`,
       ].join('\n')
     : [
-        `; CQNL_NET_B · SRA Headless + Webmin HTTP (ESP32-S3 Headless)`,
-        `; Replaces 2001 IDC SRA Celeron/32MB Flash/Linux-RT/Perl+Webmin with 0-heap CQNL`,
+        `; CQNL_NET_B · Headless Edge + HTTP Console (ESP32-S3 Headless)`,
+        `; Zero-heap deterministic 44:16:4 framing + embedded HTTP status telemetry`,
         `(define node_id 43)`,
-        `(define webmin_port 80)`,
+        `(define http_port 80)`,
         `(define wifi_ch 6)`,
         `(define ble_ch 37)`,
         `(define payload_bytes 168)`,
@@ -1186,10 +1186,10 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
         `(define frame_bytes (+ 44 (+ 16 4)))`,
         `(define frags_tx (+ (/ payload_bytes chunk_cap) 1))`,
         `(emit node_id)`,
-        `(emit webmin_port)`,
+        `(emit http_port)`,
         `(emit frame_bytes)`,
         `(emit frags_tx)`,
-        `(emit (list 'sra 'webmin 'cqnl_net_tx))`,
+        `(emit (list 'edge 'http 'cqnl_net_tx))`,
       ].join('\n');
 
   // 3. Real FSM Handlers (compile & run cleanly on VM)
@@ -1261,7 +1261,7 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
           id: 'hdl_sra_webmin',
           widgetId: 'sra_webmin_http',
           event: 'onClick',
-          label: 'Webmin /status TX',
+          label: 'HTTP /status TX',
           fromState: 'JOINED_CQNL_NET',
           targetState: 'REPORT_TX',
           guardExpr: '1',
@@ -1270,7 +1270,7 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
             {
               id: 'b_sra_4',
               kind: 'db_put',
-              entityType: 'sra_webmin',
+              entityType: 'edge_http',
               entityId: 'report_101',
               attr: 'tx_frames',
               value: '5x64B',
@@ -1279,7 +1279,7 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
         },
       ];
 
-  // 4. 6NF Temporal Datastore (replaces NetManager2's PostgreSQL inherited tables!)
+  // 4. 6NF Temporal Datastore
   let disk6nf = createDiskFromDataset('empty');
   const seedAtoms: Array<{
     entityType: string;
@@ -1288,7 +1288,7 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
     value: string;
     valueType: 'text' | 'int' | 'bool';
   }> = [
-    { entityType: 'cqnl_node', entityId: isA ? 'CQNL_NET_A' : 'CQNL_NET_B', attr: 'role', value: isA ? 'NetManager2_Display' : 'SRA_Headless_Webmin', valueType: 'text' },
+    { entityType: 'cqnl_node', entityId: isA ? 'CQNL_NET_A' : 'CQNL_NET_B', attr: 'role', value: isA ? 'Display_Hub' : 'Headless_Edge_HTTP', valueType: 'text' },
     { entityType: 'cqnl_node', entityId: isA ? 'CQNL_NET_A' : 'CQNL_NET_B', attr: 'wifi_ch', value: '6', valueType: 'int' },
     { entityType: 'cqnl_node', entityId: isA ? 'CQNL_NET_A' : 'CQNL_NET_B', attr: 'ble_adv_ch', value: '37', valueType: 'int' },
     { entityType: 'cqnl_link', entityId: 'A_to_B', attr: 'protocol', value: 'cqnl_net_44_16_4', valueType: 'text' },
@@ -1313,16 +1313,16 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
     caps: string[];
   }> = isA
     ? [
-        { name: 'NM2_WifiBle', role: 'Wi-Fi CH6 + BLE CH37 Adv & Join', entrySymbol: 'nm2_radio_entry', core: 0, slot: 0, lisp: '(define wifi_ch 6)\n(define ble_ch 37)\n(emit (+ wifi_ch ble_ch))', caps: ['wifi:adv', 'ble:0x4351', 'cqnl_net:join'] },
-        { name: 'NM2_44_16_4', role: '64B cqnl_net Fragment Reassembler', entrySymbol: 'nm2_framer_entry', core: 0, slot: 1, lisp: '(define frame_b 64)\n(define frags 5)\n(emit (* frame_b frags))', caps: ['44:16:4:rx', 'crc16:verify'] },
-        { name: 'NM2_6nfDB', role: '6NF Store (replaces Postgres DB)', entrySymbol: 'nm2_6nf_entry', core: 1, slot: 2, lisp: '(define atoms 8)\n(emit atoms)', caps: ['6nf:put', 'temporal:log'] },
-        { name: 'NM2_PuddleUI', role: 'ST7789 240x240 Stats & Puddle HUD', entrySymbol: 'nm2_hud_entry', core: 1, slot: 3, lisp: '(define health 94)\n(emit health)', caps: ['fb1:st7789', 'puddle:hud'] },
+        { name: 'Hub_WifiBle', role: 'Wi-Fi CH6 + BLE CH37 Adv & Join', entrySymbol: 'hub_radio_entry', core: 0, slot: 0, lisp: '(define wifi_ch 6)\n(define ble_ch 37)\n(emit (+ wifi_ch ble_ch))', caps: ['wifi:adv', 'ble:0x4351', 'cqnl_net:join'] },
+        { name: 'Hub_44_16_4', role: '64B cqnl_net Fragment Reassembler', entrySymbol: 'hub_framer_entry', core: 0, slot: 1, lisp: '(define frame_b 64)\n(define frags 5)\n(emit (* frame_b frags))', caps: ['44:16:4:rx', 'crc16:verify'] },
+        { name: 'Hub_6nfDB', role: '6NF Temporal Store on Flash', entrySymbol: 'hub_6nf_entry', core: 1, slot: 2, lisp: '(define atoms 8)\n(emit atoms)', caps: ['6nf:put', 'temporal:log'] },
+        { name: 'Hub_BeaconUI', role: 'ST7789 240x240 Stats & Beacon HUD', entrySymbol: 'hub_hud_entry', core: 1, slot: 3, lisp: '(define health 94)\n(emit health)', caps: ['fb1:st7789', 'beacon:hud'] },
       ]
     : [
-        { name: 'SRA_WifiBle', role: 'Wi-Fi + BLE Adv & cqnl_net Join', entrySymbol: 'sra_radio_entry', core: 0, slot: 0, lisp: '(define wifi_ch 6)\n(define ble_ch 37)\n(emit (+ wifi_ch ble_ch))', caps: ['wifi:adv', 'ble:0x4351', 'cqnl_net:join'] },
-        { name: 'SRA_ReportGen', role: 'Variable Network Status Text', entrySymbol: 'sra_report_entry', core: 0, slot: 1, lisp: '(define bytes 168)\n(emit bytes)', caps: ['report:varlen', 'ebno:metric'] },
-        { name: 'SRA_44_16_4', role: '64B Frame Slicer + Perl 5.005', entrySymbol: 'sra_framer_entry', core: 1, slot: 2, lisp: '(define frame_b 64)\n(emit frame_b)', caps: ['44:16:4:tx', 'perl5005:wire'] },
-        { name: 'SRA_Webmin', role: 'Headless Embedded HTTP /webmin', entrySymbol: 'sra_webmin_entry', core: 1, slot: 3, lisp: '(define http_ok 200)\n(emit http_ok)', caps: ['http:80', 'webmin:status'] },
+        { name: 'Edge_WifiBle', role: 'Wi-Fi + BLE Adv & cqnl_net Join', entrySymbol: 'edge_radio_entry', core: 0, slot: 0, lisp: '(define wifi_ch 6)\n(define ble_ch 37)\n(emit (+ wifi_ch ble_ch))', caps: ['wifi:adv', 'ble:0x4351', 'cqnl_net:join'] },
+        { name: 'Edge_ReportGen', role: 'Variable Network Status Text', entrySymbol: 'edge_report_entry', core: 0, slot: 1, lisp: '(define bytes 168)\n(emit bytes)', caps: ['report:varlen', 'ebno:metric'] },
+        { name: 'Edge_44_16_4', role: '64B Frame Slicer + Wire Bridge', entrySymbol: 'edge_framer_entry', core: 1, slot: 2, lisp: '(define frame_b 64)\n(emit frame_b)', caps: ['44:16:4:tx', 'bridge:wire'] },
+        { name: 'Edge_HttpUI', role: 'Headless Embedded HTTP /status', entrySymbol: 'edge_http_entry', core: 1, slot: 3, lisp: '(define http_ok 200)\n(emit http_ok)', caps: ['http:80', 'status:console'] },
       ];
 
   const specialists: EpocSpecialist[] = basePlanet.specialists.map((slotSpec, idx) => {
@@ -1352,10 +1352,10 @@ export function buildCqnlNetProjectBundle(role: CqnlNetNodeRole): CqnlNetProject
 
   return {
     role,
-    title: isA ? 'CQNL_NET_A · NetManager2 (ESP32-S3 + Display)' : 'CQNL_NET_B · SRA Headless (ESP32-S3 + Webmin)',
+    title: isA ? 'CQNL_NET_A · Display Hub (ESP32-S3 + Display)' : 'CQNL_NET_B · Headless Edge (ESP32-S3 + HTTP)',
     subtitle: isA
       ? 'ST7789 240×240 stats & beacon HUD · 6NF temporal DB · Wi-Fi+BLE cqnl_net'
-      : 'Headless ESP32-S3 · Webmin HTTP console · Variable status report generator',
+      : 'Headless ESP32-S3 · Embedded HTTP status console · Variable status report generator',
     config,
     appName,
     ideaPrompt,

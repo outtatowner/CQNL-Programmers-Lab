@@ -82,7 +82,7 @@ describe('UML 2.x -> Executable Scheme & EPOC 44:16:4 Compiler', () => {
   it('round-trips PlantUML-style UML text DSL cleanly without errors', () => {
     const original = createUmlPreset('sat_net');
     const dsl = exportUmlToTextDsl(original);
-    assert.match(dsl, /^@model "Sat-Net Quorum Link"/m);
+    assert.match(dsl, /^@model "Quorum Mesh Link"/m);
     assert.match(dsl, /class SatLinkModem <<specialist>>/);
 
     const parsed = parseUmlTextDsl(dsl, original);

@@ -51,8 +51,8 @@ export interface StudioMc5dCodeDeckProps {
 }
 
 /**
- * Unified full-height Code deck bringing all Minecraft 5D code-level capabilities
- * (homoiconic MC5D Lisp rebuild, *->self->* fixed-point proof, C++17 headers,
+ * Unified full-height Code deck bringing all Voxel 5D code-level capabilities
+ * (homoiconic Voxel 5D Lisp rebuild, *->self->* fixed-point proof, C++17 headers,
  * Quadbit sync, and HWA[] cons-chain commits) directly into Studio 5D.
  */
 export function StudioMc5dCodeDeck({
@@ -202,7 +202,7 @@ export function StudioMc5dCodeDeck({
         </div>
       )}
 
-      {/* Minecraft 5D Homoiconic Self-Source + *->self->* Fixed-Point Verifier */}
+      {/* Voxel 5D Homoiconic Self-Source + *->self->* Fixed-Point Verifier */}
       {subTab === 'mc5d' && (
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
           <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px]">
@@ -220,7 +220,7 @@ export function StudioMc5dCodeDeck({
           </div>
 
           <textarea
-            aria-label="Minecraft 5d homoiconic Lisp source"
+            aria-label="Voxel 5D homoiconic Lisp source"
             value={lispDraft}
             onChange={(e) => {
               setLispDraft(e.target.value);

@@ -1,7 +1,7 @@
 /**
  * Pure-logic Recursive HWA ASM/Lisp Flow Engine
  *
- * Models the ground floor of Minecraft 5D as the live `(. asm (. lisp ())))`
+ * Models the ground floor of Voxel 5D as the live `(. asm (. lisp ())))`
  * flow for the root HWA AND every included HWA (voxel epochs, Qt<T> widgets,
  * Sensor bindings, reactive Lisp Handlers, and HWA[] cons cells).
  *
@@ -350,13 +350,13 @@ export function buildRecursiveHwaFlow(input: HwaRecursiveFlowInput): HwaFlowNode
   return {
     id: rootId,
     shortLabel: 'HWA',
-    title: `HWA := (. HWA (. Minecraft 5d HWA[])) · ${input.appName || '()'}`,
+    title: `HWA := (. HWA (. Voxel 5D HWA[])) · ${input.appName || '()'}`,
     kind: 'root',
     accentHex: '#10B981',
     badge: 'ROOT',
     lispLines: [
       `(. asm (. lisp ()))`,
-      `(define HWA (. HWA (. Minecraft 5d HWA[])))`,
+      `(define HWA (. HWA (. Voxel 5D HWA[])))`,
       `; Qt<T>:${qtWidgets.length} · Sensors:${sensorWidgets.length} · Handlers:${input.handlers.length}`,
       `; Epochs: CQNL · EBBE · 4dOS · EPOC`,
     ],

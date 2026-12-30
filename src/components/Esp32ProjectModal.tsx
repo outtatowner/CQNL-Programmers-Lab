@@ -279,7 +279,7 @@ export function Esp32ProjectModal({
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  Full end-to-end dual ESP32-S3 stress test comparing 2001 IDC SRA &amp; NetManager2 against zero-heap CQNL.
+                  Full end-to-end dual ESP32-S3 stress test comparing legacy edge stacks against zero-heap CQNL.
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -291,7 +291,7 @@ export function Esp32ProjectModal({
                     className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
                   >
                     <Monitor className="h-3 w-3" />
-                    <span>Load Node A (NetManager2 Display)</span>
+                    <span>Load Node A (Display Hub)</span>
                   </button>
                   <button
                     type="button"
@@ -302,7 +302,7 @@ export function Esp32ProjectModal({
                     className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
                   >
                     <Server className="h-3 w-3" />
-                    <span>Load Node B (SRA Headless)</span>
+                    <span>Load Node B (Headless Edge)</span>
                   </button>
                   <button
                     type="button"

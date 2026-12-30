@@ -1,20 +1,28 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# CQNL Concept Lab — Studio 5D (TOOL) & Textbook
 
-# Run and deploy your AI Studio app
+A student-ready systems programming lab built around **Studio 5D (the TOOL)** and its interactive **Teachings** (starting with the **CQNL Era Textbook**).
 
-This contains everything you need to run your app locally.
+Design deterministic embedded and interactive systems from empty `()` stasis through `(. asm (. lisp ()))`, typed `Qt<T>` interfaces, 6NF temporal state, and bare-metal ESP32-S3 firmware exports—while working smoothly alongside everyday tools like Git, VS Code, PlatformIO, C++17, browser DevTools, and CI.
 
-View your app in AI Studio: https://ai.studio/apps/ecf32f82-3960-4b41-8f9b-1b3c4ee89c4d
+## Highlights
+
+- **Studio 5D (TOOL)**: Interactive 5D block workspace with live `Qt<T>`/sensor card previews, Select & drill-down sub-spaces, and a resizable tabbed code/FSM/6NF/App inspector.
+- **CQNL Era Textbook**: 16-chapter student how-to with runnable VM examples and a **Day-to-Day Engineering Tools Bridge** on every chapter.
+- **Teaching Lenses**: Scope `5D→()`, EPOC, UML→Scheme, `5D→1D`, `3D+t`, HWA Edit, `Qt<T>` Designer, Code, 6NF, FSM, Voxel 5D, Lab Kit, and `/dev/fb0` / `/dev/fb1` dual-framebuffer diagnostics.
 
 ## Run Locally
 
-**Prerequisites:**  Node.js
-
+**Prerequisites:** Node.js 20+
 
 1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+   ```bash
+   npm install
+   ```
+2. Run unit tests:
+   ```bash
+   npx tsx --test src/engine/*.test.ts
+   ```
+3. Start the development server:
+   ```bash
+   npm run dev
+   ```

@@ -11,6 +11,7 @@ import {
   Play,
   Search,
   Sparkles,
+  Wrench,
 } from 'lucide-react';
 import {
   BOOK_CHAPTERS,
@@ -31,7 +32,7 @@ interface BookViewProps {
   legacyCalcReadIds: string[];
   initialChapterId?: string;
   onToggleChapterRead: (chapterId: string) => void;
-  onOpenIdeAtTab: (ideTab: GuideIdeTab | 'guide') => void;
+  onOpenIdeAtTab: (ideTab: 'studio' | 'oscilloscope' | GuideIdeTab | 'guide') => void;
   onOpenWorkbench: (code: string, mode: 'lisp' | 'asm') => void;
   onOpenLab: () => void;
   onOpenFb0: () => void;
@@ -239,7 +240,7 @@ function BookDiagram({ id }: { id: BookDiagramId }) {
             const cls = i % 3 === 0 ? 'fill-sky-500/75' : i % 3 === 1 ? 'fill-violet-500/70' : 'fill-emerald-500/65';
             return <rect key={i} x={x} y={88 - h} width="20" height={h} rx="3" className={cls} />;
           })}
-          <text x="300" y="42" textAnchor="middle" className={mono} fontWeight="600">self&amp;&amp;self[256] · Kleene (0 | 1 | U) · * → self → *</text>
+          <text x="300" y="42" textAnchor="middle" className={mono} fontWeight="600">self&amp;&amp;self[256] · Tri-State (0 | 1 | U) · * → self → *</text>
           <text x="300" y="100" textAnchor="middle" className={muted}>Same 256-slot ring powers Landing Canvas, HWA Edit, and fb0/fb1</text>
         </svg>
       );
@@ -387,7 +388,7 @@ function BookDiagram({ id }: { id: BookDiagramId }) {
           {[
             ['platformio.ini', 'Build flags', 22, amberBox],
             ['src/main.cpp', 'Zero-moc app', 166, skyBox],
-            ['cqnl_native.h', '25 HW drivers', 310, emBox],
+            ['cqnl_native.h', '33 HW drivers', 310, emBox],
             ['trace + 6NF', 'Audit JSON', 454, violetBox],
           ].map(([t, s, x, cls], i) => (
             <g key={String(t)}>
@@ -508,20 +509,19 @@ export function BookView({
       {/* Header Band */}
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-3.5 dark:border-slate-800">
         <div>
-          <div className="flex items-center gap-2 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+          <div className="flex items-center gap-2 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
             <BookOpen className="h-3.5 w-3.5" />
-            <span>COMPANION BOOK · (. asm (.lisp ()))</span>
+            <span>CQNL ERA TEXTBOOK · TEACHINGS ON STUDIO 5D (TOOL)</span>
           </div>
           <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-slate-950 dark:text-white">
-            The Unified Systems &amp; ESP32-S3 Book
+            Programming in the CQNL Era
           </h1>
           <p className="mt-0.5 max-w-2xl text-xs text-slate-500 sm:text-sm dark:text-slate-400">
-            Four congruent parts linking empty <code className="font-mono text-xs text-slate-800 dark:text-slate-200">()</code> stasis,{' '}
-            <code className="font-mono text-xs text-slate-800 dark:text-slate-200">HWA := (. asm (. Qt&lt;T&gt; (. lisp ())))</code>, virtual sensor handlers, 6NF storage, and bare-metal flashing.
+            A student how-to for designing deterministic systems with <strong className="font-semibold text-slate-800 dark:text-slate-200">Studio 5D (the TOOL)</strong> while keeping everyday engineering workflows (Git, VS Code, C++17, PlatformIO, DevTools, and CI).
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0F141F]">
             <span className="font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-300">
               {readCount}/{BOOK_CHAPTERS.length} read ({pct}%)
@@ -536,11 +536,20 @@ export function BookView({
 
           <button
             type="button"
-            onClick={() => onOpenIdeAtTab('guide')}
+            onClick={() => onOpenIdeAtTab('studio')}
             className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
           >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Open Studio 5D (TOOL)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenIdeAtTab('guide')}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
             <GraduationCap className="h-3.5 w-3.5" />
-            <span>ESP32 Teaching Guide</span>
+            <span>Hands-On Labs</span>
           </button>
         </div>
       </header>
@@ -686,24 +695,46 @@ export function BookView({
             ))}
           </div>
 
-          {/* Key Takeaways */}
-          <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-[#0B0F17]/70">
-            <h3 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-              <Sparkles className="h-3.5 w-3.5 text-sky-500" />
-              <span>Key Takeaways</span>
-            </h3>
-            <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
-              {chapter.keyTakeaways.map((item) => (
-                <li
-                  key={item}
-                  className="flex items-start gap-2 text-xs leading-relaxed text-slate-700 dark:text-slate-300"
-                >
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
+          {/* Key Takeaways + Day-to-Day Tools Bridge */}
+          <div className="grid gap-3 xl:grid-cols-2">
+            <section className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-[#0B0F17]/70">
+              <h3 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                <Sparkles className="h-3.5 w-3.5 text-sky-500" />
+                <span>Key Takeaways</span>
+              </h3>
+              <ul className="mt-2 space-y-1.5">
+                {chapter.keyTakeaways.map((item) => (
+                  <li
+                    key={item}
+                    className="flex items-start gap-2 text-xs leading-relaxed text-slate-700 dark:text-slate-300"
+                  >
+                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section className="rounded-lg border border-emerald-200/80 bg-emerald-50/40 p-3.5 dark:border-emerald-500/25 dark:bg-emerald-500/5">
+              <h3 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                <Wrench className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Day-to-Day Engineering Tools Bridge</span>
+              </h3>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {chapter.dailyTools.map((tool) => (
+                  <span
+                    key={tool}
+                    className="rounded border border-emerald-300/70 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-900 dark:border-emerald-500/35 dark:bg-[#0B0F17] dark:text-emerald-200"
+                  >
+                    {tool}
+                  </span>
+                ))}
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                {chapter.dailyWorkflowTip}
+              </p>
+            </section>
+          </div>
 
           {/* Runnable Example Card */}
           <section className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
@@ -794,7 +825,7 @@ export function BookView({
                 className="inline-flex items-center gap-1 rounded border border-violet-200 bg-violet-50 px-2.5 py-1 text-xs font-medium text-violet-800 transition-colors hover:bg-violet-100 dark:border-violet-500/35 dark:bg-violet-500/15 dark:text-violet-200"
               >
                 <GraduationCap className="h-3 w-3" />
-                <span>Teaching Guide Lab</span>
+                <span>Hands-On Lab</span>
               </button>
             )}
           </div>

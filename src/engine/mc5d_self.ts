@@ -1,8 +1,8 @@
 /**
- * Pure-logic Homoiconic Closure for Minecraft 5D:
+ * Pure-logic Homoiconic Closure for Voxel 5D:
  *
- *   Minecraft 5d := (. asm (. lisp ())))
- *   HWA          := (. HWA (. Minecraft 5d HWA[]))
+ *   Voxel 5D := (. asm (. lisp ())))
+ *   HWA      := (. HWA (. Voxel 5D HWA[]))
  *   *->self->*   := (. asm (. lisp ())))
  *
  * Provides a REAL, lossless, bidirectional compiler and decompiler:
@@ -35,8 +35,8 @@ import {
 } from './voxel_world';
 
 export const MC5D_CANONICAL_DEFS = {
-  minecraft5d: 'Minecraft 5d := (. asm (. lisp ())))',
-  hwa: 'HWA := (. HWA (. Minecraft 5d HWA[]))',
+  minecraft5d: 'Voxel 5D := (. asm (. lisp ())))',
+  hwa: 'HWA := (. HWA (. Voxel 5D HWA[]))',
   selfLoop: '*->self->* := (. asm (. lisp ())))',
 } as const;
 
@@ -149,7 +149,7 @@ export function extractMc5dCells(world: VoxelWorld): Mc5dLispCell[] {
 }
 
 /**
- * Compile a Minecraft 5D voxel world into its canonical `(. asm (. lisp ())))`
+ * Compile a Voxel 5D world into its canonical `(. asm (. lisp ())))`
  * homoiconic S-expression string.
  */
 export function emitMc5dLisp(world: VoxelWorld, config: Esp32BoardConfig): string {
@@ -401,7 +401,7 @@ export function verifySelfFixedPoint(
 }
 
 /**
- * Construct the live recursive `HWA := (. HWA (. Minecraft 5d HWA[]))` slot array
+ * Construct the live recursive `HWA := (. HWA (. Voxel 5D HWA[]))` slot array
  * pairing epochs t=0..3 with the user's real `HwaConsStore` chain + self slot.
  */
 export function buildHwaMc5dArray(
@@ -452,7 +452,7 @@ export function buildHwaMc5dArray(
     index: 4,
     epochT: null,
     label: 'SELF',
-    holonExpr: `(. HWA (. Minecraft 5d HWA[]))`,
+    holonExpr: `(. HWA (. Voxel 5D HWA[]))`,
     blocks: totalBlocks,
     beacons: totalBeacons,
     groundedPct: totalBlocks === 0 ? 100 : Math.round((phys.groundedCount / totalBlocks) * 100),
@@ -465,8 +465,8 @@ export function buildHwaMc5dArray(
 
 /**
  * Emit standalone C++17 header encoding:
- *   Minecraft 5d := (. asm (. lisp ())))
- *   HWA          := (. HWA (. Minecraft 5d HWA[]))
+ *   Voxel 5D := (. asm (. lisp ())))
+ *   HWA      := (. HWA (. Voxel 5D HWA[]))
  *   *->self->*   := (. asm (. lisp ())))
  */
 export function emitMc5dSelfHeader(
@@ -514,12 +514,12 @@ inline constexpr uint16_t kAsmBytes = ${verify.asm.byteSize}u;
 inline constexpr uint64_t kSourceMerkle64 = ${verify.sourceMerkle}ULL;
 inline constexpr uint64_t kRebuiltMerkle64 = ${verify.rebuiltMerkle}ULL;
 
-// HWA := (. HWA (. Minecraft 5d HWA[]))
+// HWA := (. HWA (. Voxel 5D HWA[]))
 inline constexpr HwaSlotMeta kHwaMc5d[5] = {
 ${slotRows.join('\n')}
 };
 
-// Compile-time *->self->* check (Minecraft 5d := (. asm (. lisp ()))))
+// Compile-time *->self->* check (Voxel 5D := (. asm (. lisp ()))))
 static_assert(kSourceMerkle64 == kRebuiltMerkle64, "*->self->* Merkle64 mismatch");
 static_assert(kMatchingCells == kTotalCells, "*->self->* bijection mismatch");
 

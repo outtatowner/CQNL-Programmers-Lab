@@ -1,11 +1,11 @@
 /**
- * Pure-logic Identity & Bijection between IDE and Minecraft 5D:
+ * Pure-logic Identity & Bijection between IDE and Voxel 5D:
  *
- *   Minecraft 5d := IDE
- *   IDE          := Minecraft 5d
+ *   Voxel 5D := IDE
+ *   IDE      := Voxel 5D
  *
  * Assigns every single IDE stage/module a unique spatial coordinate (t, x, y, z)
- * and physical voxel material inside the 4x4x4x4 Minecraft 5D world, and projects
+ * and physical voxel material inside the 4x4x4x4 Voxel 5D world, and projects
  * live IDE state (widgets, handlers, ASM, 6NF atoms, HWA[] cells) into a grounded,
  * tautologically sealed VoxelWorld (PASS + TAUT).
  */
@@ -24,8 +24,8 @@ import {
 } from './voxel_world';
 
 export const IDE_MC5D_EQUATIONS = {
-  forward: 'Minecraft 5d := IDE',
-  inverse: 'IDE := Minecraft 5d',
+  forward: 'Voxel 5D := IDE',
+  inverse: 'IDE := Voxel 5D',
 } as const;
 
 export type IdeMc5dTab = GuideIdeTab | 'sketch' | 'guide';
@@ -73,8 +73,8 @@ export const IDE_VOXEL_PORTALS: ReadonlyArray<IdeVoxelPortal> = [
   { tab: 'library', label: 'QT<T> Lib', role: 'ESP32_CQNL_QT<T>', epochT: 3, x: 3, y: 1, z: 1, blockId: 6, colorHex: '#10B981', blockShort: 'T*' },
   { tab: 'package', label: 'ZIP', role: 'Flash bundle export', epochT: 3, x: 2, y: 1, z: 2, blockId: 4, colorHex: '#4F46E5', blockShort: 'ASM' },
 
-  // Crowned self-portal uniting all 4 epochs back into Minecraft 5D
-  { tab: 'voxel', label: 'Minecraft 5D', role: 'Unified IDE world root', epochT: 3, x: 2, y: 3, z: 2, blockId: 6, colorHex: '#10B981', blockShort: 'T*' },
+  // Crowned self-portal uniting all 4 epochs back into Voxel 5D
+  { tab: 'voxel', label: 'Voxel 5D', role: 'Unified IDE world root', epochT: 3, x: 2, y: 3, z: 2, blockId: 6, colorHex: '#10B981', blockShort: 'T*' },
 ];
 
 export interface LiveIdeSnapshot {

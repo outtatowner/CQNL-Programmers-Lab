@@ -2307,7 +2307,7 @@ export function VoxelMinecraftStage({
       onDragOver={handleStageDragOver}
       onDragLeave={handleStageDragLeave}
       onDrop={handleStageDrop}
-      aria-label="Interactive Minecraft 3D+t over 4D voxel world"
+      aria-label="Interactive Voxel 3D+t over 4D block world"
       className={`relative h-full w-full cursor-crosshair overflow-hidden ${isDragOver ? 'ring-2 ring-inset ring-emerald-400' : ''}`}
     >
       {hoverTip && (

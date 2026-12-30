@@ -240,14 +240,14 @@ HWA := (. asm (. Qt<T> (. lisp ())))
     diagram: 'self-manifold',
     diagramCaption: 'Any query () fills self[256] and projects coherently across 5D, 4D, 3D, 2D, and 1D.',
     paragraphs: [
-      'The landing screen ties every concept together: any user query () deterministically populates a 256-slot self[] container, computes Kleene (0|1|U) atomics and palindromic seals, and renders pure-vector projections from 5D Penrose lattices down to 1D continuum curves.',
+      'The landing screen ties every concept together: any user query () deterministically populates a 256-slot self[] container, computes tri-state (0|1|U) atomics and palindromic seals, and renders pure-vector projections from aperiodic 5D lattices down to 1D continuum curves.',
       'Stepping *→self→* emits a wildcard token, assigns * := self, and folds self := (. self (. * ())) — demonstrating bounded self-reference with zero runaway allocation.',
       'Open the Qt<T> UI drawer on self&&self[] to inspect the live 8×8 /dev/fb0 patch surface, adjust Phase Δ and Permeability sliders, and watch the standing wave ψ- = ban3(bwd - (fwd >> 1)) respond in real time.',
     ],
     keyTakeaways: [
       'self[256] is deterministic from any query () — the same seed always reproduces the same manifold.',
-      'Kleene 3-valued logic (0, 1, U) preserves explicit uncertainty instead of silent coercion.',
-      'Next step: build your own UI HWA in the UI Builder and complete all 10 Guided Lessons.',
+      'Tri-state 3-valued logic (0, 1, U) preserves explicit uncertainty instead of silent coercion.',
+      'Next step: build your own UI HWA in the Studio 5D TOOL and complete the guided labs.',
     ],
     example: {
       title: 'Bounded *→self→* wildcard fold',

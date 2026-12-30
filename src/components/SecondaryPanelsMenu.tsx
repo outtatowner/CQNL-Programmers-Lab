@@ -82,11 +82,11 @@ export function SecondaryPanelsMenu({ activeTab, onSelect }: SecondaryPanelsMenu
       {open && (
         <div
           role="menu"
-          aria-label="Secondary IDE panels"
+          aria-label="More teaching panels"
           className="absolute left-0 top-[calc(100%+4px)] z-50 w-72 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-[#0F141F]"
         >
           <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-[10px] font-bold text-slate-500 uppercase dark:border-slate-800 dark:bg-[#060A12] dark:text-slate-400">
-            Secondary Panels
+            More Teachings &amp; Lab Views
           </div>
           <div className="max-h-[70vh] overflow-y-auto p-1.5">
             {SECONDARY_IDE_GROUPS.map((group) => (

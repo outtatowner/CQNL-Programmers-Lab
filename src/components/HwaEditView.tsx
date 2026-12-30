@@ -771,7 +771,7 @@ export function HwaEditView({
       {renderCardHeader(
         '5d',
         'Manifold & App',
-        'Penrose · Φ⁰..Φ⁴',
+        'Aperiodic · Φ⁰..Φ⁴',
         <button
           type="button"
           onClick={() => onOpenTab('idea')}

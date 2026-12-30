@@ -971,7 +971,7 @@ export function Esp32IdeView({
         },
         {
           path: 'scripts/sra_cqnl_bridge.pl',
-          summary: 'Strict Perl 5.005 legacy SRA/NetManager2 Webmin 64B wire-frame bridge',
+          summary: 'Compact scripted 64-byte wire-frame bridge for legacy host gateways',
           content: generateCqnlNetPerl5005Bridge(),
         },
       ];
@@ -1329,7 +1329,7 @@ export function Esp32IdeView({
     setFsmStateId('BOOT');
     setLastFiredEdgeId(null);
     setHandlerFireLog([
-      `Loaded Freenove ${bundle.project.chapter} · ${bundle.project.title} (${bundle.project.wiring.length} safe GPIOs).`,
+      `Loaded Lab Kit ${bundle.project.chapter} · ${bundle.project.title} (${bundle.project.wiring.length} safe GPIOs).`,
     ]);
     updateDisk(() => createDiskFromDataset(bundle.datasetId));
     setLispCode(bundle.lispCode);
@@ -1895,7 +1895,7 @@ export function Esp32IdeView({
                 className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
               >
                 <BookOpen className="h-3 w-3" />
-                <span>Book</span>
+                <span>Textbook</span>
               </button>
               <button
                 type="button"
@@ -1966,11 +1966,12 @@ export function Esp32IdeView({
           </div>
         </header>
 
-        {/* Shared Studio 5D <-> Scope-Family Primary Panel Bar */}
+        {/* Shared Studio 5D (TOOL) <-> Textbook & Teaching Lenses Bar */}
         <StudioScopeNavBar
           activeTab={ideTab}
           onSelectPrimary={(tab) => setIdeTab(tab)}
           onSelectSecondary={(tab) => setIdeTab(tab)}
+          onOpenTextbook={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
           rightSlot={
             <>
               <select
@@ -2065,7 +2066,7 @@ export function Esp32IdeView({
                 <Radio className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <span className="font-semibold">CQNL_NET_A|B · Dual-Node Proof</span>
                 <span className="text-emerald-700/70 dark:text-emerald-300/70">/</span>
-                <span>Node A (NetManager2 Display) ↔ Node B (SRA Headless Webmin) · Wi-Fi + BLE → cqnl_net</span>
+                <span>Node A (Display Hub) ↔ Node B (Headless Edge HTTP) · Wi-Fi + BLE → cqnl_net</span>
               </div>
               <button
                 type="button"
@@ -2104,7 +2105,7 @@ export function Esp32IdeView({
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-emerald-600 px-2 py-0.5 font-mono text-[10px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
             >
               <Box className="h-3 w-3" />
-              <span>← Minecraft 5D World</span>
+              <span>← Voxel 5D World</span>
             </button>
           </div>
         );

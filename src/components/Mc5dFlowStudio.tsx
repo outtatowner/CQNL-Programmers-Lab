@@ -233,7 +233,7 @@ const IDE_PANEL_GROUPS: ReadonlyArray<StudioPanelGroup> = [
     items: [
       { id: 'wysiwyg', label: 'Qt<T>', icon: LayoutTemplate },
       { id: 'library', label: 'QT<T> Lib', icon: Layers },
-      { id: 'kit', label: 'Kit', icon: Wrench },
+      { id: 'kit', label: 'Lab Kit', icon: Wrench },
       { id: 'http', label: 'HTTP / fb1', icon: Globe },
     ],
   },
@@ -246,7 +246,7 @@ const IDE_PANEL_GROUPS: ReadonlyArray<StudioPanelGroup> = [
       { id: 'handlers', label: 'FSM', icon: Workflow },
       { id: 'hwa', label: 'HWA Edit', icon: Sparkles },
       { id: 'epoc', label: 'EPOC', icon: Globe2 },
-      { id: 'voxel', label: 'Minecraft 5D', icon: Box },
+      { id: 'voxel', label: 'Voxel 5D', icon: Box },
     ],
   },
   {
@@ -273,10 +273,10 @@ const IDE_PANEL_GROUPS: ReadonlyArray<StudioPanelGroup> = [
   {
     id: 'distribution',
     title: 'Distribution & Reference',
-    subtitle: 'Firmware packaging & teaching handbook',
+    subtitle: 'Firmware packaging & lab curriculum',
     items: [
       { id: 'package', label: 'ZIP', icon: FolderArchive },
-      { id: 'guide', label: 'Guide', icon: GraduationCap },
+      { id: 'guide', label: 'Labs', icon: GraduationCap },
     ],
   },
 ];
@@ -992,13 +992,14 @@ export function Mc5dFlowStudio({
           </div>
         </header>
 
-        {/* Shared Studio 5D <-> Scope-Family Primary Panel Bar */}
+        {/* Shared Studio 5D (TOOL) <-> Textbook & Teaching Lenses Bar */}
         <StudioScopeNavBar
           activeTab="studio"
           onSelectPrimary={(tab) => {
             if (tab !== 'studio') onOpenIdeTab(tab);
           }}
           onSelectSecondary={(tab) => onOpenIdeTab(tab)}
+          onOpenTextbook={() => onNavigateSuite('book')}
         />
 
         {/* 3-ZONE RESIZABLE FULL-HEIGHT DESKTOP COCKPIT */}
@@ -1926,10 +1927,10 @@ export function Mc5dFlowStudio({
             <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
               <div>
                 <span className="font-mono text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
-                  ESP32 IDE Panels
+                  Teachings &amp; Lenses on Studio 5D (TOOL)
                 </span>
                 <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                  Grouped by classic systems programming taxonomy
+                  Grouped by classic systems programming taxonomy — start with the Textbook
                 </p>
               </div>
               <button
@@ -2018,10 +2019,10 @@ export function Mc5dFlowStudio({
                   setPanelsOpen(false);
                   onNavigateSuite('book');
                 }}
-                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200"
               >
                 <BookOpen className="h-3 w-3" />
-                <span>Book</span>
+                <span>Textbook</span>
               </button>
               <button
                 type="button"
