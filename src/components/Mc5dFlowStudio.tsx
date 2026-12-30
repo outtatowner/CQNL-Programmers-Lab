@@ -126,16 +126,6 @@ import {
 import type { ActiveTab } from './TopBar';
 import { BlockInternalsModal } from './BlockInternalsModal';
 import { HolonToolboxDrawer } from './HolonToolboxDrawer';
-import { StudentSelfBadge } from './StudentSelfBadge';
-import {
-  getStudentSelf,
-  initStudentSelfFromStorage,
-  onStudentAcceptStar,
-  onStudentRejectStar,
-  onCarrierProposal,
-  subscribeStudentSelf,
-} from '../engine/student_self_app';
-import type { StudentSelfState } from '../engine/student_self';
 import { ManifoldBackdrop5d } from './ManifoldBackdrop5d';
 import { QtAppSurface } from './QtAppSurface';
 import { DevFbPreviewModal } from './DevFbPreviewModal';
@@ -357,8 +347,6 @@ export function Mc5dFlowStudio({
   const [activeT, setActiveT] = useState<0 | 1 | 2 | 3>(0);
   const [viewMode, setViewMode] = useState<VoxelViewMode>('strata4d');
   const [interactionMode, setInteractionMode] = useState<StudioInteractionMode>('select');
-  const [studentSelf, setStudentSelf] = useState<StudentSelfState>(() => initStudentSelfFromStorage());
-  useEffect(() => subscribeStudentSelf(setStudentSelf), []);
   const [selectedTool, setSelectedTool] = useState<VoxelBlockId>(2);
   const [selectedBlock, setSelectedBlock] = useState<SelectedBlockCoord | null>(null);
   const [inspectorWidth, setInspectorWidth] = useState<number>(INSPECTOR_DEFAULT_WIDTH);
@@ -1275,15 +1263,6 @@ export function Mc5dFlowStudio({
                 handleQuickPlaceHolon(item);
               }}
             />
-
-            {/* self := student — whole-app witness */}
-            <div className="pointer-events-auto absolute inset-x-2 bottom-2 z-20">
-              <StudentSelfBadge
-                state={studentSelf}
-                onSeal={() => onStudentAcceptStar(studentSelf.lastEmit, studentSelf.lastCarrier ?? 'studio')}
-                onReject={() => onStudentRejectStar()}
-              />
-            </div>
 
             {/* Minimal Floating Stage HUD (solid/rgba — no backdrop-blur over WebGL) */}
             <div className="pointer-events-none absolute inset-x-2 top-2 flex flex-wrap items-center justify-between gap-1.5">
