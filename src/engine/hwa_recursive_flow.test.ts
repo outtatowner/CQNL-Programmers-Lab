@@ -5,7 +5,12 @@ import { createSeededHwaStore } from './hwa_cons';
 import type { QtLispHandler } from './lisp_handlers';
 import type { QtCanvasWidget } from './qt_wysiwyg';
 import { createVoxelWorld } from './voxel_world';
-import { buildRecursiveHwaFlow, resolveFlowPath } from './hwa_recursive_flow';
+import {
+  buildRecursiveHwaFlow,
+  getFlowChildCount,
+  resolveFlowNodeForVoxel,
+  resolveFlowPath,
+} from './hwa_recursive_flow';
 
 test('buildRecursiveHwaFlow builds nested tree that always terminates at ()', () => {
   const widgets: QtCanvasWidget[] = [
@@ -93,4 +98,41 @@ test('resolveFlowPath safely truncates deleted child ids back to last valid pare
   const res = resolveFlowPath(root, ['HWA::t_1', 'missing_child']);
   assert.equal(res.trail.length, 2);
   assert.equal(res.active.id, 'HWA::t_1');
+});
+
+test('resolveFlowNodeForVoxel maps holon and block types to expandable child nodes', () => {
+  const widgets: QtCanvasWidget[] = [
+    {
+      id: 'btn_ok',
+      qtClass: 'QPushButton',
+      label: 'OK',
+      x: 10,
+      y: 10,
+      w: 80,
+      h: 36,
+      action: '(emit 1)',
+      value: '1',
+      color: 'emerald',
+    },
+  ];
+  const root = buildRecursiveHwaFlow({
+    appName: 'ExplodeDemo',
+    world: createVoxelWorld('sanctuary'),
+    config: DEFAULT_ESP32_CONFIG,
+    widgets,
+    handlers: [],
+  });
+
+  const qtMatch = resolveFlowNodeForVoxel(
+    root,
+    { t: 1, x: 1, y: 1, z: 1, blockId: 2 },
+    { linkedWidgetId: 'btn_ok', group: 'ui' }
+  );
+  assert.ok(qtMatch);
+  assert.equal(qtMatch.node.id, 'HWA::qt_group::w_btn_ok');
+  assert.ok(getFlowChildCount(qtMatch.node) >= 1);
+
+  const epochMatch = resolveFlowNodeForVoxel(root, { t: 2, x: 0, y: 0, z: 0, blockId: 4 });
+  assert.ok(epochMatch);
+  assert.equal(epochMatch.node.id, 'HWA::t_2');
 });

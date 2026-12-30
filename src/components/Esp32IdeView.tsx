@@ -6,22 +6,16 @@ import {
   Box,
   Bug,
   Check,
-  Code2,
-  Compass,
   Copy,
   Cpu,
   Download,
   FileCode2,
   FolderArchive,
   FolderOpen,
-  GitBranch,
   Globe,
-  Globe2,
   GraduationCap,
-  Grid3X3,
-  HardDrive,
   Layers,
-  LayoutTemplate,
+  Monitor,
   Moon,
   PenTool,
   Radio,
@@ -29,7 +23,6 @@ import {
   Sparkles,
   Sun,
   Terminal,
-  Workflow,
   Wrench,
 } from 'lucide-react';
 import {
@@ -208,6 +201,7 @@ import {
   emitEpocManifestJson,
   emitEpocPlanetHeader,
   emitEpocPlanetSpecMarkdown,
+  evaluateEpocQuorum,
   projectPlanetToVoxelCells,
   type EpocPlanet,
   type EpocPlanetScope,
@@ -218,6 +212,14 @@ import {
   LiveValidationToasts,
   type ValidationToastItem,
 } from './LiveValidationToasts';
+import { buildOscilloscopeTrace } from '../engine/oscilloscope_5d';
+import { buildScopeCrosswireMetrics } from '../engine/scope_crosswire';
+import { DevFbPreviewModal } from './DevFbPreviewModal';
+import { ManifoldBackdrop5d } from './ManifoldBackdrop5d';
+import { NerdyAppHeaderExpr } from './NerdyAppHeaderExpr';
+import { OscilloscopeDebuggerView } from './OscilloscopeDebuggerView';
+import { ScopePanelFrame } from './ScopePanelFrame';
+import { StudioScopeNavBar } from './StudioScopeNavBar';
 import type { ActiveTab } from './TopBar';
 import type { GuideIdeTab } from '../engine/esp32_guide';
 
@@ -225,6 +227,7 @@ export type IdeTab =
   | 'studio'
   | 'quadbit5d'
   | 'narrative'
+  | 'oscilloscope'
   | 'voxel'
   | 'sketch'
   | 'hwa'
@@ -385,6 +388,7 @@ export function Esp32IdeView({
     listSavedProjects()
   );
   const [projectModalTab, setProjectModalTab] = useState<'projects' | 'serial' | null>(null);
+  const [fbModalOpen, setFbModalOpen] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const virtualStepRef = useRef<Record<string, number>>({});
   const widgetsRef = useRef<QtCanvasWidget[]>(wysiwygWidgets);
@@ -1000,6 +1004,76 @@ export function Esp32IdeView({
 
   const activeFile = flashFiles.find((f) => f.path === selectedFilePath) ?? flashFiles[0];
   const sramPct = Math.min(100, budget.sramPercent);
+
+  const liveScopeTrace = useMemo(
+    () =>
+      buildOscilloscopeTrace({
+        sourceLabel: appliedAppName || wysiwygAppName || 'ESP32 App',
+        config,
+        world: voxelWorld,
+        widgets: appliedWidgets,
+        handlers,
+        lispCode: effectiveLisp,
+        asmLines: liveSummary.asmLines,
+        hwaStore,
+        checksumHex: liveSummary.checksumHex,
+        sampleCount: 64,
+      }),
+    [
+      appliedAppName,
+      wysiwygAppName,
+      config,
+      voxelWorld,
+      appliedWidgets,
+      handlers,
+      effectiveLisp,
+      liveSummary.asmLines,
+      liveSummary.checksumHex,
+      hwaStore,
+    ]
+  );
+
+  const scopeCrosswireMetrics = useMemo(() => {
+    const quorum = evaluateEpocQuorum(epocPlanet);
+    const activeCells = quadbitLattice.cells1d.filter((c) => c !== 0).length;
+    return buildScopeCrosswireMetrics({
+      appName: wysiwygAppName || appliedAppName || 'ESP32 App',
+      checksumHex: liveSummary.checksumHex,
+      fixedPointClosed: liveScopeTrace.fixedPointClosed,
+      epocEnabledCount: epocPlanetSpec.enabledCount,
+      epocTotalCount: epocPlanet.specialists.length,
+      epocQuorumStatus: quorum.status,
+      umlClassCount: umlModel.classes.length,
+      umlRelationCount: umlModel.relations.length,
+      quadbitEpoch: quadbitLattice.epoch,
+      quadbitActiveCells: activeCells,
+      widgetCount: wysiwygWidgets.length,
+      asmOpCount: liveSummary.asmLines.length,
+      hasLogicError: liveSummary.hasErrors,
+      atomCount: disk6nf.atoms.length,
+      diskEpoch: disk6nf.currentEpoch,
+      handlerCount: handlers.length,
+      fsmStateId,
+    });
+  }, [
+    epocPlanet,
+    epocPlanetSpec.enabledCount,
+    quadbitLattice.cells1d,
+    quadbitLattice.epoch,
+    wysiwygAppName,
+    appliedAppName,
+    liveSummary.checksumHex,
+    liveSummary.asmLines.length,
+    liveSummary.hasErrors,
+    liveScopeTrace.fixedPointClosed,
+    umlModel.classes.length,
+    umlModel.relations.length,
+    wysiwygWidgets.length,
+    disk6nf.atoms.length,
+    disk6nf.currentEpoch,
+    handlers.length,
+    fsmStateId,
+  ]);
 
   const handleChipChange = (nextChip: Esp32ChipVariantId) => {
     setConfig((prev) => {
@@ -1645,6 +1719,12 @@ export function Esp32IdeView({
           onNavigateSuite={onNavigate}
           onOpenProjectsModal={() => setProjectModalTab('projects')}
           onOpenSerialModal={() => setProjectModalTab('serial')}
+          fb0Frame={fb0Frame}
+          fb1Frame={fb1Frame}
+          fbBindTarget={fbBindTarget}
+          onChangeBindTarget={setFbBindTarget}
+          liveSummary={liveSummary}
+          onStepEpoch={handleStepEpoch}
         />
         {projectModalTab && (
           <Esp32ProjectModal
@@ -1672,256 +1752,292 @@ export function Esp32IdeView({
   }
 
   return (
-    <div className="flex min-h-screen w-full flex-col bg-[#F7F8FA] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
-      {/* Stand-alone ESP32-S3 IDE Application Header */}
-      <header className="sticky top-0 z-30 flex h-10 w-full items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-2.5 backdrop-blur dark:border-slate-800 dark:bg-[#0E131D]/95">
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate('landing')}
-            className="whitespace-nowrap shrink-0 font-mono text-[11px] font-semibold tracking-tight text-slate-900 transition-colors hover:text-sky-600 sm:text-[13px] dark:text-slate-100 dark:hover:text-sky-400"
-          >
-            (. asm (.lisp ()))
-          </button>
-          <span className="hidden h-3.5 w-px bg-slate-200 sm:inline-block dark:bg-slate-700" />
-          <span className="hidden whitespace-nowrap font-mono text-[11px] font-semibold text-sky-700 sm:inline dark:text-sky-400">
-            {chip.short} IDE
-          </span>
-        </div>
+    <div className="relative flex min-h-screen w-full flex-col bg-[#F5F7FB] text-slate-900 dark:bg-[#080B12] dark:text-slate-100">
+      {/* Shared Studio 5D Animated Tesseract Manifold Backdrop */}
+      <ManifoldBackdrop5d theme={theme} />
 
-        <nav aria-label="Suite navigation" className="hidden min-w-0 items-center gap-1 overflow-x-auto sm:flex sm:gap-2">
-          <button
-            type="button"
-            onClick={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-          >
-            <BookOpen className="h-3 w-3" />
-            <span>Book</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('workbench')}
-            className="whitespace-nowrap shrink-0 rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-          >
-            Workbench
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('lab')}
-            className="whitespace-nowrap shrink-0 rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-          >
-            Lab
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('fb0')}
-            className="hidden whitespace-nowrap shrink-0 rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 md:inline-block dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-          >
-            fb0
-          </button>
-        </nav>
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col">
+        {/* Frosted Studio 5D Top Bar */}
+        <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/85 px-2.5 py-1.5 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0D121C]/85">
+          <div className="flex min-w-0 items-center gap-2">
+            <NerdyAppHeaderExpr
+              appName={wysiwygAppName}
+              onChangeAppName={(next) => {
+                setWysiwygAppName(next);
+                setAppliedAppName(next);
+                setUiSpec((prev) => ({ ...prev, name: next }));
+              }}
+              onClickRoot={() => onNavigate('landing')}
+            />
+            <label htmlFor="esp32-ide-chip" className="sr-only">
+              Target ESP32 chip variant
+            </label>
+            <select
+              id="esp32-ide-chip"
+              value={chip.id}
+              onChange={(e) => handleChipChange(e.target.value as Esp32ChipVariantId)}
+              title={chip.summary}
+              className="hidden rounded border border-slate-200 bg-white/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-700 focus:border-sky-500 focus:outline-none sm:block dark:border-slate-700 dark:bg-[#0B0F17] dark:text-sky-300"
+            >
+              {ESP32_CHIP_VARIANTS.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.short}
+                </option>
+              ))}
+            </select>
+            <label htmlFor="esp32-ide-profile" className="sr-only">
+              Target display profile
+            </label>
+            <select
+              id="esp32-ide-profile"
+              value={config.profile}
+              onChange={(e) => handleProfileChange(e.target.value as Esp32DisplayProfile)}
+              className="hidden rounded border border-slate-200 bg-white/90 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700 focus:border-sky-500 focus:outline-none xl:block dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300"
+            >
+              {ESP32_PROFILES.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.short}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span className="hidden font-mono text-[10px] text-slate-500 tabular-nums lg:inline dark:text-slate-400">
-            {(budget.totalSramBytes / 1024).toFixed(0)}KB ({sramPct}%) · CRC {liveSummary.checksumHex.slice(2, 8)}
-          </span>
-          <button
-            type="button"
-            onClick={() => setProjectModalTab('projects')}
-            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+          {/* Studio 5D 6-Stage Progression Rail (cross-wired to live IDE panels) */}
+          <nav
+            aria-label="Studio progression"
+            className="hidden min-w-0 items-center gap-0.5 overflow-x-auto md:flex"
           >
-            <FolderOpen className="h-3 w-3" />
-            <span className="hidden md:inline">Projects</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setProjectModalTab('serial')}
-            aria-label="Open USB serial monitor"
-            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <Terminal className="h-3 w-3" />
-            <span className="hidden lg:inline">Serial</span>
-          </button>
-          <PWAInstallButton />
-          <button
-            type="button"
-            onClick={handleDownloadZip}
-            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
-          >
-            <Download className="h-3 w-3" />
-            <span className="hidden sm:inline">Flash ZIP</span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-            className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            {theme === 'light' ? <Moon className="h-3 w-3" /> : <Sun className="h-3 w-3" />}
-          </button>
-        </div>
-      </header>
+            {(
+              [
+                {
+                  id: 'empty',
+                  code: '()',
+                  label: 'Seed',
+                  target: 'studio',
+                  done: voxelWorld.cells.length > 0 || wysiwygWidgets.length > 0 || disk6nf.atoms.length > 0,
+                },
+                {
+                  id: 'ai',
+                  code: 'AI',
+                  label: 'HWA',
+                  target: 'hwa',
+                  done: wysiwygWidgets.length > 0 || disk6nf.atoms.length > 0,
+                },
+                {
+                  id: 'ui',
+                  code: 'UI',
+                  label: 'Qt<T>.',
+                  target: 'wysiwyg',
+                  done: wysiwygWidgets.length > 0,
+                },
+                {
+                  id: 'hdl',
+                  code: 'HDL',
+                  label: 'FSM',
+                  target: 'handlers',
+                  done: handlers.length > 0,
+                },
+                {
+                  id: 'logic',
+                  code: 'LISP',
+                  label: 'Code',
+                  target: 'logic',
+                  done: liveSummary.asmLines.length > 0 && !liveSummary.hasErrors,
+                },
+                {
+                  id: 'test',
+                  code: 'TEST',
+                  label: 'Scope',
+                  target: 'oscilloscope',
+                  done: liveScopeTrace.fixedPointClosed,
+                },
+              ] as const
+            ).map((stage) => {
+              const active = ideTab === stage.target;
+              return (
+                <button
+                  key={stage.id}
+                  type="button"
+                  onClick={() => setIdeTab(stage.target)}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                    active && stage.id === 'test'
+                      ? 'bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
+                      : active
+                        ? 'bg-sky-500/15 text-sky-800 dark:text-sky-300'
+                        : 'text-slate-500 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      stage.done ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  />
+                  <span>{stage.code}</span>
+                  <span className="hidden text-[9.5px] font-normal opacity-80 2xl:inline">
+                    {stage.label}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
 
-      <main className="flex w-full flex-1 flex-col gap-1.5 overflow-x-hidden px-2 py-1.5">
-      {/* Unified Ultra-Compact IDE Workflow & Target Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 xl:flex-nowrap dark:border-slate-800 dark:bg-[#0F141F]">
-        <div
-          role="tablist"
-          aria-label="ESP32-S3 IDE workflow stages"
-          className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
-        >
-          {(
-            [
-              { id: 'studio', label: 'Studio 5D', icon: Sparkles, primary: true },
-              { id: 'voxel', label: 'Minecraft 5D · IDE', icon: Box, primary: true },
-              { id: 'epoc', label: 'EPOC', icon: Globe2, primary: true },
-              { id: 'uml', label: 'UML→Scheme', icon: GitBranch, primary: true },
-              { id: 'cqnlnet', label: 'CQNL_NET A|B', icon: Radio, primary: true },
-              { id: 'quadbit5d', label: '5D→1D', icon: Grid3X3, primary: true },
-              { id: 'narrative', label: '3D+t', icon: Compass, primary: true },
-              { id: 'sketch', label: 'Napkin', icon: PenTool, primary: true },
-              { id: 'hwa', label: 'HWA Edit', icon: Sparkles, primary: true },
-              { id: 'tensor', label: '5D 3D', icon: Box, primary: true },
-              { id: 'idea', label: 'Idea', icon: Sparkles, primary: true },
-              { id: 'wysiwyg', label: 'Qt<T>', icon: LayoutTemplate, primary: true },
-              { id: 'handlers', label: 'FSM', icon: Workflow, primary: true },
-              { id: 'logic', label: 'Code', icon: Code2, primary: true },
-              { id: 'debug', label: 'VM', icon: Bug, primary: true },
-              { id: 'trace', label: 'Sim', icon: Cpu, primary: true },
-              { id: 'kit', label: 'Kit', icon: Wrench, primary: false },
-              { id: 'http', label: 'HTTP', icon: Globe, primary: false },
-              { id: 'datastore', label: '6NF', icon: HardDrive, primary: false },
-              { id: 'library', label: 'QT<T> Lib', icon: Layers, primary: true },
-              { id: 'package', label: 'ZIP', icon: FolderArchive, primary: false },
-              { id: 'guide', label: 'Guide', icon: GraduationCap, primary: false },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = ideTab === tab.id;
-            return (
+          {/* Compact Right Action Cluster */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <nav aria-label="Suite navigation" className="hidden items-center gap-0.5 lg:flex">
               <button
-                key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setIdeTab(tab.id)}
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors ${
-                  active
-                    ? tab.primary
-                      ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
-                      : 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
-                    : tab.primary
-                      ? 'text-slate-700 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
-                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                }`}
+                onClick={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
               >
-                <Icon className="h-3 w-3" />
-                <span>{tab.label}</span>
+                <BookOpen className="h-3 w-3" />
+                <span>Book</span>
               </button>
-            );
-          })}
-        </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('workbench')}
+                className="shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+              >
+                Workbench
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('lab')}
+                className="shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+              >
+                Lab
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('fb0')}
+                className="hidden shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 xl:inline-block dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+              >
+                fb0
+              </button>
+            </nav>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <label htmlFor="esp32-ide-chip" className="sr-only">
-            Target ESP32 chip variant
-          </label>
-          <select
-            id="esp32-ide-chip"
-            value={chip.id}
-            onChange={(e) => handleChipChange(e.target.value as Esp32ChipVariantId)}
-            title={chip.summary}
-            className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-sky-700 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-sky-300"
-          >
-            {ESP32_CHIP_VARIANTS.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.short}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Project scope"
-            value={projectScope}
-            onChange={(e) => handleChangeProjectScope(e.target.value as EpocPlanetScope)}
-            title={epocPlanetSpec.summary}
-            className="rounded border border-emerald-500/40 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-800 focus:outline-none dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-200"
-          >
-            <option value="single">()</option>
-            <option value="planet">Planet ({epocPlanetSpec.enabledCount}/4)</option>
-          </select>
-
-          {liveValidation.errorCount > 0 && (
             <button
               type="button"
-              onClick={() => setIdeTab(liveValidation.issues[0]?.targetTab ?? 'voxel')}
-              className="rounded border border-rose-500/50 bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+              onClick={() => setProjectModalTab('projects')}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
             >
-              {liveValidation.errorCount} err
+              <FolderOpen className="h-3 w-3" />
+              <span className="hidden xl:inline">Projects</span>
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => setFbModalOpen(true)}
+              aria-label="Open /dev/fb* preview modal"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-sky-300 bg-sky-50/90 px-2 py-1 text-[11px] font-semibold text-sky-800 transition-colors hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
+            >
+              <Monitor className="h-3 w-3" />
+              <span className="hidden md:inline">/dev/fb*</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setProjectModalTab('serial')}
+              aria-label="Open USB serial monitor"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <Terminal className="h-3 w-3" />
+              <span className="hidden 2xl:inline">Serial</span>
+            </button>
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={handleDownloadZip}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+            >
+              <Download className="h-3 w-3" />
+              <span className="hidden sm:inline">ZIP</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white/90 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              {theme === 'light' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </header>
 
-          <label htmlFor="esp32-ide-profile" className="sr-only">
-            Target display profile
-          </label>
-          <select
-            id="esp32-ide-profile"
-            value={config.profile}
-            onChange={(e) => handleProfileChange(e.target.value as Esp32DisplayProfile)}
-            className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-          >
-            {ESP32_PROFILES.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.short}
-              </option>
-            ))}
-          </select>
-
-          <label className="hidden cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[10px] text-slate-600 sm:inline-flex dark:text-slate-300">
-            <input
-              type="checkbox"
-              checked={config.psramOctal}
-              onChange={(e) => setConfig((prev) => ({ ...prev, psramOctal: e.target.checked }))}
-              className="rounded border-slate-300 accent-sky-600"
-            />
-            <span>PSRAM</span>
-          </label>
-
-          {meta.hasScreen && (
+        {/* Shared Studio 5D <-> Scope-Family Primary Panel Bar */}
+        <StudioScopeNavBar
+          activeTab={ideTab}
+          onSelectPrimary={(tab) => setIdeTab(tab)}
+          onSelectSecondary={(tab) => setIdeTab(tab)}
+          rightSlot={
             <>
+              <select
+                aria-label="Project scope"
+                value={projectScope}
+                onChange={(e) => handleChangeProjectScope(e.target.value as EpocPlanetScope)}
+                title={epocPlanetSpec.summary}
+                className="rounded border border-emerald-500/40 bg-emerald-50/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 focus:outline-none dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+              >
+                <option value="single">()</option>
+                <option value="planet">Planet ({epocPlanetSpec.enabledCount}/4)</option>
+              </select>
+
+              {liveValidation.errorCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIdeTab(liveValidation.issues[0]?.targetTab ?? 'voxel')}
+                  className="rounded border border-rose-500/50 bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+                >
+                  {liveValidation.errorCount} err
+                </button>
+              )}
+
               <label className="hidden cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[10px] text-slate-600 sm:inline-flex dark:text-slate-300">
                 <input
                   type="checkbox"
-                  checked={config.stripDma}
-                  onChange={(e) => setConfig((prev) => ({ ...prev, stripDma: e.target.checked }))}
+                  checked={config.psramOctal}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, psramOctal: e.target.checked }))}
                   className="rounded border-slate-300 accent-sky-600"
                 />
-                <span>DMA</span>
+                <span>PSRAM</span>
               </label>
 
-              <select
-                aria-label="SPI clock frequency"
-                value={config.spiMhz}
-                onChange={(e) =>
-                  setConfig((prev) => ({
-                    ...prev,
-                    spiMhz: Number(e.target.value) as 20 | 40 | 80,
-                  }))
-                }
-                className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-              >
-                <option value={20}>20M</option>
-                <option value={40}>40M</option>
-                <option value={80}>80M</option>
-              </select>
-            </>
-          )}
+              {meta.hasScreen && (
+                <>
+                  <label className="hidden cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[10px] text-slate-600 sm:inline-flex dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={config.stripDma}
+                      onChange={(e) => setConfig((prev) => ({ ...prev, stripDma: e.target.checked }))}
+                      className="rounded border-slate-300 accent-sky-600"
+                    />
+                    <span>DMA</span>
+                  </label>
 
-          <span className="hidden font-mono text-[10px] text-slate-500 tabular-nums lg:inline dark:text-slate-400">
-            {meta.width > 0 ? `${meta.width}×${meta.height}${meta.shape === 'round' ? 'Ø' : ''}` : 'headless'}
-          </span>
-        </div>
-      </div>
+                  <select
+                    aria-label="SPI clock frequency"
+                    value={config.spiMhz}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        spiMhz: Number(e.target.value) as 20 | 40 | 80,
+                      }))
+                    }
+                    className="rounded border border-slate-200 bg-white/90 px-1 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                  >
+                    <option value={20}>20M</option>
+                    <option value={40}>40M</option>
+                    <option value={80}>80M</option>
+                  </select>
+                </>
+              )}
+
+              <span className="hidden font-mono text-[10px] text-slate-500 tabular-nums xl:inline dark:text-slate-400">
+                {(budget.totalSramBytes / 1024).toFixed(0)}KB ({sramPct}%) ·{' '}
+                {meta.width > 0 ? `${meta.width}×${meta.height}${meta.shape === 'round' ? 'Ø' : ''}` : 'headless'}
+              </span>
+            </>
+          }
+        />
+
+        <main className="flex w-full flex-1 flex-col gap-2 overflow-x-hidden p-2">
 
       {radioWarnings.length > 0 && (
         <div
@@ -1933,56 +2049,10 @@ export function Esp32IdeView({
         </div>
       )}
 
-      {/* Portal-in Breadcrumb: shows exact Minecraft 5d voxel room while inside any IDE tool */}
-      {ideTab !== 'voxel' && (() => {
-        if (ideTab === 'epoc') {
-          return (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/25 bg-emerald-50/70 px-2.5 py-1 dark:border-emerald-500/25 dark:bg-emerald-500/10">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px] text-emerald-950 dark:text-emerald-100">
-                <Globe2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                <span className="font-semibold">EPOC · EBBE Planet On a Chip</span>
-                <span className="text-emerald-700/70 dark:text-emerald-300/70">/</span>
-                <span className="tabular-nums">t=3 (EPOC) · 44:16:4 bus</span>
-                <span className="text-emerald-700/70 dark:text-emerald-300/70">·</span>
-                <span className="font-semibold">
-                  {epocPlanet.specialists.length}/4 concurrent ebbe_specialist threads
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIdeTab('voxel')}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-emerald-600 px-2 py-0.5 font-mono text-[10px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
-              >
-                <Box className="h-3 w-3" />
-                <span>← Minecraft 5D World</span>
-              </button>
-            </div>
-          );
-        }
-        if (ideTab === 'uml') {
-          return (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-500/25 bg-indigo-50/70 px-2.5 py-1 dark:border-indigo-500/25 dark:bg-indigo-500/10">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px] text-indigo-950 dark:text-indigo-100">
-                <GitBranch className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                <span className="font-semibold">UML 2.x → Executable Scheme</span>
-                <span className="text-indigo-700/70 dark:text-indigo-300/70">/</span>
-                <span>Carleton &apos;99→&apos;26 · EPOC 44:16:4 + Perl 5.005</span>
-                <span className="text-indigo-700/70 dark:text-indigo-300/70">·</span>
-                <span className="font-semibold">
-                  {umlModel.classes.length} classes · {umlModel.relations.length} links
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIdeTab('studio')}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-indigo-600 px-2 py-0.5 font-mono text-[10px] font-semibold text-white hover:bg-indigo-700 dark:bg-indigo-500 dark:text-slate-950"
-              >
-                <Sparkles className="h-3 w-3" />
-                <span>← Studio 5D</span>
-              </button>
-            </div>
-          );
-        }
+      {/* Portal-in Breadcrumb: shown for secondary tools (Scope-family panels render their own unified instrument header) */}
+      {ideTab !== 'voxel' &&
+        !['oscilloscope', 'epoc', 'uml', 'quadbit5d', 'narrative', 'hwa', 'wysiwyg', 'logic', 'datastore', 'handlers'].includes(ideTab) &&
+        (() => {
         if (ideTab === 'cqnlnet') {
           return (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/25 bg-emerald-50/70 px-2.5 py-1 dark:border-emerald-500/25 dark:bg-emerald-500/10">
@@ -2002,6 +2072,9 @@ export function Esp32IdeView({
               </button>
             </div>
           );
+        }
+        if (ideTab === 'epoc' || ideTab === 'uml' || ideTab === 'oscilloscope') {
+          return null;
         }
         const activePortal = getPortalByTab(ideTab);
         return (
@@ -2047,49 +2120,59 @@ export function Esp32IdeView({
 
       {/* HWA EDIT MODE: 5D -> 4D -> 3D -> 2D -> 1D -> quadbit || () */}
       {ideTab === 'hwa' && (
-        <HwaEditView
-          theme={theme}
-          appName={wysiwygAppName}
-          ideaPrompt={ideaPrompt}
-          config={config}
-          widgets={wysiwygWidgets}
-          handlers={handlers}
-          lispCode={lispCode}
-          asmLines={liveSummary.asmLines}
-          cycles={logicExec.cycles}
-          heapCells={logicExec.heapCells}
-          vmOutput={logicExec.output}
-          disk={disk6nf}
-          fsmStateId={fsmStateId}
-          checksumHex={liveSummary.checksumHex}
-          onChangeAppName={(next) => {
-            setWysiwygAppName(next);
-            setAppliedAppName(next);
-          }}
-          onChangeIdeaPrompt={setIdeaPrompt}
-          onChangeProfile={handleProfileChange}
-          onChangeConfig={setConfig}
-          onChangeWidgets={handleLiveWidgetsMirror}
-          onChangeLispCode={(next) => {
-            setLispCode(next);
-            setLogicMode('lisp');
-            setDisplaySource('code');
-          }}
-          onAddHardwarePart={handleAddHardwarePart}
-          onGenerateVirtualHandlers={handleGenerateVirtualHandlers}
-          onSimulateVirtualStep={handleSimulateVirtualStep}
-          onPutAtom={(input) => updateDisk((prev) => putAtom6nf(prev, input))}
-          onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
-          onQuickSeedTemplate={(templateId) => {
-            const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
-            if (!tmpl) return;
-            const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
-            handleAcceptBlueprint(bp, 'hwa');
-          }}
-          onResetEmptyApp={handleResetEmptyApp}
-          onOpenTab={(tab) => setIdeTab(tab)}
-          onDownloadFlashZip={handleDownloadZip}
-        />
+        <ScopePanelFrame
+          panelId="hwa"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
+          <HwaEditView
+            theme={theme}
+            appName={wysiwygAppName}
+            ideaPrompt={ideaPrompt}
+            config={config}
+            widgets={wysiwygWidgets}
+            handlers={handlers}
+            lispCode={lispCode}
+            asmLines={liveSummary.asmLines}
+            cycles={logicExec.cycles}
+            heapCells={logicExec.heapCells}
+            vmOutput={logicExec.output}
+            disk={disk6nf}
+            fsmStateId={fsmStateId}
+            checksumHex={liveSummary.checksumHex}
+            onChangeAppName={(next) => {
+              setWysiwygAppName(next);
+              setAppliedAppName(next);
+            }}
+            onChangeIdeaPrompt={setIdeaPrompt}
+            onChangeProfile={handleProfileChange}
+            onChangeConfig={setConfig}
+            onChangeWidgets={handleLiveWidgetsMirror}
+            onChangeLispCode={(next) => {
+              setLispCode(next);
+              setLogicMode('lisp');
+              setDisplaySource('code');
+            }}
+            onAddHardwarePart={handleAddHardwarePart}
+            onGenerateVirtualHandlers={handleGenerateVirtualHandlers}
+            onSimulateVirtualStep={handleSimulateVirtualStep}
+            onPutAtom={(input) => updateDisk((prev) => putAtom6nf(prev, input))}
+            onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
+            onQuickSeedTemplate={(templateId) => {
+              const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
+              if (!tmpl) return;
+              const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
+              handleAcceptBlueprint(bp, 'hwa');
+            }}
+            onResetEmptyApp={handleResetEmptyApp}
+            onOpenTab={(tab) => setIdeTab(tab)}
+            onDownloadFlashZip={handleDownloadZip}
+          />
+        </ScopePanelFrame>
       )}
 
       {/* 3D MODEL: 5D Code-Paths Tensor & Datum/Factum Traceability */}
@@ -2300,59 +2383,79 @@ export function Esp32IdeView({
 
       {/* TAB 2: Qt<T> WYSIWYG UI Editor */}
       {ideTab === 'wysiwyg' && (
-        <QtWysiwygEditor
-          config={config}
-          widgets={wysiwygWidgets}
-          handlers={handlers}
-          appName={wysiwygAppName}
-          liveDisplayValue={effectiveDisplayValue}
-          hasUnappliedChanges={hasUnappliedWysiwyg}
-          focusWidgetId={focusWysiwygWidgetId}
-          onChangeWidgets={handleLiveWidgetsMirror}
-          onChangeAppName={(next) => {
-            setWysiwygAppName(next);
-            setAppliedAppName(next);
-          }}
-          onRenameWidgetId={(oldId, newId) => {
-            setHandlers((prev) => renameWidgetInHandlers(prev, oldId, newId));
-          }}
-          onApplyToIde={handleApplyWysiwyg}
-          onAttachHandler={(widgetId) => {
-            setFocusHandlerId(null);
-            setFocusHandlerWidgetId(widgetId);
-            setIdeTab('handlers');
-          }}
-          onOpenHandler={(handlerId, widgetId) => {
-            setFocusHandlerId(handlerId);
-            setFocusHandlerWidgetId(widgetId);
-            setIdeTab('handlers');
-          }}
-        />
+        <ScopePanelFrame
+          panelId="wysiwyg"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
+          <QtWysiwygEditor
+            config={config}
+            widgets={wysiwygWidgets}
+            handlers={handlers}
+            appName={wysiwygAppName}
+            liveDisplayValue={effectiveDisplayValue}
+            hasUnappliedChanges={hasUnappliedWysiwyg}
+            focusWidgetId={focusWysiwygWidgetId}
+            onChangeWidgets={handleLiveWidgetsMirror}
+            onChangeAppName={(next) => {
+              setWysiwygAppName(next);
+              setAppliedAppName(next);
+            }}
+            onRenameWidgetId={(oldId, newId) => {
+              setHandlers((prev) => renameWidgetInHandlers(prev, oldId, newId));
+            }}
+            onApplyToIde={handleApplyWysiwyg}
+            onAttachHandler={(widgetId) => {
+              setFocusHandlerId(null);
+              setFocusHandlerWidgetId(widgetId);
+              setIdeTab('handlers');
+            }}
+            onOpenHandler={(handlerId, widgetId) => {
+              setFocusHandlerId(handlerId);
+              setFocusHandlerWidgetId(widgetId);
+              setIdeTab('handlers');
+            }}
+          />
+        </ScopePanelFrame>
       )}
 
       {/* TAB: WYSIWYG Lisp Logic & Qt<T> Handlers + Combined ASM/LISP State Machine */}
       {ideTab === 'handlers' && (
-        <LispHandlerEditor
-          widgets={wysiwygWidgets}
-          handlers={handlers}
-          initialWidgetId={focusHandlerWidgetId}
-          initialHandlerId={focusHandlerId}
-          activeStateId={fsmStateId}
-          lastFiredEdgeId={lastFiredEdgeId}
-          fireLog={handlerFireLog}
-          onChangeHandlers={setHandlers}
-          onFireHandler={executeHandlerRuntime}
-          onGenerateVirtualHandlers={handleGenerateVirtualHandlers}
-          onSimulateVirtualStep={handleSimulateVirtualStep}
-          onResetFsm={handleResetFsm}
-          appName={wysiwygAppName}
-          onRunInDebugger={(handlerLisp) => {
-            setLogicMode('lisp');
-            setLispCode(handlerLisp);
-            setDisplaySource('code');
-            setIdeTab('debug');
-          }}
-        />
+        <ScopePanelFrame
+          panelId="handlers"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
+          <LispHandlerEditor
+            widgets={wysiwygWidgets}
+            handlers={handlers}
+            initialWidgetId={focusHandlerWidgetId}
+            initialHandlerId={focusHandlerId}
+            activeStateId={fsmStateId}
+            lastFiredEdgeId={lastFiredEdgeId}
+            fireLog={handlerFireLog}
+            onChangeHandlers={setHandlers}
+            onFireHandler={executeHandlerRuntime}
+            onGenerateVirtualHandlers={handleGenerateVirtualHandlers}
+            onSimulateVirtualStep={handleSimulateVirtualStep}
+            onResetFsm={handleResetFsm}
+            appName={wysiwygAppName}
+            onRunInDebugger={(handlerLisp) => {
+              setLogicMode('lisp');
+              setLispCode(handlerLisp);
+              setDisplaySource('code');
+              setIdeTab('debug');
+            }}
+          />
+        </ScopePanelFrame>
       )}
 
       {/* TAB 3: HTTP /dev/fb0 + /dev/fb1 Canvas Server */}
@@ -2372,23 +2475,42 @@ export function Esp32IdeView({
 
       {/* TAB: 6NF Temporal Datastore (SPIFFS / Disk Persistence) */}
       {ideTab === 'datastore' && (
-        <Datastore6nfPanel
-          disk={disk6nf}
-          appName={appliedAppName}
-          onLoadDataset={(datasetId) => updateDisk(() => createDiskFromDataset(datasetId))}
-          onPutAtom={(input: {
-            entityType: string;
-            entityId: string;
-            attr: string;
-            value: string;
-            valueType: Datastore6nfValueType;
-          }) => updateDisk((prev) => putAtom6nf(prev, input))}
-          onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
-        />
+        <ScopePanelFrame
+          panelId="datastore"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
+          <Datastore6nfPanel
+            disk={disk6nf}
+            appName={appliedAppName}
+            onLoadDataset={(datasetId) => updateDisk(() => createDiskFromDataset(datasetId))}
+            onPutAtom={(input: {
+              entityType: string;
+              entityId: string;
+              attr: string;
+              value: string;
+              valueType: Datastore6nfValueType;
+            }) => updateDisk((prev) => putAtom6nf(prev, input))}
+            onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
+          />
+        </ScopePanelFrame>
       )}
 
       {/* TAB 4: UI & Logic (Lisp <-> ASM) */}
       {ideTab === 'logic' && (
+        <ScopePanelFrame
+          panelId="logic"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0F141F]">
             <div className="flex flex-wrap items-center gap-2">
@@ -2518,48 +2640,78 @@ export function Esp32IdeView({
             />
           </div>
         </div>
+        </ScopePanelFrame>
       )}
 
       {/* TAB: Brand-New 5D -> 1D over Quadbit Paradigm IDE */}
       {ideTab === 'quadbit5d' && (
-        <Quadbit5dIdePanel
-          config={config}
-          appSeed={`${appliedAppName}|${liveSummary.checksumHex}|${appliedWidgets.length}`}
-          lattice={quadbitLattice}
-          onChangeLattice={setQuadbitLattice}
-          onSendToCode={(code, mode) => onLoadInWorkbench(code, mode)}
-        />
+        <ScopePanelFrame
+          panelId="quadbit5d"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
+          <Quadbit5dIdePanel
+            config={config}
+            appSeed={`${appliedAppName}|${liveSummary.checksumHex}|${appliedWidgets.length}`}
+            lattice={quadbitLattice}
+            onChangeLattice={(next) => {
+              setQuadbitLattice(next);
+              setFb0Epoch((e) => e + 1);
+            }}
+            onSendToCode={(code, mode) => {
+              setLogicMode(mode);
+              if (mode === 'lisp') setLispCode(code);
+              else setAsmCode(code);
+              setDisplaySource('code');
+              setIdeTab('logic');
+            }}
+          />
+        </ScopePanelFrame>
       )}
 
       {/* TAB: 3D+t Narrative Development Interface across () */}
       {ideTab === 'narrative' && (
-        <Narrative3dtView
-          input={{
-            appName: appliedAppName,
-            ideaPrompt,
-            config,
-            widgets: appliedWidgets,
-            handlers,
-            lispCode: effectiveLisp,
-            asmLines: liveSummary.asmLines,
-            cycles: logicExec.cycles,
-            heapCells: logicExec.heapCells,
-            vmOutput: logicExec.output,
-            disk: disk6nf,
-            quadbitLattice,
-            checksumHex: liveSummary.checksumHex,
-            flashFileCount: flashFiles.length,
-            fsmStateId,
-          }}
-          theme={theme}
-          onOpenStage={(stage) => setIdeTab(stage)}
-          onQuickSeedTemplate={(templateId) => {
-            const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
-            if (!tmpl) return;
-            const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
-            handleAcceptBlueprint(bp, 'narrative');
-          }}
-        />
+        <ScopePanelFrame
+          panelId="narrative"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
+          <Narrative3dtView
+            input={{
+              appName: appliedAppName,
+              ideaPrompt,
+              config,
+              widgets: appliedWidgets,
+              handlers,
+              lispCode: effectiveLisp,
+              asmLines: liveSummary.asmLines,
+              cycles: logicExec.cycles,
+              heapCells: logicExec.heapCells,
+              vmOutput: logicExec.output,
+              disk: disk6nf,
+              quadbitLattice,
+              checksumHex: liveSummary.checksumHex,
+              flashFileCount: flashFiles.length,
+              fsmStateId,
+            }}
+            theme={theme}
+            onOpenStage={(stage) => setIdeTab(stage)}
+            onQuickSeedTemplate={(templateId) => {
+              const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
+              if (!tmpl) return;
+              const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
+              handleAcceptBlueprint(bp, 'narrative');
+            }}
+          />
+        </ScopePanelFrame>
       )}
 
       {/* TAB: Minecraft 3D+t over 4D Voxel IDE with 5D Physical & Tautological Resolution */}
@@ -2646,33 +2798,65 @@ export function Esp32IdeView({
         />
       )}
 
-      {/* TAB: ESP32_CQNL_QT<T> Library, HWA := (. HWA HWA[]) & (. target (. max ())) */}
+      {/* TAB: EPOC Planet On a Chip */}
       {ideTab === 'epoc' && (
-        <EpocPlanetPanel
-          config={config}
-          planet={epocPlanet}
-          projectScope={projectScope}
-          onChangeProjectScope={handleChangeProjectScope}
-          onChangePlanet={handleChangeEpocPlanet}
-          onOpen5dPlanet={() => setIdeTab('voxel')}
-          onOpenHeaderInPackage={() => {
-            setSelectedFilePath('src/epoc_planet.h');
-            setIdeTab('package');
-          }}
-        />
+        <ScopePanelFrame
+          panelId="epoc"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
+          <EpocPlanetPanel
+            config={config}
+            planet={epocPlanet}
+            projectScope={projectScope}
+            onChangeProjectScope={handleChangeProjectScope}
+            onChangePlanet={handleChangeEpocPlanet}
+            onOpen5dPlanet={() => setIdeTab('voxel')}
+            onOpenHeaderInPackage={() => {
+              setSelectedFilePath('src/epoc_planet.h');
+              setIdeTab('package');
+            }}
+          />
+        </ScopePanelFrame>
       )}
 
       {ideTab === 'uml' && (
-        <UmlSchemeStudio
-          config={config}
-          model={umlModel}
-          onChangeModel={setUmlModel}
-          onMaterializeToStudio={handleMaterializeUml}
-        />
+        <ScopePanelFrame
+          panelId="uml"
+          trace={liveScopeTrace}
+          metrics={scopeCrosswireMetrics}
+          onJumpToTab={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        >
+          <UmlSchemeStudio
+            config={config}
+            model={umlModel}
+            onChangeModel={setUmlModel}
+            onMaterializeToStudio={handleMaterializeUml}
+          />
+        </ScopePanelFrame>
       )}
 
       {ideTab === 'cqnlnet' && (
         <CqnlNetProofPanel onLoadProjectBundle={handleLoadCqnlNetBundle} />
+      )}
+
+      {ideTab === 'oscilloscope' && (
+        <OscilloscopeDebuggerView
+          variant="panel"
+          trace={liveScopeTrace}
+          onJumpToTab={(t) => setIdeTab(t)}
+          crosswireMetrics={scopeCrosswireMetrics}
+          onCrossJump={(t) => setIdeTab(t)}
+          onBackToStudio={() => setIdeTab('studio')}
+          onOpenFbModal={() => setFbModalOpen(true)}
+        />
       )}
 
       {ideTab === 'library' && (
@@ -2835,11 +3019,27 @@ export function Esp32IdeView({
           onLoadCqnlNetExample={handleLoadCqnlNetFromModal}
         />
       )}
+      {fbModalOpen && (
+        <DevFbPreviewModal
+          config={config}
+          fb0Frame={fb0Frame}
+          fb1Frame={fb1Frame}
+          widgets={appliedWidgets}
+          bindTarget={fbBindTarget}
+          onChangeBindTarget={setFbBindTarget}
+          summary={liveSummary}
+          displayValue={effectiveDisplayValue}
+          onStepEpoch={handleStepEpoch}
+          onClose={() => setFbModalOpen(false)}
+          onJumpToTab={(t) => setIdeTab(t)}
+        />
+      )}
       <LiveValidationToasts
         toasts={toasts}
         onDismiss={handleDismissToast}
         onJumpToTab={(t) => setIdeTab(t)}
       />
+      </div>
     </div>
   );
 }

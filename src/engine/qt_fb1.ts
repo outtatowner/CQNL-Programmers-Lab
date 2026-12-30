@@ -186,3 +186,180 @@ export function evaluateQtButtonAction(action: string, label: string): QtButtonI
 
   return { kind: 'noop' };
 }
+
+export type FbValidationSeverity = 'ok' | 'warn' | 'error';
+
+export interface FbValidationCheck {
+  id: string;
+  severity: FbValidationSeverity;
+  title: string;
+  detail: string;
+  widgetId?: string;
+}
+
+export interface FbValidationReport {
+  overallOk: boolean;
+  warningCount: number;
+  errorCount: number;
+  isCircular: boolean;
+  screenWidth: number;
+  screenHeight: number;
+  bpp: number;
+  fb1Bytes: number;
+  sramLimitBytes: number;
+  dmaMode: string;
+  checks: FbValidationCheck[];
+}
+
+/**
+ * Deterministic UI validation across /dev/fb0 (heartbeat) and /dev/fb1 (Qt<T> app view):
+ * checks screen bounds, circular bezel clipping (GC9A01/SH8601), widget overlaps,
+ * empty dimensions, and SRAM/strip-DMA budget.
+ */
+export function validateFramebufferSurface(
+  config: Esp32BoardConfig,
+  widgets: ReadonlyArray<QtCanvasWidget>,
+  fb1Frame: Fb1FrameData
+): FbValidationReport {
+  const meta = getEsp32Profile(config.profile);
+  const screenWidth = meta.hasScreen ? meta.width : 240;
+  const screenHeight = meta.hasScreen ? meta.height : 240;
+  const bpp = meta.hasScreen ? meta.bpp : 16;
+  const isCircular = config.profile === 'gc9a01_240' || config.profile === 'sh8601_466';
+  const sramLimitBytes = config.stripDma ? 64 * 1024 : 320 * 1024;
+  const layout = resolveStaticLayout(widgets, screenWidth, screenHeight);
+  const checks: FbValidationCheck[] = [];
+
+  if (!meta.hasScreen) {
+    checks.push({
+      id: 'headless',
+      severity: 'warn',
+      title: 'Headless ESP32 target',
+      detail: 'No physical SPI panel attached — /dev/fb1 serves HTTP canvas only.',
+    });
+  }
+
+  if (widgets.length === 0) {
+    checks.push({
+      id: 'empty_ui',
+      severity: 'warn',
+      title: 'No Qt<T> widgets placed',
+      detail: '/dev/fb1 is blank (). Open Qt<T> Editor to drop buttons, readouts, or sensors.',
+    });
+  }
+
+  const cx = screenWidth / 2;
+  const cy = screenHeight / 2;
+  const maxR = Math.min(cx, cy) - 2;
+
+  for (const r of layout.resolved) {
+    if (!r.visible) continue;
+    const isTopLevel = !r.parentId;
+    const checkX = isTopLevel ? r.widget.x : r.absX;
+    const checkY = isTopLevel ? r.widget.y : r.absY;
+    const checkW = isTopLevel ? r.widget.w : r.absW;
+    const checkH = isTopLevel ? r.widget.h : r.absH;
+
+    if (checkW <= 0 || checkH <= 0) {
+      checks.push({
+        id: `size_${r.widget.id}`,
+        severity: 'error',
+        title: `Zero size: ${r.widget.label || r.widget.id}`,
+        detail: `${r.widget.qtClass} has dimensions ${checkW}x${checkH}px.`,
+        widgetId: r.widget.id,
+      });
+    }
+    if (checkX < 0 || checkY < 0 || checkX + checkW > screenWidth || checkY + checkH > screenHeight) {
+      checks.push({
+        id: `oob_${r.widget.id}`,
+        severity: 'error',
+        title: `Clipped outside ${screenWidth}x${screenHeight}`,
+        detail: `${r.widget.label || r.widget.id} (${checkX},${checkY} ${checkW}x${checkH}) exceeds panel bounds.`,
+        widgetId: r.widget.id,
+      });
+    } else if (isCircular) {
+      const corners = [
+        [r.absX, r.absY],
+        [r.absX + r.absW, r.absY],
+        [r.absX, r.absY + r.absH],
+        [r.absX + r.absW, r.absY + r.absH],
+      ];
+      const clipped = corners.some(([px, py]) => Math.hypot(px - cx, py - cy) > maxR);
+      if (clipped) {
+        checks.push({
+          id: `round_${r.widget.id}`,
+          severity: 'warn',
+          title: `Round bezel clip: ${r.widget.label || r.widget.id}`,
+          detail: `Corner falls outside ${screenWidth}px circular aperture.`,
+          widgetId: r.widget.id,
+        });
+      }
+    }
+  }
+
+  // Check pairwise overlaps among visible sibling leaf controls
+  let overlapCount = 0;
+  for (let i = 0; i < layout.resolved.length && overlapCount < 5; i += 1) {
+    const a = layout.resolved[i];
+    if (!a.visible || a.widget.qtClass.includes('Layout') || a.widget.qtClass === 'QGroupBox') continue;
+    for (let j = i + 1; j < layout.resolved.length && overlapCount < 5; j += 1) {
+      const b = layout.resolved[j];
+      if (!b.visible || b.widget.qtClass.includes('Layout') || b.widget.qtClass === 'QGroupBox') continue;
+      if (a.parentId === b.widget.id || b.parentId === a.widget.id) continue;
+      const ox = Math.min(a.absX + a.absW, b.absX + b.absW) - Math.max(a.absX, b.absX);
+      const oy = Math.min(a.absY + a.absH, b.absY + b.absH) - Math.max(a.absY, b.absY);
+      if (ox > 4 && oy > 4) {
+        overlapCount += 1;
+        checks.push({
+          id: `ov_${a.widget.id}_${b.widget.id}`,
+          severity: 'warn',
+          title: `Overlap: ${a.widget.label || a.widget.id} & ${b.widget.label || b.widget.id}`,
+          detail: `Shared box ${ox}x${oy}px may obscure touch targets.`,
+          widgetId: a.widget.id,
+        });
+      }
+    }
+  }
+
+  if (fb1Frame.bufferBytes > sramLimitBytes) {
+    checks.push({
+      id: 'sram_budget',
+      severity: 'warn',
+      title: 'High framebuffer SRAM footprint',
+      detail: `${(fb1Frame.bufferBytes / 1024).toFixed(1)} KB exceeds ${(sramLimitBytes / 1024).toFixed(0)} KB target budget. Enable strip DMA.`,
+    });
+  } else {
+    checks.push({
+      id: 'sram_ok',
+      severity: 'ok',
+      title: 'DMA framebuffer fits SRAM budget',
+      detail: `${(fb1Frame.bufferBytes / 1024).toFixed(1)} KB · ${config.stripDma ? '16-row strip DMA' : 'full-frame buffer'} · ${bpp} bpp.`,
+    });
+  }
+
+  const errorCount = checks.filter((c) => c.severity === 'error').length;
+  const warningCount = checks.filter((c) => c.severity === 'warn').length;
+  if (errorCount === 0 && warningCount === 0) {
+    checks.unshift({
+      id: 'bounds_ok',
+      severity: 'ok',
+      title: 'All widgets fit panel geometry',
+      detail: `${widgets.length} element(s) verified inside ${screenWidth}x${screenHeight} (${isCircular ? 'round' : 'rect'}).`,
+    });
+  }
+
+  return {
+    overallOk: errorCount === 0,
+    warningCount,
+    errorCount,
+    isCircular,
+    screenWidth,
+    screenHeight,
+    bpp,
+    fb1Bytes: fb1Frame.bufferBytes,
+    sramLimitBytes,
+    dmaMode: config.stripDma ? 'Strip DMA (16 rows)' : 'Full Frame',
+    checks,
+  };
+}
+

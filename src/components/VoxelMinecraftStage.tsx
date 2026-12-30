@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { ExplodedBlockCoord } from '../engine/mc5d_block_modal';
@@ -87,6 +88,7 @@ interface VoxelMinecraftStageProps {
   flowTrail?: ReadonlyArray<HwaFlowNode>;
   selectedHolonKey?: string | null;
   activeHolonBrush?: HolonToolboxItem | null;
+  widgets?: ReadonlyArray<QtCanvasWidget>;
   onPlaceVoxel: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, blockId: VoxelBlockId) => void;
   onBreakVoxel: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number) => void;
   onSelectEpoch: (t: 0 | 1 | 2 | 3) => void;
@@ -680,6 +682,7 @@ export function VoxelMinecraftStage({
   flowTrail,
   selectedHolonKey,
   activeHolonBrush,
+  widgets,
   onPlaceVoxel,
   onBreakVoxel,
   onSelectEpoch,
@@ -1754,7 +1757,13 @@ export function VoxelMinecraftStage({
             const isSelectedHolon = Boolean(selectedHolonKey && selectedHolonKey === holonCoordKey(t, x, y, z));
 
             if (holon) {
-              const faceTex = makeHolonSelfStateTexture(holon, maxAniso);
+              const linkedWidget = widgets?.find(
+                (w) =>
+                  (holon.linkedWidgetId && w.id === holon.linkedWidgetId) ||
+                  (holon.linkedPartId && w.partId === holon.linkedPartId) ||
+                  (holon.linkedQtClass && w.qtClass === holon.linkedQtClass && w.label === holon.holonName)
+              );
+              const faceTex = makeHolonSelfStateTexture(holon, maxAniso, linkedWidget);
               const pickUd = { kind: 'block', t, x, y, z, blockId: id, isHolon: true };
               const grp = buildHolonMorphGroup(
                 holon,
@@ -2143,7 +2152,7 @@ export function VoxelMinecraftStage({
     }
 
     ctx.requestRender();
-  }, [world, activeT, viewMode, showGhosts, showOverlays, showTubes, showAllLabels, hasMultiRails, selectedHolonKey, theme, physicalReport, tautReport, epocPlanet]);
+  }, [world, activeT, viewMode, showGhosts, showOverlays, showTubes, showAllLabels, hasMultiRails, selectedHolonKey, widgets, theme, physicalReport, tautReport, epocPlanet]);
 
   const raycastDropCell = (clientX: number, clientY: number): { t: 0 | 1 | 2 | 3; x: number; y: number; z: number } | null => {
     const ctx = ctxRef.current;
