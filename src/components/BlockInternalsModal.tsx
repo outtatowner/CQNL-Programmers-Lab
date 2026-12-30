@@ -1,0 +1,683 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Box,
+  CheckCircle2,
+  Cpu,
+  Database,
+  Loader2,
+  Play,
+  Repeat,
+  ShieldCheck,
+  Sparkles,
+  Wrench,
+  X,
+} from 'lucide-react';
+import type { Esp32BoardConfig } from '../engine/esp32s3';
+import type {
+  Datastore6nfDiskState,
+  Datastore6nfValueType,
+} from '../engine/datastore_6nf';
+import type { HwaConsStore } from '../engine/hwa_cons';
+import { compileLispToAsm } from '../engine/lisp';
+import { assemble, createInitialVMState, runVM } from '../engine/vm';
+import type { QtLispHandler } from '../engine/lisp_handlers';
+import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
+import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import {
+  classifyVoxelBlock,
+  normalizeAiAtoms,
+  normalizeAiSingleHandler,
+  type ExplodedBlockCoord,
+} from '../engine/mc5d_block_modal';
+import { buildHwaMc5dArray, verifySelfFixedPoint } from '../engine/mc5d_self';
+import { QUADBIT_PLANE_NAMES } from '../engine/quadbit_5d';
+import {
+  applyPhysicalSupport,
+  applyTautologySeal,
+  emitVoxelWorldHeader,
+  evaluatePhysicalResolution,
+  evaluateTautologicalResolution,
+  resolveBothPhysicalAndTautological,
+  VOXEL_PALETTE,
+  type VoxelWorld,
+} from '../engine/voxel_world';
+import type { IdeMc5dTab } from '../engine/ide_mc5d_map';
+import { Datastore6nfPanel } from './Datastore6nfPanel';
+import { HolonCrudPanel } from './HolonCrudPanel';
+
+export interface BlockInternalsModalProps {
+  exploded: ExplodedBlockCoord;
+  appName: string;
+  config: Esp32BoardConfig;
+  world: VoxelWorld;
+  widgets: ReadonlyArray<QtCanvasWidget>;
+  handlers: ReadonlyArray<QtLispHandler>;
+  hwaStore?: HwaConsStore;
+  disk6nf?: Datastore6nfDiskState;
+  lispCode: string;
+  asmCode: string;
+  onClose: () => void;
+  onChangeWorld: (next: VoxelWorld) => void;
+  onChangeLispCode?: (nextLisp: string) => void;
+  onAddWidget: (widget: QtCanvasWidget) => void;
+  onUpdateWidget: (widget: QtCanvasWidget) => void;
+  onDeleteWidget: (widgetId: string) => void;
+  onAddHandler: (handler: QtLispHandler) => void;
+  onUpdateHandler: (handler: QtLispHandler) => void;
+  onDeleteHandler: (handlerId: string) => void;
+  onPutAtom?: (input: {
+    entityType: string;
+    entityId: string;
+    attr: string;
+    value: string;
+    valueType: Datastore6nfValueType;
+  }) => void;
+  onRetractAtom?: (atomId: number) => void;
+  onLoadDataset?: (datasetId: string) => void;
+  onCommitHwaHolon?: (input: { tag: string; layer: string; payload: string }) => void;
+  onOpenIdeTab?: (tab: IdeMc5dTab) => void;
+}
+
+export function BlockInternalsModal({
+  exploded,
+  appName,
+  config,
+  world,
+  widgets,
+  handlers,
+  hwaStore,
+  disk6nf,
+  lispCode,
+  asmCode,
+  onClose,
+  onChangeWorld,
+  onChangeLispCode,
+  onAddWidget,
+  onUpdateWidget,
+  onDeleteWidget,
+  onAddHandler,
+  onUpdateHandler,
+  onDeleteHandler,
+  onPutAtom,
+  onRetractAtom,
+  onLoadDataset,
+  onCommitHwaHolon,
+  onOpenIdeTab,
+}: BlockInternalsModalProps) {
+  const cls = classifyVoxelBlock(exploded.blockId);
+  const meta = VOXEL_PALETTE[exploded.blockId] ?? VOXEL_PALETTE[1];
+
+  const [lispDraft, setLispDraft] = useState(lispCode || '(emit (+ 20 22))');
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiMsg, setAiMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [vmRunResult, setVmRunResult] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLispDraft(lispCode || '(emit (+ 20 22))');
+    setAiMsg(null);
+    setVmRunResult(null);
+  }, [exploded.blockId, exploded.t, exploded.x, exploded.y, exploded.z, lispCode]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const phys = useMemo(() => evaluatePhysicalResolution(world, config), [world, config]);
+  const taut = useMemo(() => evaluateTautologicalResolution(world), [world]);
+  const selfVerify = useMemo(() => verifySelfFixedPoint(world, config), [world, config]);
+  const hwaSlots = useMemo(() => buildHwaMc5dArray(world, config, hwaStore), [world, config, hwaStore]);
+  const lispCompiled = useMemo(() => compileLispToAsm(lispDraft), [lispDraft]);
+  const headerPreview = useMemo(() => emitVoxelWorldHeader(world, config), [world, config]);
+
+  const handleRunVm = () => {
+    const compiled = compileLispToAsm(lispDraft);
+    if (compiled.errors.length > 0) {
+      setVmRunResult(`Compile error: ${compiled.errors[0]}`);
+      return;
+    }
+    const program = assemble(compiled.asm, compiled.lineMap);
+    if (program.errors.length > 0) {
+      setVmRunResult(`ASM error: ${program.errors[0].message}`);
+      return;
+    }
+    const res = runVM(createInitialVMState(), program, 6000);
+    const out = res.output.length > 0 ? res.output.join(', ') : '(no emit)';
+    setVmRunResult(
+      res.error
+        ? `VM error: ${res.error.message}`
+        : `OK · output: ${out} · ${res.cycles} cycles · heap ${res.heap.length}`
+    );
+  };
+
+  const handleAiLispLoop = async () => {
+    const q = aiPrompt.trim() || 'Build a compact sensor threshold control loop for ESP32';
+    setAiBusy(true);
+    setAiMsg(null);
+    try {
+      const resp = await requestMc5dAiAssist('lisp_loop', q, {
+        appName,
+        chip: config.chip,
+        profile: config.profile,
+        widgets,
+        activeBlock: meta.short,
+        currentLisp: lispDraft,
+        atomCount: disk6nf?.atoms.length ?? 0,
+      });
+      const data = resp.data as { lispCode?: string; explanation?: string };
+      if (data?.lispCode) {
+        setLispDraft(data.lispCode);
+        onChangeLispCode?.(data.lispCode);
+      }
+      setAiMsg({ ok: true, text: data?.explanation || 'Generated runnable CQNL Lisp loop.' });
+    } catch (err) {
+      setAiMsg({ ok: false, text: (err as Error).message });
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleAiHandler = async () => {
+    const q = aiPrompt.trim() || 'Create a reactive handler that updates output when triggered';
+    setAiBusy(true);
+    setAiMsg(null);
+    try {
+      const resp = await requestMc5dAiAssist('handler', q, {
+        appName,
+        chip: config.chip,
+        profile: config.profile,
+        widgets,
+        activeBlock: meta.short,
+        currentLisp: lispDraft,
+      });
+      const handler = normalizeAiSingleHandler(resp.data, widgets);
+      onAddHandler(handler);
+      const data = resp.data as { explanation?: string };
+      setAiMsg({
+        ok: true,
+        text: `Added handler "${handler.label}" (${handler.widgetId}.${handler.event}). ${data?.explanation ?? ''}`.trim(),
+      });
+    } catch (err) {
+      setAiMsg({ ok: false, text: (err as Error).message });
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleAi6nfAtoms = async () => {
+    if (!onPutAtom) return;
+    const q = aiPrompt.trim() || `Normalized telemetry and config atoms for ${appName}`;
+    setAiBusy(true);
+    setAiMsg(null);
+    try {
+      const resp = await requestMc5dAiAssist('6nf', q, {
+        appName,
+        chip: config.chip,
+        profile: config.profile,
+        widgets,
+        activeBlock: meta.short,
+        atomCount: disk6nf?.atoms.length ?? 0,
+      });
+      const data = resp.data as { atoms?: unknown; explanation?: string };
+      const atoms = normalizeAiAtoms(data?.atoms);
+      atoms.forEach((a) => onPutAtom(a));
+      setAiMsg({
+        ok: true,
+        text: `Committed ${atoms.length} atomic 6NF rows. ${data?.explanation ?? ''}`.trim(),
+      });
+    } catch (err) {
+      setAiMsg({ ok: false, text: (err as Error).message });
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={cls.modalTitle}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-2 backdrop-blur-xs sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#0B0F17]">
+        {/* Exploded Block Header */}
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-black/20 font-mono text-xs font-bold text-slate-950 shadow-inner"
+              style={{ backgroundColor: cls.accentHex }}
+            >
+              {meta.short}
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {cls.modalTitle}
+                </h2>
+                <span
+                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                    cls.kind === '()'
+                      ? 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100'
+                      : 'bg-sky-100 text-sky-900 dark:bg-sky-500/20 dark:text-sky-200'
+                  }`}
+                >
+                  {cls.equation}
+                </span>
+              </div>
+              <p className="truncate font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+                t={exploded.t} {QUADBIT_PLANE_NAMES[exploded.t]} · voxel ({exploded.x},{exploded.y},{exploded.z}) · quadbit {meta.quadbit.toString(2).padStart(2, '0')} · {cls.modalSubtitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {onOpenIdeTab && cls.linkedIdeTab !== 'voxel' && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenIdeTab(cls.linkedIdeTab);
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-200 bg-white px-2.5 py-1 font-mono text-[10.5px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <span>Open Full Room</span>
+                <ArrowUpRight className="h-3 w-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close block internals modal"
+              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Modal Body — Type-Specific Working Internals */}
+        <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+          {/* 1. ORIGIN () */}
+          {cls.modalKind === 'origin' && (
+            <div className="flex flex-col gap-3">
+              <div className="grid gap-2 md:grid-cols-2">
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                    <Box className="h-3.5 w-3.5 text-slate-500" />
+                    <span>Irreducible () Ground</span>
+                  </div>
+                  <pre className="mt-2 rounded border border-slate-200 bg-white p-2 text-[11px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200">
+{`(. asm (. lisp ()))
+LOADN  ; R0 <- ()
+HALT   ; fixed-point reached
+; Merkle64: ${selfVerify.sourceMerkle}
+; Fixed-Point: ${selfVerify.fixedPointOk ? 'VERIFIED (256/256)' : 'DIFF'}`}
+                  </pre>
+                  {onCommitHwaHolon && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCommitHwaHolon({
+                          tag: `ORIGIN_t${exploded.t}`,
+                          layer: `L${exploded.t}`,
+                          payload: `() anchor (${exploded.t},${exploded.x},${exploded.y},${exploded.z})`,
+                        })
+                      }
+                      className="mt-2 inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950"
+                    >
+                      <Repeat className="h-3 w-3" />
+                      <span>Stamp () Anchor to HWA[]</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    HWA[] Cons-Chain Root
+                  </div>
+                  <div className="mt-2 flex flex-col gap-1 text-[10.5px]">
+                    {hwaSlots.map((slot) => (
+                      <div
+                        key={slot.slot}
+                        className="flex items-center justify-between rounded border border-slate-200 bg-white px-2 py-1 dark:border-slate-800 dark:bg-[#0B0F17]"
+                      >
+                        <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                          {slot.slot} · {slot.label}
+                        </span>
+                        <span className="shrink-0 text-slate-500 tabular-nums">
+                          {slot.blocks}v · {slot.beacons}T*
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. Qt<T> Surface & Sensors */}
+          {cls.modalKind === 'qt' && (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50/70 p-2.5 dark:border-sky-900/50 dark:bg-sky-950/30">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                <input
+                  type="text"
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  placeholder="Ask AI to create a reactive handler for your Qt<T> widget or sensor..."
+                  className="min-w-[200px] flex-1 rounded border border-sky-200 bg-white px-2.5 py-1 font-mono text-[11px] text-slate-900 focus:border-sky-500 focus:outline-none dark:border-sky-800 dark:bg-[#0B0F17] dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={handleAiHandler}
+                  disabled={aiBusy}
+                  className="inline-flex items-center gap-1 rounded bg-sky-600 px-3 py-1 font-mono text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
+                >
+                  {aiBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                  <span>AI Add Handler</span>
+                </button>
+              </div>
+              {aiMsg && (
+                <div
+                  className={`rounded border px-2.5 py-1.5 font-mono text-[11px] ${
+                    aiMsg.ok
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                  }`}
+                >
+                  {aiMsg.text}
+                </div>
+              )}
+              <HolonCrudPanel
+                widgets={widgets}
+                handlers={handlers}
+                onAddWidget={onAddWidget}
+                onUpdateWidget={onUpdateWidget}
+                onDeleteWidget={onDeleteWidget}
+                onAddHandler={onAddHandler}
+                onUpdateHandler={onUpdateHandler}
+                onDeleteHandler={onDeleteHandler}
+              />
+            </div>
+          )}
+
+          {/* 3. LISP Logic Loop & AI Handler Designer */}
+          {cls.modalKind === 'lisp' && (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-900/50 dark:bg-amber-950/30">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <input
+                  type="text"
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  placeholder="Describe a Lisp logic loop or handler (e.g., hysteresis fan control above 26C)..."
+                  className="min-w-[200px] flex-1 rounded border border-amber-200 bg-white px-2.5 py-1 font-mono text-[11px] text-slate-900 focus:border-amber-500 focus:outline-none dark:border-amber-800 dark:bg-[#0B0F17] dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={handleAiLispLoop}
+                  disabled={aiBusy}
+                  className="inline-flex items-center gap-1 rounded bg-amber-600 px-2.5 py-1 font-mono text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+                >
+                  {aiBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                  <span>AI Lisp Loop</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAiHandler}
+                  disabled={aiBusy}
+                  className="inline-flex items-center gap-1 rounded border border-amber-500/50 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60 dark:bg-[#0B0F17] dark:text-amber-200"
+                >
+                  <span>AI Handler</span>
+                </button>
+              </div>
+              {aiMsg && (
+                <div
+                  className={`rounded border px-2.5 py-1.5 font-mono text-[11px] ${
+                    aiMsg.ok
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                  }`}
+                >
+                  {aiMsg.text}
+                </div>
+              )}
+
+              <div className="grid gap-2 md:grid-cols-2">
+                <div className="flex flex-col gap-1.5 rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="flex items-center justify-between font-mono text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                    <span>(. lisp ()) Source</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={handleRunVm}
+                        className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-emerald-700"
+                      >
+                        <Play className="h-3 w-3" />
+                        <span>Run VM</span>
+                      </button>
+                      {onChangeLispCode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onChangeLispCode(lispDraft);
+                            setAiMsg({ ok: true, text: 'Saved Lisp loop to IDE.' });
+                          }}
+                          className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10.5px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                        >
+                          Save
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <textarea
+                    value={lispDraft}
+                    onChange={(e) => setLispDraft(e.target.value)}
+                    spellCheck={false}
+                    rows={10}
+                    className="w-full rounded border border-slate-200 bg-white p-2 font-mono text-[11.5px] leading-relaxed text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-100"
+                  />
+                  {vmRunResult && (
+                    <div className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-emerald-300">
+                      {vmRunResult}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-1.5 rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="font-mono text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                    Compiled (. asm) Preview
+                  </div>
+                  <pre className="h-[228px] overflow-auto rounded border border-slate-200 bg-white p-2 font-mono text-[11px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-indigo-200">
+                    {lispCompiled.errors.length > 0
+                      ? `; Compile error:\n; ${lispCompiled.errors.join('\n; ')}`
+                      : lispCompiled.asm || '; (empty)'}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. ASM Target Lowering */}
+          {cls.modalKind === 'asm' && (
+            <div className="flex flex-col gap-3 font-mono">
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="flex items-center gap-1 text-[10px] text-slate-500">
+                    <Cpu className="h-3 w-3" />
+                    <span>Target</span>
+                  </div>
+                  <div className="mt-1 font-bold text-slate-900 dark:text-slate-100">
+                    {(config.chip ?? 's3').toUpperCase()} · {config.profile}
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="text-[10px] text-slate-500">SRAM Est.</div>
+                  <div className="mt-1 font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {(phys.estimatedSramBytes / 1024).toFixed(1)} KB
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="text-[10px] text-slate-500">GPIO Used</div>
+                  <div className="mt-1 font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {phys.estimatedGpioCount} / {phys.maxGpio}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-2 md:grid-cols-2">
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="mb-1.5 text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                    Active App ASM Lowering
+                  </div>
+                  <pre className="max-h-[300px] overflow-auto rounded border border-slate-200 bg-white p-2 text-[10.5px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-indigo-200">
+                    {asmCode || '; No ASM emitted yet'}
+                  </pre>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="mb-1.5 text-[11px] font-bold text-slate-900 dark:text-slate-100">
+                    esp32_cqnl_voxel4d.hpp
+                  </div>
+                  <pre className="max-h-[300px] overflow-auto rounded border border-slate-200 bg-white p-2 text-[10.5px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-emerald-200">
+                    {headerPreview}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 5. 6NF Temporal Atomic Datastore */}
+          {cls.modalKind === 'datastore' && (
+            <div className="flex flex-col gap-2">
+              {onPutAtom && (
+                <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50/70 p-2.5 dark:border-rose-900/50 dark:bg-rose-950/30">
+                  <Database className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <input
+                    type="text"
+                    value={aiPrompt}
+                    onChange={(e) => setAiPrompt(e.target.value)}
+                    placeholder="Ask AI to generate normalized 6NF atoms (e.g., greenhouse readings & fan states)..."
+                    className="min-w-[200px] flex-1 rounded border border-rose-200 bg-white px-2.5 py-1 font-mono text-[11px] text-slate-900 focus:border-rose-500 focus:outline-none dark:border-rose-800 dark:bg-[#0B0F17] dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAi6nfAtoms}
+                    disabled={aiBusy}
+                    className="inline-flex items-center gap-1 rounded bg-rose-600 px-3 py-1 font-mono text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                  >
+                    {aiBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                    <span>AI Generate 6NF</span>
+                  </button>
+                </div>
+              )}
+              {aiMsg && (
+                <div
+                  className={`rounded border px-2.5 py-1.5 font-mono text-[11px] ${
+                    aiMsg.ok
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                  }`}
+                >
+                  {aiMsg.text}
+                </div>
+              )}
+              {disk6nf && onPutAtom && onRetractAtom && onLoadDataset ? (
+                <Datastore6nfPanel
+                  disk={disk6nf}
+                  appName={appName}
+                  onLoadDataset={onLoadDataset}
+                  onPutAtom={onPutAtom}
+                  onRetractAtom={onRetractAtom}
+                />
+              ) : (
+                <div className="rounded border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-600 dark:border-slate-800 dark:bg-[#0F141F] dark:text-slate-300">
+                  6NF Datastore is ready when connected from the IDE workspace.
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 6. T* Physical & Tautological Verifier */}
+          {cls.modalKind === 'verify' && (
+            <div className="flex flex-col gap-3 font-mono">
+              <div className="grid gap-2 md:grid-cols-2">
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <Wrench className="h-3.5 w-3.5 text-sky-500" />
+                      <span>Physical Resolution</span>
+                    </span>
+                    <span className={phys.status === 'PASS' ? 'text-xs font-bold text-emerald-500' : 'text-xs font-bold text-rose-500'}>
+                      {phys.status}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">{phys.summary}</p>
+                  <button
+                    type="button"
+                    onClick={() => onChangeWorld(applyPhysicalSupport(world, config))}
+                    className="mt-3 rounded bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700"
+                  >
+                    Drop () Support Pillars ({phys.floatingCoords.length})
+                  </button>
+                </div>
+
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0F141F]">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>Tautological Resolution</span>
+                    </span>
+                    <span className={taut.status === 'TAUT' ? 'text-xs font-bold text-emerald-500' : 'text-xs font-bold text-amber-500'}>
+                      {taut.status}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
+                    {taut.summary} · Merkle64 {taut.merkle64}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onChangeWorld(applyTautologySeal(world))}
+                    className="mt-3 rounded bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                  >
+                    Seal with T* Beacons
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/40 bg-emerald-50 p-3 dark:bg-emerald-950/30">
+                <div className="flex items-center gap-2 text-xs text-emerald-950 dark:text-emerald-100">
+                  {phys.status === 'PASS' && taut.status === 'TAUT' ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 text-amber-600" />
+                  )}
+                  <span className="font-semibold">
+                    {phys.status === 'PASS' && taut.status === 'TAUT'
+                      ? 'Both Physical & Tautological Proofs Verified (256/256)'
+                      : 'Resolution defects detected — click to seal both'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeWorld(resolveBothPhysicalAndTautological(world, config))}
+                  className="rounded bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                >
+                  Resolve Both ()
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

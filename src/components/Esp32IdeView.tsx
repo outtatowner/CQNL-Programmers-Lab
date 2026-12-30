@@ -1,29 +1,46 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  Box,
+  Bug,
   Check,
   Code2,
+  Compass,
   Copy,
   Cpu,
   Download,
   FileCode2,
   FolderArchive,
+  FolderOpen,
   Globe,
+  GraduationCap,
+  Grid3X3,
+  HardDrive,
+  Layers,
   LayoutTemplate,
   Moon,
+  PenTool,
   RotateCcw,
+  Sparkles,
   Sun,
+  Terminal,
+  Workflow,
+  Wrench,
 } from 'lucide-react';
 import {
   DEFAULT_ESP32_CONFIG,
-  ESP32_INTERNAL_SRAM_BYTES,
+  ESP32_CHIP_VARIANTS,
   ESP32_PROFILES,
+  applyChipDefaultPins,
+  applyMaxCapabilityConfig,
   estimateEsp32Budget,
+  getEsp32Chip,
   getEsp32Profile,
   validateEsp32Pins,
   type Esp32BoardConfig,
+  type Esp32ChipVariantId,
   type Esp32DisplayProfile,
   type Esp32Pins,
 } from '../engine/esp32s3';
@@ -39,28 +56,163 @@ import { executeLabCode } from '../engine/lab';
 import { UI_HWA_PRESETS, clonePreset, generateUiHwaBundle, type CalcOp, type UiHwaSpec } from '../engine/ui_hwa';
 import { buildFb1FrameData, type FbBindTarget } from '../engine/qt_fb1';
 import {
+  clampWidgetToCircle,
   clampWidgetToScreen,
-  defaultWysiwygWidgets,
   generateWysiwygCode,
   type QtCanvasWidget,
 } from '../engine/qt_wysiwyg';
-import { CalcTextbookPanel } from './CalcTextbookPanel';
+import {
+  BE_IDEA_TEMPLATES,
+  brainstormFromIdea,
+  type BeBlueprint,
+} from '../engine/be_brainstorm';
+import {
+  buildTensor5dGraph,
+  exportTraceManifestJson,
+} from '../engine/tensor_5d';
+import {
+  createDiskFromDataset,
+  export6nfJson,
+  generate6nfHeader,
+  loadDiskFromStorage,
+  putAtom6nf,
+  retractAtom6nf,
+  saveDiskToStorage,
+  type Datastore6nfDiskState,
+  type Datastore6nfValueType,
+} from '../engine/datastore_6nf';
+import {
+  buildDefaultHandlersForWidgets,
+  buildHandlersBundleHeader,
+  compileAndTestHandler,
+  renameWidgetInHandlers,
+  type HandlerEventType,
+  type QtLispHandler,
+} from '../engine/lisp_handlers';
+import {
+  buildFreenoveProjectBundle,
+  generateFreenoveHeader,
+} from '../engine/freenove_kit';
+import {
+  checkNetworkRadioCompat,
+  createHardwareQtWidget,
+  generateCqnlNativeHeader,
+  generateCqnlNativeLispBindings,
+} from '../engine/cqnl_native';
+import {
+  buildAllVirtualSensorHandlers,
+  generateVirtualHandlersHeader,
+  getVirtualProfileForWidget,
+  simulateVirtualSensorStep,
+  type VirtualInteractionVerb,
+} from '../engine/sensor_handlers';
+import { BeBrainstormPanel } from './BeBrainstormPanel';
+import { CodeEditor } from './CodeEditor';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
+import { Datastore6nfPanel } from './Datastore6nfPanel';
 import { Esp32Fb0Preview } from './Esp32Fb0Preview';
+import { Esp32GuidePanel } from './Esp32GuidePanel';
 import { Esp32HttpFb0Panel } from './Esp32HttpFb0Panel';
 import { Esp32PinoutTracer } from './Esp32PinoutTracer';
+import { FreenoveKitPanel } from './FreenoveKitPanel';
+import { HwaEditView } from './HwaEditView';
+import { IdeDebuggerPanel } from './IdeDebuggerPanel';
+import { LispHandlerEditor } from './LispHandlerEditor';
 import { QtAppSurface } from './QtAppSurface';
 import { QtWysiwygEditor } from './QtWysiwygEditor';
+import { Tensor5dView } from './Tensor5dView';
+import {
+  NAPKIN_PRESETS,
+  cloneNapkinDoc,
+  compileNapkinToReality,
+  type NapkinCompiledReality,
+  type NapkinSketchDoc,
+} from '../engine/napkin_sketch';
+import {
+  createProjectId,
+  deleteProjectFromStore,
+  duplicateProjectInStore,
+  listSavedProjects,
+  parseProjectFile,
+  saveProjectToStore,
+  serializeProjectFile,
+  type Esp32ProjectSnapshot,
+} from '../engine/esp32_project';
+import { Esp32ProjectModal } from './Esp32ProjectModal';
+import { Esp32CqnlQtLibPanel } from './Esp32CqnlQtLibPanel';
+import { NapkinSketchPanel } from './NapkinSketchPanel';
+import { Narrative3dtView } from './Narrative3dtView';
+import { PWAInstallButton } from './PWAInstallButton';
+import { Quadbit5dIdePanel } from './Quadbit5dIdePanel';
+import { Mc5dFlowStudio } from './Mc5dFlowStudio';
+import { VoxelMinecraftIdePanel } from './VoxelMinecraftIdePanel';
+import { CLEAN_STUDIO_APP_NAME, CLEAN_STUDIO_LISP } from '../engine/mc5d_flow_studio';
+import {
+  buildVoxelWorldFromAiApp,
+  type NormalizedAiAppBundle,
+} from '../engine/mc5d_block_modal';
+import { compileLispToAsm } from '../engine/lisp';
+import {
+  createSeededHwaStore,
+  prependHwaHolon,
+  type HwaConsStore,
+} from '../engine/hwa_cons';
+import { buildEsp32CqnlQtLibraryFiles } from '../engine/esp32_cqnl_qt_lib';
+import {
+  createQuadbitLattice,
+  emitQuadbit5dArtifacts,
+  type QuadbitLattice5D,
+} from '../engine/quadbit_5d';
+import {
+  createVoxelWorld,
+  emitVoxelWorldHeader,
+  exportEpochToQuadbitLattice,
+  type VoxelWorld,
+} from '../engine/voxel_world';
+import { emitMc5dSelfHeader } from '../engine/mc5d_self';
+import {
+  emitIdeMc5dManifestHeader,
+  formatPortalCoord,
+  getPortalByTab,
+  IDE_MC5D_EQUATIONS,
+  type LiveIdeSnapshot,
+} from '../engine/ide_mc5d_map';
+import type { ActiveTab } from './TopBar';
+import type { GuideIdeTab } from '../engine/esp32_guide';
+
+export type IdeTab =
+  | 'studio'
+  | 'quadbit5d'
+  | 'narrative'
+  | 'voxel'
+  | 'sketch'
+  | 'hwa'
+  | 'tensor'
+  | 'idea'
+  | 'kit'
+  | 'wysiwyg'
+  | 'handlers'
+  | 'logic'
+  | 'debug'
+  | 'trace'
+  | 'http'
+  | 'datastore'
+  | 'library'
+  | 'package'
+  | 'guide';
 
 interface Esp32IdeViewProps {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
-  completedChapterIds: string[];
-  onToggleChapterRead: (id: string) => void;
+  initialIdeTab?: IdeTab;
+  onNavigate: (tab: Exclude<ActiveTab, 'esp32ide'>) => void;
+  onOpenBookChapter?: (chapterId?: string) => void;
+  completedGuideLabIds: string[];
+  completedGuideSteps: Record<string, string[]>;
+  onToggleGuideLab: (labId: string) => void;
+  onToggleGuideStep: (labId: string, stepKey: string) => void;
   onLoadInWorkbench: (code: string, mode: 'lisp' | 'asm') => void;
 }
-
-type IdeTab = 'trace' | 'wysiwyg' | 'http' | 'logic' | 'package' | 'textbook';
 
 function filePathToLang(path: string): CodeLang {
   if (path.endsWith('.cpp') || path.endsWith('.h') || path.endsWith('.hpp')) return 'cpp';
@@ -83,15 +235,27 @@ interface CalcState {
   lastTrace: string;
 }
 
+const EMPTY_APP_NAME = CLEAN_STUDIO_APP_NAME;
+
+const EMPTY_UI_SPEC: UiHwaSpec = {
+  id: 'empty',
+  name: EMPTY_APP_NAME,
+  summary: 'Minimal () unit app waiting for Qt<T> widgets, Lisp logic, and 6NF datum rows.',
+  wrapWithQt: true,
+  includeFb0: true,
+  columns: 2,
+  widgets: [],
+};
+
 const INITIAL_CALC: CalcState = {
-  display: '42',
+  display: '0',
   acc: null,
   op: null,
   resetNext: true,
-  lastA: 6,
-  lastB: 7,
-  lastOp: '*',
-  lastTrace: '(* 6 7) => 42',
+  lastA: 0,
+  lastB: 0,
+  lastOp: '+',
+  lastTrace: '() empty unit seed',
 };
 
 function downloadBytes(bytes: Uint8Array, filename: string, mime: string): void {
@@ -110,51 +274,240 @@ function downloadBytes(bytes: Uint8Array, filename: string, mime: string): void 
 export function Esp32IdeView({
   theme,
   onToggleTheme,
-  completedChapterIds,
-  onToggleChapterRead,
+  initialIdeTab = 'studio',
+  onNavigate,
+  onOpenBookChapter,
+  completedGuideLabIds,
+  completedGuideSteps,
+  onToggleGuideLab,
+  onToggleGuideStep,
   onLoadInWorkbench,
 }: Esp32IdeViewProps) {
-  const [ideTab, setIdeTab] = useState<IdeTab>('trace');
+  const initialEmptyBundle = useMemo(
+    () => generateWysiwygCode([], EMPTY_APP_NAME, DEFAULT_ESP32_CONFIG.profile),
+    []
+  );
+  const [ideTab, setIdeTab] = useState<IdeTab>(initialIdeTab);
   const [config, setConfig] = useState<Esp32BoardConfig>(() => ({
     ...DEFAULT_ESP32_CONFIG,
     pins: { ...DEFAULT_ESP32_CONFIG.pins },
   }));
-  const [uiSpec, setUiSpec] = useState<UiHwaSpec>(() => clonePreset('calculator'));
-  const [lispCode, setLispCode] = useState<string>(() => generateUiHwaBundle(clonePreset('calculator')).lisp);
-  const [asmCode, setAsmCode] = useState<string>(() => generateUiHwaBundle(clonePreset('calculator')).asm);
+  const [uiSpec, setUiSpec] = useState<UiHwaSpec>(() => ({ ...EMPTY_UI_SPEC, widgets: [] }));
+  const [lispCode, setLispCode] = useState<string>(CLEAN_STUDIO_LISP);
+  const [asmCode, setAsmCode] = useState<string>(() => initialEmptyBundle.asm);
   const [logicMode, setLogicMode] = useState<'lisp' | 'asm'>('lisp');
-  const [displaySource, setDisplaySource] = useState<'calc' | 'code'>('calc');
-  const [wysiwygAppName, setWysiwygAppName] = useState<string>('CQNL Calculator');
-  const [wysiwygWidgets, setWysiwygWidgets] = useState<QtCanvasWidget[]>(() =>
-    defaultWysiwygWidgets(DEFAULT_ESP32_CONFIG.profile, 'calculator')
-  );
-  const [appliedAppName, setAppliedAppName] = useState<string>('CQNL Calculator');
-  const [appliedWidgets, setAppliedWidgets] = useState<QtCanvasWidget[]>(() =>
-    defaultWysiwygWidgets(DEFAULT_ESP32_CONFIG.profile, 'calculator')
-  );
+  const [displaySource, setDisplaySource] = useState<'calc' | 'code'>('code');
+  const [wysiwygAppName, setWysiwygAppName] = useState<string>(EMPTY_APP_NAME);
+  const [wysiwygWidgets, setWysiwygWidgets] = useState<QtCanvasWidget[]>([]);
+  const [appliedAppName, setAppliedAppName] = useState<string>(EMPTY_APP_NAME);
+  const [appliedWidgets, setAppliedWidgets] = useState<QtCanvasWidget[]>([]);
+  const [ideaPrompt, setIdeaPrompt] = useState<string>('');
   const [fbBindTarget, setFbBindTarget] = useState<FbBindTarget>('fb1');
-  const [qtLayoutCpp, setQtLayoutCpp] = useState<string>(
-    () =>
-      generateWysiwygCode(
-        defaultWysiwygWidgets(DEFAULT_ESP32_CONFIG.profile, 'calculator'),
-        'CQNL Calculator',
-        DEFAULT_ESP32_CONFIG.profile
-      ).cpp
-  );
+  const [qtLayoutCpp, setQtLayoutCpp] = useState<string>(() => initialEmptyBundle.cpp);
   const [fb0Epoch, setFb0Epoch] = useState<number>(0);
   const [customOutOverride, setCustomOutOverride] = useState<string | null>(null);
   const [calc, setCalc] = useState<CalcState>(INITIAL_CALC);
   const [activeTraceStep, setActiveTraceStep] = useState<number>(3);
   const [selectedFilePath, setSelectedFilePath] = useState<string>('src/main.cpp');
   const [copiedFile, setCopiedFile] = useState(false);
+  const [handlers, setHandlers] = useState<QtLispHandler[]>([]);
+  const [focusHandlerWidgetId, setFocusHandlerWidgetId] = useState<string | null>(null);
+  const [focusHandlerId, setFocusHandlerId] = useState<string | null>(null);
+  const [focusWysiwygWidgetId, setFocusWysiwygWidgetId] = useState<string | null>(null);
+  const [fsmStateId, setFsmStateId] = useState<string>('BOOT');
+  const [lastFiredEdgeId, setLastFiredEdgeId] = useState<string | null>(null);
+  const [handlerFireLog, setHandlerFireLog] = useState<string[]>([]);
+  const [disk6nf, setDisk6nf] = useState<Datastore6nfDiskState>(() => createDiskFromDataset('empty'));
+  const [hwaStore, setHwaStore] = useState<HwaConsStore>(() => createSeededHwaStore(64));
+  const [quadbitLattice, setQuadbitLattice] = useState<QuadbitLattice5D>(() =>
+    createQuadbitLattice('mesh_wave', EMPTY_APP_NAME, 0)
+  );
+  const [voxelWorld, setVoxelWorld] = useState<VoxelWorld>(() =>
+    createVoxelWorld('flat_world')
+  );
+  const [activeKitProjectId, setActiveKitProjectId] = useState<string | null>(null);
+  const [napkinDoc, setNapkinDoc] = useState<NapkinSketchDoc>(() =>
+    cloneNapkinDoc(NAPKIN_PRESETS[0].doc)
+  );
+  const [savedProjects, setSavedProjects] = useState<Esp32ProjectSnapshot[]>(() =>
+    listSavedProjects()
+  );
+  const [projectModalTab, setProjectModalTab] = useState<'projects' | 'serial' | null>(null);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const virtualStepRef = useRef<Record<string, number>>({});
+  const widgetsRef = useRef<QtCanvasWidget[]>(wysiwygWidgets);
+  widgetsRef.current = wysiwygWidgets;
+  const handlersRef = useRef<QtLispHandler[]>(handlers);
+  handlersRef.current = handlers;
+
+  const updateDisk = useCallback((updater: (prev: Datastore6nfDiskState) => Datastore6nfDiskState) => {
+    setDisk6nf((prev) => {
+      const next = updater(prev);
+      saveDiskToStorage(next);
+      return next;
+    });
+  }, []);
+
+  const executeHandlerRuntime = useCallback(
+    (handler: QtLispHandler, source: 'fsm' | 'display') => {
+      const res = compileAndTestHandler(handler);
+      if (res.dbWrites.length > 0) {
+        updateDisk((prev) => res.dbWrites.reduce((acc, w) => putAtom6nf(acc, w), prev));
+      }
+      if (res.widgetUpdates.length > 0) {
+        setWysiwygWidgets((prev) => {
+          let next = prev;
+          for (const u of res.widgetUpdates) {
+            next = next.map((w) => (w.id === u.targetWidgetId ? { ...w, value: u.value } : w));
+          }
+          return next;
+        });
+        setAppliedWidgets((prev) => {
+          let next = prev;
+          for (const u of res.widgetUpdates) {
+            next = next.map((w) => (w.id === u.targetWidgetId ? { ...w, value: u.value } : w));
+          }
+          return next;
+        });
+        // If a display widget (QLCDNumber / QLineEdit) was updated, drive the live readout directly
+        const dispTarget = res.widgetUpdates.find((u) => {
+          const w = appliedWidgets.find((item) => item.id === u.targetWidgetId);
+          return w?.qtClass === 'QLCDNumber' || w?.qtClass === 'QLineEdit';
+        });
+        if (dispTarget) {
+          setCustomOutOverride(dispTarget.value);
+        }
+      }
+      // If the handler emitted output (e.g. #title.onClick with emit block), reflect it on live display readout
+      const lastEmitted = res.output[res.output.length - 1];
+      if (lastEmitted !== undefined) {
+        setCustomOutOverride(lastEmitted);
+        setCalc((prev) => ({
+          ...prev,
+          lastTrace: `#${handler.widgetId}.${handler.event} => ${lastEmitted}`,
+        }));
+      }
+      setFsmStateId(handler.targetState || 'ACTIVE');
+      setLastFiredEdgeId(`edge_${handler.id}`);
+      setFb0Epoch((e) => e + 1);
+      const srcTag = source === 'display' ? '[display]' : '[fsm]';
+      const msg = `${srcTag} ${handler.widgetId}.${handler.event}: ${handler.fromState} -> ${handler.targetState} · ${res.asmLines.length} ops · OUT ${res.output.join(',') || '()'}${
+        res.dbWrites.length > 0 ? ` · +${res.dbWrites.length} 6NF disk` : ''
+      }`;
+      setHandlerFireLog((prev) => [msg, ...prev.slice(0, 7)]);
+    },
+    [appliedWidgets, updateDisk]
+  );
+
+  const handleGenerateVirtualHandlers = useCallback(() => {
+    setHandlers((prev) => {
+      const next = buildAllVirtualSensorHandlers(wysiwygWidgets, prev);
+      const added = next.length - prev.length;
+      setHandlerFireLog((log) => [
+        added > 0
+          ? `[virtual] Generated ${added} virtual sensor handler${added === 1 ? '' : 's'} (${next.length} total).`
+          : '[virtual] All bound hardware parts already have virtual handlers.',
+        ...log.slice(0, 7),
+      ]);
+      return next;
+    });
+    setFb0Epoch((e) => e + 1);
+  }, [wysiwygWidgets]);
+
+  const handleSimulateVirtualStep = useCallback(
+    (widgetId: string, verb?: VirtualInteractionVerb): string | null => {
+      const sourceList = wysiwygWidgets.length > 0 ? wysiwygWidgets : appliedWidgets;
+      const widget = sourceList.find((w) => w.id === widgetId);
+      if (!widget) return null;
+      const profile = getVirtualProfileForWidget(widget);
+      if (!profile) return null;
+      const activeVerb = verb && profile.verbs.includes(verb) ? verb : profile.defaultVerb;
+      const stepKey = `${widgetId}::${activeVerb}`;
+      const stepIdx = virtualStepRef.current[stepKey] ?? 0;
+      const sim = simulateVirtualSensorStep(widget, activeVerb, stepIdx, sourceList);
+      if (!sim) return null;
+      virtualStepRef.current[stepKey] = stepIdx + 1;
+
+      const applyUpdates = (list: QtCanvasWidget[]) =>
+        list.map((w) => {
+          if (w.id === widgetId) return { ...w, value: sim.nextValue };
+          const linked = sim.targetWidgetUpdates.find((u) => u.targetWidgetId === w.id);
+          return linked ? { ...w, value: linked.value } : w;
+        });
+
+      setWysiwygWidgets((prev) => {
+        const next = applyUpdates(prev);
+        widgetsRef.current = next;
+        return next;
+      });
+      setAppliedWidgets(applyUpdates);
+
+      if (sim.dbWrites.length > 0) {
+        updateDisk((prev) =>
+          sim.dbWrites.reduce(
+            (acc, w) =>
+              putAtom6nf(acc, {
+                entityType: w.entityType,
+                entityId: w.entityId,
+                attr: w.attr,
+                value: w.value,
+                valueType: /^-?\d+$/.test(w.value) ? 'int' : 'text',
+              }),
+            prev
+          )
+        );
+      }
+
+      setCustomOutOverride(sim.displayValue);
+      setCalc((prev) => ({
+        ...prev,
+        lastTrace: `#${widgetId}.${activeVerb} · ${sim.sampleLabel}`,
+      }));
+      setFsmStateId(sim.handler.targetState);
+      setLastFiredEdgeId(`edge_${sim.handler.id}`);
+      setFb0Epoch((e) => e + 1);
+      setHandlerFireLog((prev) => [sim.trace, ...prev.slice(0, 7)]);
+      return sim.trace;
+    },
+    [appliedWidgets, updateDisk, wysiwygWidgets]
+  );
+
+  const handleTriggerWidgetEvent = useCallback(
+    (widgetId: string, event: HandlerEventType): boolean => {
+      const matching = handlers.filter((h) => h.widgetId === widgetId && h.event === event);
+      if (matching.length === 0) return false;
+      for (const h of matching) {
+        executeHandlerRuntime(h, 'display');
+      }
+      return true;
+    },
+    [handlers, executeHandlerRuntime]
+  );
+
+  const handleResetFsm = useCallback(() => {
+    setFsmStateId('BOOT');
+    setLastFiredEdgeId(null);
+    setHandlerFireLog(['Reset state machine to BOOT.']);
+  }, []);
 
   const handleStepEpoch = useCallback(() => {
     setFb0Epoch((e) => e + 1);
   }, []);
 
+  const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
   const pinIssues = useMemo(() => validateEsp32Pins(config), [config]);
   const budget = useMemo(() => estimateEsp32Budget(config), [config]);
+  const radioWarnings = useMemo(() => {
+    const out: string[] = [];
+    for (const w of wysiwygWidgets) {
+      const check = checkNetworkRadioCompat(w.qtClass, config);
+      if (!check.ok && check.warning && !out.includes(check.warning)) {
+        out.push(check.warning);
+      }
+    }
+    return out;
+  }, [wysiwygWidgets, config]);
 
   const activeSource = logicMode === 'lisp' ? lispCode : asmCode;
   const logicExec = useMemo(
@@ -212,24 +565,149 @@ export function Esp32IdeView({
     [wysiwygAppName, appliedAppName, wysiwygWidgets, appliedWidgets]
   );
 
+  const datastoreHeaderCpp = useMemo(
+    () => generate6nfHeader(disk6nf, appliedAppName),
+    [disk6nf, appliedAppName]
+  );
+  const datastoreDatasetJson = useMemo(() => export6nfJson(disk6nf), [disk6nf]);
+  const handlersHeaderCpp = useMemo(
+    () =>
+      `${buildHandlersBundleHeader(handlers, appliedAppName, config.profile)}\n${generateVirtualHandlersHeader(
+        appliedWidgets,
+        appliedAppName
+      )}`,
+    [handlers, appliedWidgets, appliedAppName, config.profile]
+  );
+  const freenoveHeaderCpp = useMemo(
+    () => generateFreenoveHeader(activeKitProjectId ?? undefined),
+    [activeKitProjectId]
+  );
+  const cqnlNativeHeaderCpp = useMemo(
+    () => generateCqnlNativeHeader(appliedAppName, appliedWidgets, config),
+    [appliedAppName, appliedWidgets, config]
+  );
+  const cqnlNativeLisp = useMemo(
+    () => generateCqnlNativeLispBindings(appliedAppName, appliedWidgets),
+    [appliedAppName, appliedWidgets]
+  );
+
+  const trace5dGraph = useMemo(
+    () =>
+      buildTensor5dGraph({
+        appName: appliedAppName,
+        profileLabel: meta.label,
+        profileId: config.profile,
+        widgets: appliedWidgets,
+        handlers,
+        lispCode: effectiveLisp,
+        asmLines: liveSummary.asmLines,
+        cycles: logicExec.cycles,
+        heapCells: logicExec.heapCells,
+        vmOutput: logicExec.output,
+        disk: disk6nf,
+        appChecksumHex: liveSummary.checksumHex,
+        ideaPrompt,
+      }),
+    [
+      appliedAppName,
+      meta.label,
+      config.profile,
+      appliedWidgets,
+      handlers,
+      effectiveLisp,
+      liveSummary.asmLines,
+      liveSummary.checksumHex,
+      logicExec.cycles,
+      logicExec.heapCells,
+      logicExec.output,
+      disk6nf,
+      ideaPrompt,
+    ]
+  );
+
+  const traceManifestJson = useMemo(() => exportTraceManifestJson(trace5dGraph), [trace5dGraph]);
+  const napkinCompiledForExport = useMemo(
+    () => compileNapkinToReality(napkinDoc, config),
+    [napkinDoc, config]
+  );
+
+  const liveIdeSnapshot = useMemo<LiveIdeSnapshot>(
+    () => ({
+      appName: appliedAppName,
+      widgetCount: appliedWidgets.length,
+      handlerCount: handlers.length,
+      asmLines: liveSummary.asmLines.length,
+      atomCount: disk6nf.atoms.length,
+      hwaCount: hwaStore.count,
+    }),
+    [appliedAppName, appliedWidgets.length, handlers.length, liveSummary.asmLines.length, disk6nf.atoms.length, hwaStore.count]
+  );
+
+  const esp32CqnlQtLibFiles = useMemo(() => {
+    const baseLib = buildEsp32CqnlQtLibraryFiles(config, hwaStore, appliedAppName, appliedWidgets);
+    const q5 = emitQuadbit5dArtifacts(quadbitLattice, config);
+    const voxelCpp = emitVoxelWorldHeader(voxelWorld, config);
+    const mc5dSelfCpp = emitMc5dSelfHeader(voxelWorld, config, hwaStore);
+    const ideMc5dCpp = emitIdeMc5dManifestHeader(liveIdeSnapshot, config);
+    return [
+      ...baseLib,
+      { path: 'include/esp32_cqnl_quadbit5d.hpp', content: q5.cppHeader },
+      { path: 'include/esp32_cqnl_voxel4d.hpp', content: voxelCpp },
+      { path: 'include/esp32_cqnl_mc5d_self.hpp', content: mc5dSelfCpp },
+      { path: 'include/esp32_cqnl_ide_mc5d.hpp', content: ideMc5dCpp },
+    ];
+  }, [config, hwaStore, appliedAppName, appliedWidgets, quadbitLattice, voxelWorld, liveIdeSnapshot]);
+
   const flashFiles = useMemo(
-    () => buildFlashPackageFiles(config, effectiveLisp, effectiveAsm, uiSpec, liveSummary, qtLayoutCpp),
-    [config, effectiveLisp, effectiveAsm, uiSpec, liveSummary, qtLayoutCpp]
+    () =>
+      buildFlashPackageFiles(config, effectiveLisp, effectiveAsm, uiSpec, liveSummary, qtLayoutCpp, {
+        datastoreHeaderCpp,
+        datastoreDatasetJson,
+        handlersHeaderCpp,
+        freenoveHeaderCpp,
+        traceManifestJson,
+        cqnlNativeHeaderCpp,
+        cqnlNativeLisp,
+        napkinSvg: napkinCompiledForExport.napkinSvg,
+        libraryFiles: esp32CqnlQtLibFiles,
+      }),
+    [
+      config,
+      effectiveLisp,
+      effectiveAsm,
+      uiSpec,
+      liveSummary,
+      qtLayoutCpp,
+      datastoreHeaderCpp,
+      datastoreDatasetJson,
+      handlersHeaderCpp,
+      freenoveHeaderCpp,
+      traceManifestJson,
+      cqnlNativeHeaderCpp,
+      cqnlNativeLisp,
+      napkinCompiledForExport.napkinSvg,
+      esp32CqnlQtLibFiles,
+    ]
   );
 
   const activeFile = flashFiles.find((f) => f.path === selectedFilePath) ?? flashFiles[0];
-  const sramPct = Math.min(100, Math.round((budget.totalSramBytes / ESP32_INTERNAL_SRAM_BYTES) * 100));
+  const sramPct = Math.min(100, budget.sramPercent);
+
+  const handleChipChange = (nextChip: Esp32ChipVariantId) => {
+    setConfig((prev) => applyChipDefaultPins(prev, nextChip));
+    setFb0Epoch((e) => e + 1);
+  };
 
   const handleProfileChange = (nextProfile: Esp32DisplayProfile) => {
     const nextMeta = getEsp32Profile(nextProfile);
     setConfig((prev) => ({ ...prev, profile: nextProfile }));
     if (nextMeta.hasScreen) {
-      setWysiwygWidgets((prev) =>
-        prev.map((w) => clampWidgetToScreen(w, nextMeta.width, nextMeta.height))
-      );
-      setAppliedWidgets((prev) =>
-        prev.map((w) => clampWidgetToScreen(w, nextMeta.width, nextMeta.height))
-      );
+      const clamp = (w: QtCanvasWidget) =>
+        nextMeta.shape === 'round'
+          ? clampWidgetToCircle(w, nextMeta.width)
+          : clampWidgetToScreen(w, nextMeta.width, nextMeta.height);
+      setWysiwygWidgets((prev) => prev.map(clamp));
+      setAppliedWidgets((prev) => prev.map(clamp));
     }
     setActiveTraceStep(nextProfile === 'headless' ? 3 : 6);
   };
@@ -241,13 +719,13 @@ export function Esp32IdeView({
       ...prev,
       pins: {
         ...prev.pins,
-        [pinKey]: Math.max(0, Math.min(48, parsed)),
+        [pinKey]: Math.max(0, Math.min(chip.maxGpio, parsed)),
       },
     }));
   };
 
   const handleResetPins = () => {
-    setConfig((prev) => ({ ...prev, pins: { ...DEFAULT_ESP32_CONFIG.pins } }));
+    setConfig((prev) => ({ ...prev, pins: { ...chip.defaultPins } }));
   };
 
   const handleRunPresetEval = (op: CalcOp, a: number, b: number) => {
@@ -388,13 +866,8 @@ export function Esp32IdeView({
     }
   };
 
-  const handleLoadFromTextbook = (code: string, mode: 'lisp' | 'asm') => {
-    setLogicMode(mode);
-    if (mode === 'lisp') setLispCode(code);
-    else setAsmCode(code);
-    setDisplaySource('code');
-    setFb0Epoch((e) => e + 1);
-    setIdeTab('logic');
+  const handleJumpFromGuide = (tab: GuideIdeTab) => {
+    setIdeTab(tab);
   };
 
   const handleApplyWysiwyg = (nextLisp: string, nextAsm: string, nextCpp: string) => {
@@ -411,6 +884,217 @@ export function Esp32IdeView({
     setIdeTab('trace');
   };
 
+  const handleAcceptBlueprint = (bp: BeBlueprint, nextTab: IdeTab = 'wysiwyg') => {
+    setActiveKitProjectId(null);
+    setConfig((prev) => ({ ...prev, profile: bp.profile }));
+    setIdeaPrompt(bp.summary);
+    setWysiwygAppName(bp.title);
+    setAppliedAppName(bp.title);
+    setWysiwygWidgets(bp.widgets.map((w) => ({ ...w })));
+    setAppliedWidgets(bp.widgets.map((w) => ({ ...w })));
+    setHandlers(buildDefaultHandlersForWidgets(bp.widgets, bp.title));
+    setFsmStateId('BOOT');
+    setLastFiredEdgeId(null);
+    setHandlerFireLog(['State machine ready at BOOT. Click a transition, Test Fire, or a linked widget on Display.']);
+    const datasetByDomain: Record<BeBlueprint['domain'], string> = {
+      thermostat: 'thermostat_log',
+      calculator: 'calc_history',
+      sensor: 'sensor_telemetry',
+      synth: 'synth_patches',
+      timer: 'sensor_telemetry',
+      tracker: 'habit_tracker',
+      custom: 'thermostat_log',
+      blank: 'empty',
+    };
+    updateDisk(() => createDiskFromDataset(datasetByDomain[bp.domain] ?? 'empty'));
+    setLispCode(bp.lispCode);
+    setAsmCode(bp.asmCode);
+    setQtLayoutCpp(bp.cppLayout);
+    setCustomOutOverride(null);
+    setLogicMode('lisp');
+    setDisplaySource('code');
+    setFbBindTarget('fb1');
+    setFb0Epoch((e) => e + 1);
+    setIdeTab(nextTab);
+  };
+
+  const handleQuickSeedTemplate = (templateId: 'thermostat' | 'calculator' | 'sensor_hud') => {
+    const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
+    if (!tmpl) return;
+    const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
+    handleAcceptBlueprint(bp, 'tensor');
+  };
+
+  const handleLoadFreenoveProject = (projectId: string, targetTab: 'wysiwyg' | 'trace') => {
+    const bundle = buildFreenoveProjectBundle(projectId, config.profile);
+    setActiveKitProjectId(bundle.project.id);
+    setWysiwygAppName(bundle.appName);
+    setAppliedAppName(bundle.appName);
+    setWysiwygWidgets(bundle.widgets.map((w) => ({ ...w })));
+    setAppliedWidgets(bundle.widgets.map((w) => ({ ...w })));
+    setHandlers(bundle.handlers);
+    setFsmStateId('BOOT');
+    setLastFiredEdgeId(null);
+    setHandlerFireLog([
+      `Loaded Freenove ${bundle.project.chapter} · ${bundle.project.title} (${bundle.project.wiring.length} safe GPIOs).`,
+    ]);
+    updateDisk(() => createDiskFromDataset(bundle.datasetId));
+    setLispCode(bundle.lispCode);
+    setAsmCode(bundle.asmCode);
+    setQtLayoutCpp(bundle.cppLayout);
+    setCustomOutOverride(null);
+    setLogicMode('lisp');
+    setDisplaySource('code');
+    setFbBindTarget('fb1');
+    setFb0Epoch((e) => e + 1);
+    setIdeTab(targetTab);
+  };
+
+  const handleAddHardwarePart = (partId: string, stayInHwa = false) => {
+    const currentWidgets = widgetsRef.current;
+    const currentHandlers = handlersRef.current;
+    const nextHw = createHardwareQtWidget(partId, currentWidgets, config.profile);
+    const nextWidgets = [...currentWidgets, nextHw];
+    widgetsRef.current = nextWidgets;
+    const code = generateWysiwygCode(nextWidgets, wysiwygAppName, config.profile);
+    setWysiwygWidgets(nextWidgets);
+    setAppliedWidgets(nextWidgets.map((w) => ({ ...w })));
+    setAppliedAppName(wysiwygAppName);
+    setLispCode(code.lisp);
+    setAsmCode(code.asm);
+    setQtLayoutCpp(code.cpp);
+    const mergedHandlers = buildAllVirtualSensorHandlers(nextWidgets, currentHandlers);
+    const addedVirtualCount = mergedHandlers.length - currentHandlers.length;
+    if (addedVirtualCount > 0) {
+      handlersRef.current = mergedHandlers;
+      setHandlers(mergedHandlers);
+    }
+    setFb0Epoch((e) => e + 1);
+    setFocusWysiwygWidgetId(nextHw.id);
+    setHandlerFireLog((prev) => [
+      `Bound ${nextHw.partId ?? partId} as ${nextHw.qtClass} (#${nextHw.id}) on GPIO[${(nextHw.pins ?? []).join(',')}]${
+        addedVirtualCount > 0 ? ` · +${addedVirtualCount} virtual` : ''
+      }.`,
+      ...prev.slice(0, 7),
+    ]);
+    if (!stayInHwa) {
+      setIdeTab('wysiwyg');
+    }
+  };
+
+  const handleResetEmptyApp = () => {
+    const emptyBundle = generateWysiwygCode([], EMPTY_APP_NAME, config.profile);
+    virtualStepRef.current = {};
+    widgetsRef.current = [];
+    handlersRef.current = [];
+    setActiveKitProjectId(null);
+    setIdeaPrompt('');
+    setWysiwygAppName(EMPTY_APP_NAME);
+    setAppliedAppName(EMPTY_APP_NAME);
+    setWysiwygWidgets([]);
+    setAppliedWidgets([]);
+    setHandlers([]);
+    setFsmStateId('BOOT');
+    setLastFiredEdgeId(null);
+    setLispCode(emptyBundle.lisp);
+    setAsmCode(emptyBundle.asm);
+    setQtLayoutCpp(emptyBundle.cpp);
+    setCustomOutOverride(null);
+    updateDisk(() => createDiskFromDataset('empty'));
+    setFb0Epoch((e) => e + 1);
+    setHandlerFireLog(['Reset to empty () app at BOOT.']);
+  };
+
+  const handleCommitNapkin = (
+    compiled: NapkinCompiledReality,
+    targetTab: 'wysiwyg' | 'trace' | 'handlers' | 'package'
+  ) => {
+    setActiveKitProjectId(null);
+    setIdeaPrompt(napkinDoc.note ?? compiled.summary);
+    setWysiwygAppName(compiled.appName);
+    setAppliedAppName(compiled.appName);
+    setWysiwygWidgets(compiled.widgets.map((w) => ({ ...w })));
+    setAppliedWidgets(compiled.widgets.map((w) => ({ ...w })));
+    setHandlers(compiled.handlers);
+    setFsmStateId('BOOT');
+    setLastFiredEdgeId(null);
+    setLispCode(compiled.lispCode);
+    setAsmCode(compiled.asmCode);
+    setQtLayoutCpp(compiled.cppLayout);
+    setCustomOutOverride(null);
+    setLogicMode('lisp');
+    setDisplaySource('code');
+    setFbBindTarget('fb1');
+    updateDisk(() => createDiskFromDataset(compiled.datasetId));
+    setFb0Epoch((e) => e + 1);
+    setHandlerFireLog([
+      `[napkin] Compiled "${compiled.appName}": ${compiled.widgets.length} Qt<T> · ${compiled.bom.length} HW · ${compiled.wireLinks.length} wires.`,
+    ]);
+    setIdeTab(targetTab);
+  };
+
+  const buildCurrentSnapshot = (name: string, idOverride?: string): Esp32ProjectSnapshot => ({
+    schema: 'cqnl-esp32-project-v1',
+    id: idOverride ?? activeProjectId ?? createProjectId(name),
+    name,
+    updatedAt: new Date().toISOString(),
+    config: { ...config, pins: { ...config.pins } },
+    appName: wysiwygAppName,
+    ideaPrompt,
+    logicMode,
+    lispCode,
+    asmCode,
+    qtLayoutCpp,
+    widgets: wysiwygWidgets.map((w) => ({ ...w })),
+    handlers,
+    disk6nf,
+    napkinDoc: cloneNapkinDoc(napkinDoc),
+    activeKitProjectId,
+  });
+
+  const handleSaveProject = (name: string) => {
+    const existing = savedProjects.find((p) => p.name === name);
+    const snap = buildCurrentSnapshot(name, existing?.id);
+    setActiveProjectId(snap.id);
+    setSavedProjects(saveProjectToStore(snap));
+  };
+
+  const handleLoadProject = (proj: Esp32ProjectSnapshot) => {
+    setActiveProjectId(proj.id);
+    setConfig({ ...proj.config, pins: { ...proj.config.pins } });
+    setWysiwygAppName(proj.appName);
+    setAppliedAppName(proj.appName);
+    setIdeaPrompt(proj.ideaPrompt);
+    setLogicMode(proj.logicMode);
+    setLispCode(proj.lispCode);
+    setAsmCode(proj.asmCode);
+    setQtLayoutCpp(proj.qtLayoutCpp);
+    setWysiwygWidgets(proj.widgets.map((w) => ({ ...w })));
+    setAppliedWidgets(proj.widgets.map((w) => ({ ...w })));
+    setHandlers(proj.handlers);
+    updateDisk(() => proj.disk6nf);
+    setNapkinDoc(cloneNapkinDoc(proj.napkinDoc));
+    setActiveKitProjectId(proj.activeKitProjectId);
+    setCustomOutOverride(null);
+    setFb0Epoch((e) => e + 1);
+    setHandlerFireLog([`[project] Loaded "${proj.name}".`]);
+  };
+
+  const handleExportProjectBundle = () => {
+    const snap = buildCurrentSnapshot(wysiwygAppName || napkinDoc.title || 'cqnl_project');
+    const json = serializeProjectFile(snap);
+    const safe = snap.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'project';
+    downloadBytes(new TextEncoder().encode(json), `${safe}.cqnl.json`, 'application/json');
+  };
+
+  const handleImportProjectBundle = (rawJson: string): { ok: boolean; error?: string } => {
+    const parsed = parseProjectFile(rawJson);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    setSavedProjects(saveProjectToStore(parsed.project));
+    handleLoadProject(parsed.project);
+    return { ok: true };
+  };
+
   const pinFields: Array<{ key: keyof Esp32Pins; label: string }> = meta.hasScreen
     ? [
         { key: 'mosi', label: 'MOSI' },
@@ -423,15 +1107,370 @@ export function Esp32IdeView({
       ]
     : [{ key: 'led', label: 'LED' }];
 
+  const handleResetCleanProject = () => {
+    const emptyBundle = generateWysiwygCode([], CLEAN_STUDIO_APP_NAME, config.profile);
+    setWysiwygAppName(CLEAN_STUDIO_APP_NAME);
+    setAppliedAppName(CLEAN_STUDIO_APP_NAME);
+    setWysiwygWidgets([]);
+    setAppliedWidgets([]);
+    setHandlers([]);
+    setIdeaPrompt('');
+    setLogicMode('lisp');
+    setLispCode(CLEAN_STUDIO_LISP);
+    setAsmCode(emptyBundle.asm);
+    setQtLayoutCpp(emptyBundle.cpp);
+    setCustomOutOverride(null);
+    setFsmStateId('BOOT');
+    setLastFiredEdgeId(null);
+    setHandlerFireLog([]);
+    setVoxelWorld(createVoxelWorld('flat_world'));
+    setQuadbitLattice(createQuadbitLattice('mesh_wave', CLEAN_STUDIO_APP_NAME, 0));
+    setUiSpec({ ...EMPTY_UI_SPEC, widgets: [] });
+    updateDisk(() => createDiskFromDataset('empty'));
+    setFb0Epoch((e) => e + 1);
+  };
+
+  const handleApplyAiApp = (bundle: NormalizedAiAppBundle) => {
+    const code = generateWysiwygCode(bundle.widgets, bundle.appName, config.profile);
+    const nextLisp = bundle.lispLoop || code.lisp;
+    const compiledLisp = compileLispToAsm(nextLisp);
+    const nextAsm = compiledLisp.errors.length === 0 && compiledLisp.asm ? compiledLisp.asm : code.asm;
+    const nextWorld = buildVoxelWorldFromAiApp(bundle, config);
+    const nextLattice = {
+      ...exportEpochToQuadbitLattice(nextWorld, 0),
+      name: bundle.appName,
+    };
+
+    setWysiwygAppName(bundle.appName);
+    setAppliedAppName(bundle.appName);
+    setUiSpec((prev) => ({
+      ...prev,
+      id: bundle.appName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'ai_app',
+      name: bundle.appName,
+      summary: bundle.summary,
+    }));
+    setIdeaPrompt(bundle.summary);
+    setWysiwygWidgets(bundle.widgets.map((w) => ({ ...w })));
+    setAppliedWidgets(bundle.widgets.map((w) => ({ ...w })));
+    setHandlers(bundle.handlers);
+    setLogicMode('lisp');
+    setDisplaySource('code');
+    setFbBindTarget('fb1');
+    setLispCode(nextLisp);
+    setAsmCode(nextAsm);
+    setQtLayoutCpp(code.cpp);
+    setCustomOutOverride(null);
+    setFsmStateId(bundle.handlers[0]?.fromState || 'BOOT');
+    setCalc((prev) => ({
+      ...prev,
+      lastTrace: `${bundle.appName} · ${bundle.handlers[0]?.fromState || 'BOOT'}`,
+    }));
+    setLastFiredEdgeId(null);
+    setHandlerFireLog([
+      `[ai] ${bundle.appName} · ${bundle.widgets.length} UI · ${bundle.handlers.length} HDL · ${bundle.atoms6nf.length} 6NF`,
+    ]);
+    setVoxelWorld(nextWorld);
+    setQuadbitLattice(nextLattice);
+    setHwaStore((prev) =>
+      prependHwaHolon(prev, {
+        tag: bundle.appName.slice(0, 12).toUpperCase(),
+        layer: 'AI',
+        payload: `${bundle.widgets.length}w/${bundle.handlers.length}h/${bundle.atoms6nf.length}a`,
+      })
+    );
+    updateDisk(() =>
+      bundle.atoms6nf.reduce((acc, atom) => putAtom6nf(acc, atom), createDiskFromDataset('empty'))
+    );
+    setFb0Epoch((e) => e + 1);
+  };
+
+  if (ideTab === 'studio') {
+    return (
+      <>
+        <Mc5dFlowStudio
+          theme={theme}
+          config={config}
+          appName={wysiwygAppName}
+          world={voxelWorld}
+          widgets={wysiwygWidgets}
+          handlers={handlers}
+          disk6nf={disk6nf}
+          hwaStore={hwaStore}
+          lispCode={effectiveLisp}
+          asmCode={asmCode}
+          fsmStateId={fsmStateId}
+          displayValue={effectiveDisplayValue}
+          lastTrace={calc.lastTrace}
+          fireLog={handlerFireLog}
+          flashFileCount={flashFiles.length}
+          checksumHex={liveSummary.checksumHex}
+          onToggleTheme={onToggleTheme}
+          onChangeAppName={(next) => {
+            setWysiwygAppName(next);
+            setAppliedAppName(next);
+            setUiSpec((prev) => ({ ...prev, name: next }));
+          }}
+          onChangeChip={handleChipChange}
+          onChangeProfile={handleProfileChange}
+          onChangeWorld={setVoxelWorld}
+          onChangeLispCode={(nextLisp) => {
+            setLogicMode('lisp');
+            setLispCode(nextLisp);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onAddWidget={(widget) => {
+            const next = [...wysiwygWidgets, widget];
+            const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            setWysiwygWidgets(next);
+            setAppliedWidgets(next.map((w) => ({ ...w })));
+            setQtLayoutCpp(code.cpp);
+            setCustomOutOverride(null);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onUpdateWidget={(widget) => {
+            const next = wysiwygWidgets.map((w) => (w.id === widget.id ? widget : w));
+            const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            setWysiwygWidgets(next);
+            setAppliedWidgets(next.map((w) => ({ ...w })));
+            setQtLayoutCpp(code.cpp);
+            setCustomOutOverride(null);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onDeleteWidget={(widgetId) => {
+            const next = wysiwygWidgets.filter((w) => w.id !== widgetId);
+            const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            setWysiwygWidgets(next);
+            setAppliedWidgets(next.map((w) => ({ ...w })));
+            setHandlers((prev) => prev.filter((h) => h.widgetId !== widgetId));
+            setQtLayoutCpp(code.cpp);
+            setCustomOutOverride(null);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onUpdateWidgetValue={(id, value) => {
+            setWysiwygWidgets((prev) => prev.map((w) => (w.id === id ? { ...w, value } : w)));
+            setAppliedWidgets((prev) => prev.map((w) => (w.id === id ? { ...w, value } : w)));
+            setFb0Epoch((e) => e + 1);
+          }}
+          onAddHandler={(handler) => {
+            setHandlers((prev) => [...prev, handler]);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onUpdateHandler={(handler) => {
+            setHandlers((prev) => prev.map((h) => (h.id === handler.id ? handler : h)));
+            setFb0Epoch((e) => e + 1);
+          }}
+          onDeleteHandler={(handlerId) => {
+            setHandlers((prev) => prev.filter((h) => h.id !== handlerId));
+            setFb0Epoch((e) => e + 1);
+          }}
+          onTriggerWidgetEvent={handleTriggerWidgetEvent}
+          onSimulateVirtualStep={handleSimulateVirtualStep}
+          onPutAtom={(input) => updateDisk((prev) => putAtom6nf(prev, input))}
+          onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
+          onLoadDataset={(datasetId) => updateDisk(() => createDiskFromDataset(datasetId))}
+          onCommitHwaHolon={(input) => {
+            setHwaStore((prev) => prependHwaHolon(prev, input));
+            setFb0Epoch((e) => e + 1);
+          }}
+          onApplyAiApp={handleApplyAiApp}
+          onResetCleanProject={handleResetCleanProject}
+          onResetFsm={handleResetFsm}
+          onCalcDigit={handleDigit}
+          onCalcOp={handleOp}
+          onCalcClear={handleClear}
+          onCalcNeg={handleNegate}
+          onCalcEquals={handleEquals}
+          onCustomLispEval={handleCustomLispEval}
+          onDownloadZip={handleDownloadZip}
+          onOpenIdeTab={(tab) => setIdeTab(tab)}
+          onNavigateSuite={onNavigate}
+          onOpenProjectsModal={() => setProjectModalTab('projects')}
+          onOpenSerialModal={() => setProjectModalTab('serial')}
+        />
+        {projectModalTab && (
+          <Esp32ProjectModal
+            initialTab={projectModalTab}
+            currentAppName={wysiwygAppName || napkinDoc.title || 'ESP32 Project'}
+            serialBaud={config.serialBaud}
+            savedProjects={savedProjects}
+            onClose={() => setProjectModalTab(null)}
+            onSaveProject={handleSaveProject}
+            onLoadProject={handleLoadProject}
+            onDuplicateProject={(id) => setSavedProjects(duplicateProjectInStore(id).projects)}
+            onDeleteProject={(id) => setSavedProjects(deleteProjectFromStore(id))}
+            onExportBundle={handleExportProjectBundle}
+            onImportBundle={handleImportProjectBundle}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
-    <main className="mx-auto flex w-full max-w-[1600px] flex-col gap-3 overflow-x-hidden px-4 py-3 sm:px-6">
-      {/* Top IDE Hardware & Export Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <Cpu className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-            <span className="whitespace-nowrap">ESP32-S3 IDE</span>
-          </div>
+    <div className="flex min-h-screen w-full flex-col bg-[#F7F8FA] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
+      {/* Stand-alone ESP32-S3 IDE Application Header */}
+      <header className="sticky top-0 z-30 flex h-10 w-full items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-2.5 backdrop-blur dark:border-slate-800 dark:bg-[#0E131D]/95">
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('landing')}
+            className="whitespace-nowrap shrink-0 font-mono text-[11px] font-semibold tracking-tight text-slate-900 transition-colors hover:text-sky-600 sm:text-[13px] dark:text-slate-100 dark:hover:text-sky-400"
+          >
+            (. asm (.lisp ()))
+          </button>
+          <span className="hidden h-3.5 w-px bg-slate-200 sm:inline-block dark:bg-slate-700" />
+          <span className="hidden whitespace-nowrap font-mono text-[11px] font-semibold text-sky-700 sm:inline dark:text-sky-400">
+            {chip.short} IDE
+          </span>
+        </div>
+
+        <nav aria-label="Suite navigation" className="hidden min-w-0 items-center gap-1 overflow-x-auto sm:flex sm:gap-2">
+          <button
+            type="button"
+            onClick={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            <BookOpen className="h-3 w-3" />
+            <span>Book</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('workbench')}
+            className="whitespace-nowrap shrink-0 rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            Workbench
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('lab')}
+            className="whitespace-nowrap shrink-0 rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            Lab
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('fb0')}
+            className="hidden whitespace-nowrap shrink-0 rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950 md:inline-block dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            fb0
+          </button>
+        </nav>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="hidden font-mono text-[10px] text-slate-500 tabular-nums lg:inline dark:text-slate-400">
+            {(budget.totalSramBytes / 1024).toFixed(0)}KB ({sramPct}%) · CRC {liveSummary.checksumHex.slice(2, 8)}
+          </span>
+          <button
+            type="button"
+            onClick={() => setProjectModalTab('projects')}
+            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <FolderOpen className="h-3 w-3" />
+            <span className="hidden md:inline">Projects</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setProjectModalTab('serial')}
+            aria-label="Open USB serial monitor"
+            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Terminal className="h-3 w-3" />
+            <span className="hidden lg:inline">Serial</span>
+          </button>
+          <PWAInstallButton />
+          <button
+            type="button"
+            onClick={handleDownloadZip}
+            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+          >
+            <Download className="h-3 w-3" />
+            <span className="hidden sm:inline">Flash ZIP</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+            className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            {theme === 'light' ? <Moon className="h-3 w-3" /> : <Sun className="h-3 w-3" />}
+          </button>
+        </div>
+      </header>
+
+      <main className="flex w-full flex-1 flex-col gap-1.5 overflow-x-hidden px-2 py-1.5">
+      {/* Unified Ultra-Compact IDE Workflow & Target Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 xl:flex-nowrap dark:border-slate-800 dark:bg-[#0F141F]">
+        <div
+          role="tablist"
+          aria-label="ESP32-S3 IDE workflow stages"
+          className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
+        >
+          {(
+            [
+              { id: 'studio', label: 'Studio 5D', icon: Sparkles, primary: true },
+              { id: 'voxel', label: 'Minecraft 5D · IDE', icon: Box, primary: true },
+              { id: 'quadbit5d', label: '5D→1D', icon: Grid3X3, primary: true },
+              { id: 'narrative', label: '3D+t', icon: Compass, primary: true },
+              { id: 'sketch', label: 'Napkin', icon: PenTool, primary: true },
+              { id: 'hwa', label: 'HWA Edit', icon: Sparkles, primary: true },
+              { id: 'tensor', label: '5D 3D', icon: Box, primary: true },
+              { id: 'idea', label: 'Idea', icon: Sparkles, primary: true },
+              { id: 'wysiwyg', label: 'Qt<T>', icon: LayoutTemplate, primary: true },
+              { id: 'handlers', label: 'FSM', icon: Workflow, primary: true },
+              { id: 'logic', label: 'Code', icon: Code2, primary: true },
+              { id: 'debug', label: 'VM', icon: Bug, primary: true },
+              { id: 'trace', label: 'Sim', icon: Cpu, primary: true },
+              { id: 'kit', label: 'Kit', icon: Wrench, primary: false },
+              { id: 'http', label: 'HTTP', icon: Globe, primary: false },
+              { id: 'datastore', label: '6NF', icon: HardDrive, primary: false },
+              { id: 'library', label: 'QT<T> Lib', icon: Layers, primary: true },
+              { id: 'package', label: 'ZIP', icon: FolderArchive, primary: false },
+              { id: 'guide', label: 'Guide', icon: GraduationCap, primary: false },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = ideTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setIdeTab(tab.id)}
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                  active
+                    ? tab.primary
+                      ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                      : 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                    : tab.primary
+                      ? 'text-slate-700 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                }`}
+              >
+                <Icon className="h-3 w-3" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <label htmlFor="esp32-ide-chip" className="sr-only">
+            Target ESP32 chip variant
+          </label>
+          <select
+            id="esp32-ide-chip"
+            value={chip.id}
+            onChange={(e) => handleChipChange(e.target.value as Esp32ChipVariantId)}
+            title={chip.summary}
+            className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-sky-700 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-sky-300"
+          >
+            {ESP32_CHIP_VARIANTS.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.short}
+              </option>
+            ))}
+          </select>
 
           <label htmlFor="esp32-ide-profile" className="sr-only">
             Target display profile
@@ -440,35 +1479,35 @@ export function Esp32IdeView({
             id="esp32-ide-profile"
             value={config.profile}
             onChange={(e) => handleProfileChange(e.target.value as Esp32DisplayProfile)}
-            className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+            className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
           >
             {ESP32_PROFILES.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.label}
+                {p.short}
               </option>
             ))}
           </select>
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-slate-600 dark:text-slate-300">
+          <label className="hidden cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[10px] text-slate-600 sm:inline-flex dark:text-slate-300">
             <input
               type="checkbox"
               checked={config.psramOctal}
               onChange={(e) => setConfig((prev) => ({ ...prev, psramOctal: e.target.checked }))}
               className="rounded border-slate-300 accent-sky-600"
             />
-            <span>Octal PSRAM</span>
+            <span>PSRAM</span>
           </label>
 
           {meta.hasScreen && (
             <>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-xs text-slate-600 dark:text-slate-300">
+              <label className="hidden cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[10px] text-slate-600 sm:inline-flex dark:text-slate-300">
                 <input
                   type="checkbox"
                   checked={config.stripDma}
                   onChange={(e) => setConfig((prev) => ({ ...prev, stripDma: e.target.checked }))}
                   className="rounded border-slate-300 accent-sky-600"
                 />
-                <span>Strip DMA</span>
+                <span>DMA</span>
               </label>
 
               <select
@@ -480,93 +1519,198 @@ export function Esp32IdeView({
                     spiMhz: Number(e.target.value) as 20 | 40 | 80,
                   }))
                 }
-                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
               >
-                <option value={20}>20 MHz</option>
-                <option value={40}>40 MHz</option>
-                <option value={80}>80 MHz</option>
+                <option value={20}>20M</option>
+                <option value={40}>40M</option>
+                <option value={80}>80M</option>
               </select>
             </>
           )}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="hidden font-mono text-[11px] text-slate-500 tabular-nums xl:inline dark:text-slate-400">
-            SRAM {(budget.totalSramBytes / 1024).toFixed(1)}/512 KB ({sramPct}%) · {liveSummary.asmLines.length} ops · CRC {liveSummary.checksumHex.slice(2, 8)}
+          <span className="hidden font-mono text-[10px] text-slate-500 tabular-nums lg:inline dark:text-slate-400">
+            {meta.width > 0 ? `${meta.width}×${meta.height}${meta.shape === 'round' ? 'Ø' : ''}` : 'headless'}
           </span>
-
-          <button
-            type="button"
-            onClick={handleDownloadZip}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>Download Flash ZIP</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            {theme === 'light' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-          </button>
         </div>
       </div>
 
-      {/* Inner IDE Tab Strip */}
-      <div
-        role="tablist"
-        aria-label="ESP32-S3 IDE sections"
-        className="flex items-center gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-[#0F141F]"
-      >
-        {(
-          [
-            { id: 'trace', label: 'Workbench & Trace', icon: Cpu },
-            { id: 'wysiwyg', label: 'Qt<T> WYSIWYG', icon: LayoutTemplate },
-            { id: 'http', label: 'HTTP /fb0+1', icon: Globe },
-            { id: 'logic', label: 'UI & Logic', icon: Code2 },
-            { id: 'package', label: 'Flash Package', icon: FolderArchive },
-            { id: 'textbook', label: 'Calc Textbook', icon: BookOpen },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = ideTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setIdeTab(tab.id)}
-              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                active
-                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {radioWarnings.length > 0 && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="font-mono">{radioWarnings[0]}</span>
+        </div>
+      )}
 
-      {/* TAB 1: Workbench & Live Pinout Data Trace */}
+      {/* Portal-in Breadcrumb: shows exact Minecraft 5d voxel room while inside any IDE tool */}
+      {ideTab !== 'voxel' && (() => {
+        const activePortal = getPortalByTab(ideTab);
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/25 bg-emerald-50/70 px-2.5 py-1 dark:border-emerald-500/25 dark:bg-emerald-500/10">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10.5px] text-emerald-950 dark:text-emerald-100">
+              <Box className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="font-semibold">{IDE_MC5D_EQUATIONS.forward}</span>
+              <span className="text-emerald-700/70 dark:text-emerald-300/70">/</span>
+              <span className="tabular-nums">{formatPortalCoord(activePortal)}</span>
+              <span className="text-emerald-700/70 dark:text-emerald-300/70">·</span>
+              <span className="inline-flex items-center gap-1 font-semibold">
+                <span
+                  className="inline-block h-2 w-2 rounded-[2px]"
+                  style={{ backgroundColor: activePortal.colorHex }}
+                />
+                {activePortal.blockShort} · {activePortal.label}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIdeTab('voxel')}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-emerald-600 px-2 py-0.5 font-mono text-[10px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+            >
+              <Box className="h-3 w-3" />
+              <span>← Minecraft 5D World</span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* STAGE 0: Napkin Sketch → Reality Studio */}
+      {ideTab === 'sketch' && (
+        <NapkinSketchPanel
+          doc={napkinDoc}
+          config={config}
+          theme={theme}
+          onChangeDoc={setNapkinDoc}
+          onChangeProfile={handleProfileChange}
+          onCommitToIde={handleCommitNapkin}
+          onDownloadFlashZip={handleDownloadZip}
+        />
+      )}
+
+      {/* HWA EDIT MODE: 5D -> 4D -> 3D -> 2D -> 1D -> quadbit || () */}
+      {ideTab === 'hwa' && (
+        <HwaEditView
+          theme={theme}
+          appName={wysiwygAppName}
+          ideaPrompt={ideaPrompt}
+          config={config}
+          widgets={wysiwygWidgets}
+          handlers={handlers}
+          lispCode={lispCode}
+          asmLines={liveSummary.asmLines}
+          cycles={logicExec.cycles}
+          heapCells={logicExec.heapCells}
+          vmOutput={logicExec.output}
+          disk={disk6nf}
+          fsmStateId={fsmStateId}
+          checksumHex={liveSummary.checksumHex}
+          onChangeAppName={(next) => {
+            setWysiwygAppName(next);
+            setAppliedAppName(next);
+          }}
+          onChangeIdeaPrompt={setIdeaPrompt}
+          onChangeProfile={handleProfileChange}
+          onChangeConfig={setConfig}
+          onChangeWidgets={(next) => {
+            const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            setWysiwygWidgets(next);
+            setAppliedWidgets(next.map((w) => ({ ...w })));
+            setAppliedAppName(wysiwygAppName);
+            setLispCode(code.lisp);
+            setAsmCode(code.asm);
+            setQtLayoutCpp(code.cpp);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onChangeLispCode={(next) => {
+            setLispCode(next);
+            setLogicMode('lisp');
+            setDisplaySource('code');
+          }}
+          onAddHardwarePart={handleAddHardwarePart}
+          onGenerateVirtualHandlers={handleGenerateVirtualHandlers}
+          onSimulateVirtualStep={handleSimulateVirtualStep}
+          onPutAtom={(input) => updateDisk((prev) => putAtom6nf(prev, input))}
+          onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
+          onQuickSeedTemplate={(templateId) => {
+            const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
+            if (!tmpl) return;
+            const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
+            handleAcceptBlueprint(bp, 'hwa');
+          }}
+          onResetEmptyApp={handleResetEmptyApp}
+          onOpenTab={(tab) => setIdeTab(tab)}
+          onDownloadFlashZip={handleDownloadZip}
+        />
+      )}
+
+      {/* 3D MODEL: 5D Code-Paths Tensor & Datum/Factum Traceability */}
+      {ideTab === 'tensor' && (
+        <Tensor5dView
+          graph={trace5dGraph}
+          theme={theme}
+          onOpenStage={(stage) => setIdeTab(stage)}
+          onQuickSeedTemplate={handleQuickSeedTemplate}
+          onDownloadFlashZip={handleDownloadZip}
+        />
+      )}
+
+      {/* STAGE 1: Idea (Brainstorm with BE <>) */}
+      {ideTab === 'idea' && (
+        <BeBrainstormPanel
+          profile={config.profile}
+          onChangeProfile={handleProfileChange}
+          onAcceptBlueprint={handleAcceptBlueprint}
+        />
+      )}
+
+      {/* TOOL: Freenove ESP32-S3 Starter Kit (FNK0082 / FNK0083) */}
+      {ideTab === 'kit' && (
+        <FreenoveKitPanel
+          profile={config.profile}
+          activeProjectId={activeKitProjectId}
+          onLoadProject={handleLoadFreenoveProject}
+          onAddHardwarePart={handleAddHardwarePart}
+        />
+      )}
+
+      {/* STAGE 3: (. ASM (. LISP ())) Interactive Debugger */}
+      {ideTab === 'debug' && (
+        <IdeDebuggerPanel
+          mode={logicMode}
+          lispCode={lispCode}
+          asmCode={asmCode}
+          onChangeMode={handleSwitchLogicMode}
+          onChangeLisp={(next) => {
+            setLispCode(next);
+            setDisplaySource('code');
+          }}
+          onChangeAsm={(next) => {
+            setAsmCode(next);
+            setDisplaySource('code');
+          }}
+          onSendToSimulator={() => setIdeTab('trace')}
+        />
+      )}
+
+      {/* STAGE 4: Simulated Visual ESP32-S3 + Selected Display Module */}
       {ideTab === 'trace' && (
-        <div className="grid min-w-0 gap-3 xl:grid-cols-[310px_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-1.5 xl:grid-cols-[296px_minmax(0,1fr)]">
           {/* Left Rail: Live Qt<T> App View + Dual /dev/fb1 & /dev/fb0 Preview + GPIO Pin Editor */}
-          <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex min-w-0 flex-col gap-1.5">
             <QtAppSurface
               config={config}
               appName={appliedAppName}
               widgets={appliedWidgets}
+              handlers={handlers}
+              fsmStateId={fsmStateId}
               displayValue={effectiveDisplayValue}
               lastTrace={
-                displaySource === 'code'
-                  ? `${liveSummary.appName} (${liveSummary.mode.toUpperCase()} live)`
-                  : calc.lastTrace
+                customOutOverride !== null
+                  ? calc.lastTrace
+                  : displaySource === 'code'
+                    ? `${liveSummary.appName} (${liveSummary.mode.toUpperCase()} live)`
+                    : calc.lastTrace
               }
               onCalcDigit={handleDigit}
               onCalcOp={handleOp}
@@ -580,6 +1724,8 @@ export function Esp32IdeView({
                 );
                 setFb0Epoch((e) => e + 1);
               }}
+              onTriggerWidgetEvent={handleTriggerWidgetEvent}
+              onSimulateVirtualStep={handleSimulateVirtualStep}
             />
 
             {/* Embedded Dual Framebuffer Preview (/dev/fb1 Qt<T> UI & /dev/fb0 Heartbeat) */}
@@ -624,7 +1770,7 @@ export function Esp32IdeView({
                     <input
                       type="number"
                       min={0}
-                      max={48}
+                      max={chip.maxGpio}
                       value={config.pins[pf.key]}
                       onChange={(e) => handlePinChange(pf.key, e.target.value)}
                       className="w-12 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-right font-mono text-[11px] text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
@@ -665,12 +1811,52 @@ export function Esp32IdeView({
         <QtWysiwygEditor
           config={config}
           widgets={wysiwygWidgets}
+          handlers={handlers}
           appName={wysiwygAppName}
           liveDisplayValue={effectiveDisplayValue}
           hasUnappliedChanges={hasUnappliedWysiwyg}
+          focusWidgetId={focusWysiwygWidgetId}
           onChangeWidgets={setWysiwygWidgets}
           onChangeAppName={setWysiwygAppName}
+          onRenameWidgetId={(oldId, newId) => {
+            setHandlers((prev) => renameWidgetInHandlers(prev, oldId, newId));
+          }}
           onApplyToIde={handleApplyWysiwyg}
+          onAttachHandler={(widgetId) => {
+            setFocusHandlerId(null);
+            setFocusHandlerWidgetId(widgetId);
+            setIdeTab('handlers');
+          }}
+          onOpenHandler={(handlerId, widgetId) => {
+            setFocusHandlerId(handlerId);
+            setFocusHandlerWidgetId(widgetId);
+            setIdeTab('handlers');
+          }}
+        />
+      )}
+
+      {/* TAB: WYSIWYG Lisp Logic & Qt<T> Handlers + Combined ASM/LISP State Machine */}
+      {ideTab === 'handlers' && (
+        <LispHandlerEditor
+          widgets={wysiwygWidgets}
+          handlers={handlers}
+          initialWidgetId={focusHandlerWidgetId}
+          initialHandlerId={focusHandlerId}
+          activeStateId={fsmStateId}
+          lastFiredEdgeId={lastFiredEdgeId}
+          fireLog={handlerFireLog}
+          onChangeHandlers={setHandlers}
+          onFireHandler={executeHandlerRuntime}
+          onGenerateVirtualHandlers={handleGenerateVirtualHandlers}
+          onSimulateVirtualStep={handleSimulateVirtualStep}
+          onResetFsm={handleResetFsm}
+          appName={wysiwygAppName}
+          onRunInDebugger={(handlerLisp) => {
+            setLogicMode('lisp');
+            setLispCode(handlerLisp);
+            setDisplaySource('code');
+            setIdeTab('debug');
+          }}
         />
       )}
 
@@ -689,10 +1875,27 @@ export function Esp32IdeView({
         />
       )}
 
+      {/* TAB: 6NF Temporal Datastore (SPIFFS / Disk Persistence) */}
+      {ideTab === 'datastore' && (
+        <Datastore6nfPanel
+          disk={disk6nf}
+          appName={appliedAppName}
+          onLoadDataset={(datasetId) => updateDisk(() => createDiskFromDataset(datasetId))}
+          onPutAtom={(input: {
+            entityType: string;
+            entityId: string;
+            attr: string;
+            value: string;
+            valueType: Datastore6nfValueType;
+          }) => updateDisk((prev) => putAtom6nf(prev, input))}
+          onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
+        />
+      )}
+
       {/* TAB 4: UI & Logic (Lisp <-> ASM) */}
       {ideTab === 'logic' && (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0F141F]">
             <div className="flex flex-wrap items-center gap-2">
               <label htmlFor="ui-preset-select" className="text-xs font-medium text-slate-600 dark:text-slate-300">
                 UI Preset
@@ -749,7 +1952,7 @@ export function Esp32IdeView({
             </button>
           </div>
 
-          <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+          <div className="grid min-w-0 gap-1.5 lg:grid-cols-2">
             {/* Editable Logic Pane */}
             <section className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0F141F]">
               <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2 dark:border-slate-800">
@@ -760,16 +1963,17 @@ export function Esp32IdeView({
                   Updates main.cpp · fb0 · ZIP live
                 </span>
               </div>
-              <textarea
+              <CodeEditor
                 value={activeSource}
-                onChange={(e) => {
-                  const next = e.target.value;
+                onChange={(next) => {
                   if (logicMode === 'lisp') setLispCode(next);
                   else setAsmCode(next);
                   setDisplaySource('code');
                 }}
-                spellCheck={false}
-                className="h-[360px] resize-none overflow-auto bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none"
+                lang={logicMode}
+                variant="dark"
+                ariaLabel={logicMode === 'lisp' ? 'ESP32 IDE Lisp editor' : 'ESP32 IDE Assembly editor'}
+                heightClass="h-[360px]"
               />
             </section>
 
@@ -805,24 +2009,173 @@ export function Esp32IdeView({
           </div>
 
           {/* Embedded Dual Framebuffer Render (/dev/fb1 UI + /dev/fb0 Heartbeat) */}
-          <Esp32Fb0Preview
-            config={config}
-            frame={fb0Frame}
-            fb1Frame={fb1Frame}
-            widgets={appliedWidgets}
-            bindTarget={fbBindTarget}
-            onChangeBindTarget={setFbBindTarget}
-            summary={liveSummary}
-            displayValue={effectiveDisplayValue}
-            onStepEpoch={handleStepEpoch}
-          />
+          <div className="mx-auto w-full max-w-xl">
+            <Esp32Fb0Preview
+              config={config}
+              frame={fb0Frame}
+              fb1Frame={fb1Frame}
+              widgets={appliedWidgets}
+              bindTarget={fbBindTarget}
+              onChangeBindTarget={setFbBindTarget}
+              summary={liveSummary}
+              displayValue={effectiveDisplayValue}
+              onStepEpoch={handleStepEpoch}
+            />
+          </div>
         </div>
+      )}
+
+      {/* TAB: Brand-New 5D -> 1D over Quadbit Paradigm IDE */}
+      {ideTab === 'quadbit5d' && (
+        <Quadbit5dIdePanel
+          config={config}
+          appSeed={`${appliedAppName}|${liveSummary.checksumHex}|${appliedWidgets.length}`}
+          lattice={quadbitLattice}
+          onChangeLattice={setQuadbitLattice}
+          onSendToCode={(code, mode) => onLoadInWorkbench(code, mode)}
+        />
+      )}
+
+      {/* TAB: 3D+t Narrative Development Interface across () */}
+      {ideTab === 'narrative' && (
+        <Narrative3dtView
+          input={{
+            appName: appliedAppName,
+            ideaPrompt,
+            config,
+            widgets: appliedWidgets,
+            handlers,
+            lispCode: effectiveLisp,
+            asmLines: liveSummary.asmLines,
+            cycles: logicExec.cycles,
+            heapCells: logicExec.heapCells,
+            vmOutput: logicExec.output,
+            disk: disk6nf,
+            quadbitLattice,
+            checksumHex: liveSummary.checksumHex,
+            flashFileCount: flashFiles.length,
+            fsmStateId,
+          }}
+          theme={theme}
+          onOpenStage={(stage) => setIdeTab(stage)}
+          onQuickSeedTemplate={(templateId) => {
+            const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
+            if (!tmpl) return;
+            const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
+            handleAcceptBlueprint(bp, 'narrative');
+          }}
+        />
+      )}
+
+      {/* TAB: Minecraft 3D+t over 4D Voxel IDE with 5D Physical & Tautological Resolution */}
+      {ideTab === 'voxel' && (
+        <VoxelMinecraftIdePanel
+          config={config}
+          world={voxelWorld}
+          quadbitLattice={quadbitLattice}
+          hwaStore={hwaStore}
+          ideSnapshot={liveIdeSnapshot}
+          widgets={wysiwygWidgets}
+          handlers={handlers}
+          disk6nf={disk6nf}
+          lispCode={effectiveLisp}
+          asmCode={asmCode}
+          theme={theme}
+          onChangeWorld={setVoxelWorld}
+          onSyncToQuadbit={(nextLattice) => {
+            setQuadbitLattice(nextLattice);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onCommitHwaHolon={(input) => {
+            setHwaStore((prev) => prependHwaHolon(prev, input));
+            setFb0Epoch((e) => e + 1);
+          }}
+          onOpenIdeTab={(tab) => setIdeTab(tab)}
+          onAddWidget={(widget) => {
+            const next = [...wysiwygWidgets, widget];
+            const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            setWysiwygWidgets(next);
+            setAppliedWidgets(next.map((w) => ({ ...w })));
+            setLispCode(code.lisp);
+            setAsmCode(code.asm);
+            setQtLayoutCpp(code.cpp);
+            setCustomOutOverride(null);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onUpdateWidget={(widget) => {
+            const next = wysiwygWidgets.map((w) => (w.id === widget.id ? widget : w));
+            const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            setWysiwygWidgets(next);
+            setAppliedWidgets(next.map((w) => ({ ...w })));
+            setLispCode(code.lisp);
+            setAsmCode(code.asm);
+            setQtLayoutCpp(code.cpp);
+            setCustomOutOverride(null);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onDeleteWidget={(widgetId) => {
+            const next = wysiwygWidgets.filter((w) => w.id !== widgetId);
+            const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            setWysiwygWidgets(next);
+            setAppliedWidgets(next.map((w) => ({ ...w })));
+            setHandlers((prev) => prev.filter((h) => h.widgetId !== widgetId));
+            setLispCode(code.lisp);
+            setAsmCode(code.asm);
+            setQtLayoutCpp(code.cpp);
+            setCustomOutOverride(null);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onAddHandler={(handler) => {
+            setHandlers((prev) => [...prev, handler]);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onUpdateHandler={(handler) => {
+            setHandlers((prev) => prev.map((h) => (h.id === handler.id ? handler : h)));
+            setFb0Epoch((e) => e + 1);
+          }}
+          onDeleteHandler={(handlerId) => {
+            setHandlers((prev) => prev.filter((h) => h.id !== handlerId));
+            setFb0Epoch((e) => e + 1);
+          }}
+          onChangeLispCode={(nextLisp) => {
+            setLogicMode('lisp');
+            setLispCode(nextLisp);
+            setFb0Epoch((e) => e + 1);
+          }}
+          onPutAtom={(input) => updateDisk((prev) => putAtom6nf(prev, input))}
+          onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
+          onLoadDataset={(datasetId) => updateDisk(() => createDiskFromDataset(datasetId))}
+          onApplyAiApp={handleApplyAiApp}
+        />
+      )}
+
+      {/* TAB: ESP32_CQNL_QT<T> Library, HWA := (. HWA HWA[]) & (. target (. max ())) */}
+      {ideTab === 'library' && (
+        <Esp32CqnlQtLibPanel
+          config={config}
+          appName={appliedAppName}
+          widgets={appliedWidgets}
+          hwaStore={hwaStore}
+          onSelectChip={handleChipChange}
+          onApplyMaxConfig={() => {
+            setConfig((prev) => applyMaxCapabilityConfig(prev));
+            setFb0Epoch((e) => e + 1);
+          }}
+          onPrependHolon={(input) => setHwaStore((prev) => prependHwaHolon(prev, input))}
+          onToggleMeshFlag={(field) =>
+            setHwaStore((prev) => ({
+              ...prev,
+              [field]: !prev[field],
+            }))
+          }
+          onResetHwaStore={() => setHwaStore(createSeededHwaStore(64))}
+        />
       )}
 
       {/* TAB 3: Flash Package Explorer + Pure-TS PKZIP Download */}
       {ideTab === 'package' && (
-        <div className="grid min-w-0 gap-3 lg:grid-cols-[270px_minmax(0,1fr)]">
-          <aside className="flex min-w-0 flex-col gap-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#0F141F]">
+        <div className="grid min-w-0 gap-1.5 lg:grid-cols-[248px_minmax(0,1fr)]">
+          <aside className="flex min-w-0 flex-col gap-1.5 rounded-md border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#0F141F]">
             <div className="flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                 Flash Bundle ({flashFiles.length} files)
@@ -897,14 +2250,36 @@ export function Esp32IdeView({
         </div>
       )}
 
-      {/* TAB 4: Full 8-Chapter Calculator Textbook */}
-      {ideTab === 'textbook' && (
-        <CalcTextbookPanel
-          completedChapterIds={completedChapterIds}
-          onToggleChapterRead={onToggleChapterRead}
-          onLoadInIde={handleLoadFromTextbook}
+      {/* ESP32-S3 IDE Teaching Guide (8 Studio Labs + Syllabus + Safety Sheet) */}
+      {ideTab === 'guide' && (
+        <Esp32GuidePanel
+          completedGuideLabIds={completedGuideLabIds}
+          completedGuideSteps={completedGuideSteps}
+          onToggleGuideLab={onToggleGuideLab}
+          onToggleGuideStep={onToggleGuideStep}
+          onJumpToIdeTab={handleJumpFromGuide}
+          onOpenBookChapter={onOpenBookChapter}
         />
       )}
-    </main>
+      </main>
+
+      {projectModalTab && (
+        <Esp32ProjectModal
+          initialTab={projectModalTab}
+          currentAppName={wysiwygAppName || napkinDoc.title || 'ESP32 Project'}
+          serialBaud={config.serialBaud}
+          savedProjects={savedProjects}
+          onClose={() => setProjectModalTab(null)}
+          onSaveProject={handleSaveProject}
+          onLoadProject={handleLoadProject}
+          onDuplicateProject={(id) => setSavedProjects(duplicateProjectInStore(id).projects)}
+          onDeleteProject={(id) => setSavedProjects(deleteProjectFromStore(id))}
+          onExportBundle={handleExportProjectBundle}
+          onImportBundle={handleImportProjectBundle}
+        />
+      )}
+    </div>
   );
 }
+
+

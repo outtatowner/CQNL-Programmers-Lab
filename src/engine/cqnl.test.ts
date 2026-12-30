@@ -169,3 +169,5 @@ test('compiles and executes the &*==*& · self[] Lisp preset in the VM', () => {
   assert.ok(final.globals['SELF_WITNESS'], 'Expected SELF_WITNESS binding');
   assert.ok(final.globals['SELF_MESH'], 'Expected SELF_MESH binding');
 });
+
+

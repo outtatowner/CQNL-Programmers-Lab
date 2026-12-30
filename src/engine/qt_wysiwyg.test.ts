@@ -16,10 +16,10 @@ import {
 import { compileLispToAsm } from './lisp';
 import { assemble, createInitialVMState, runVM } from './vm';
 
-test('QT_ELEMENT_CATALOG defines exactly 7 typed Qt<T> elements', () => {
-  assert.equal(QT_ELEMENT_CATALOG.length, 7);
+test('QT_ELEMENT_CATALOG defines all 56 typed mocless Qt<T> elements including core UI, network, and hardware bindings', () => {
+  assert.equal(QT_ELEMENT_CATALOG.length, 56);
   const classes = new Set(QT_ELEMENT_CATALOG.map((item) => item.qtClass));
-  assert.deepEqual(classes, new Set([
+  for (const core of [
     'QLabel',
     'QLineEdit',
     'QLCDNumber',
@@ -27,7 +27,21 @@ test('QT_ELEMENT_CATALOG defines exactly 7 typed Qt<T> elements', () => {
     'QSlider',
     'QCheckBox',
     'QProgressBar',
-  ]));
+    'QDial',
+    'QComboBox',
+    'QTabWidget',
+    'QTableWidget',
+    'QStatusBar',
+    'QMessageBox',
+    'QWiFiClient',
+    'QHttpRequest',
+    'QWebSocket',
+    'QMqttClient',
+    'QBleGatt',
+    'QMeshPeer',
+  ] as const) {
+    assert.ok(classes.has(core), `missing ${core}`);
+  }
 });
 
 test('nextUniqueWidgetId never collides after deletion or starting from () Blank', () => {
@@ -74,7 +88,13 @@ test('clampWidgetToScreen keeps widgets strictly inside display bounds', () => {
 });
 
 test('defaultWysiwygWidgets fits every screen profile cleanly', () => {
-  const profiles: Esp32DisplayProfile[] = ['st7789_240', 'ili9341_320', 'ssd1306_128'];
+  const profiles: Esp32DisplayProfile[] = [
+    'st7789_240',
+    'ili9341_320',
+    'ssd1306_128',
+    'gc9a01_240',
+    'sh8601_466',
+  ];
   for (const profile of profiles) {
     const meta = getEsp32Profile(profile);
     const widgets = defaultWysiwygWidgets(profile, 'calculator');
@@ -151,3 +171,5 @@ test('evaluateQtButtonAction dispatches calculator keys and runs custom Lisp act
     assert.deepEqual(custom.output, ['123']);
   }
 });
+
+

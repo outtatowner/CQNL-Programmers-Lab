@@ -11,7 +11,8 @@ import { loadPreferences, savePreferences } from './engine/storage';
 import { assemble, createInitialVMState, runVM, stepBackVM, stepVM } from './engine/vm';
 import type { AssembledProgram, CompileError, ExampleProgram, ReplEntry, VMState } from './engine/types';
 import { AssemblyPane } from './components/AssemblyPane';
-import { Esp32IdeView } from './components/Esp32IdeView';
+import { BookView } from './components/BookView';
+import { Esp32IdeView, type IdeTab } from './components/Esp32IdeView';
 import { ExamplesView } from './components/ExamplesView';
 import { Fb0HwaView } from './components/Fb0HwaView';
 import { InstructionSetView } from './components/InstructionSetView';
@@ -21,6 +22,7 @@ import { MemoryView } from './components/MemoryView';
 import { SelfLandingView } from './components/SelfLandingView';
 import { SourcePane } from './components/SourcePane';
 import { TopBar, type ActiveTab } from './components/TopBar';
+import { OfflineIndicator } from './components/PWAInstallButton';
 
 type RunSpeed = 'instant' | 'fast' | 'slow';
 
@@ -30,7 +32,25 @@ export default function App() {
   const saved = useMemo(() => loadPreferences(), []);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(saved.theme === 'dark' ? 'dark' : 'light');
-  const [activeTab, setActiveTab] = useState<ActiveTab>('landing');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    if (typeof window === 'undefined') return 'esp32ide';
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') return 'esp32ide';
+    const req = params.get('tab');
+    if (req === 'landing' || req === 'workbench' || req === 'book' || req === 'lab' || req === 'esp32ide' || req === 'fb0' || req === 'memory' || req === 'instructions' || req === 'examples') {
+      return req;
+    }
+    return 'esp32ide';
+  });
+  const [ideInitialTab, setIdeInitialTab] = useState<IdeTab>(() => {
+    if (typeof window === 'undefined') return 'studio';
+    const params = new URLSearchParams(window.location.search);
+    const ide = params.get('ide') as IdeTab | null;
+    const valid: IdeTab[] = ['studio', 'voxel', 'quadbit5d', 'narrative', 'sketch', 'hwa', 'tensor', 'idea', 'kit', 'wysiwyg', 'handlers', 'logic', 'debug', 'trace', 'http', 'datastore', 'library', 'package', 'guide'];
+    return ide && valid.includes(ide) ? ide : 'studio';
+  });
+  const [ideMountKey, setIdeMountKey] = useState<number>(0);
+  const [bookChapterId, setBookChapterId] = useState<string | undefined>(undefined);
   const [activeExampleId, setActiveExampleId] = useState<string>(saved.activeExampleId ?? DEFAULT_EXAMPLE.id);
   const [mode, setMode] = useState<'lisp' | 'asm'>(saved.mode === 'asm' ? 'asm' : DEFAULT_EXAMPLE.mode);
   const [code, setCode] = useState<string>(saved.code ?? DEFAULT_EXAMPLE.code);
@@ -44,8 +64,14 @@ export default function App() {
   const [completedChapterIds, setCompletedChapterIds] = useState<string[]>(
     saved.completedChapterIds ?? []
   );
-  const [calcTextbookReadIds, setCalcTextbookReadIds] = useState<string[]>(
+  const [calcTextbookReadIds] = useState<string[]>(
     saved.calcTextbookReadIds ?? []
+  );
+  const [completedGuideLabIds, setCompletedGuideLabIds] = useState<string[]>(
+    saved.completedGuideLabIds ?? []
+  );
+  const [completedGuideSteps, setCompletedGuideSteps] = useState<Record<string, string[]>>(
+    saved.completedGuideSteps ?? {}
   );
   const [isRunning, setIsRunning] = useState(false);
 
@@ -64,8 +90,20 @@ export default function App() {
       completedLessonIds,
       completedChapterIds,
       calcTextbookReadIds,
+      completedGuideLabIds,
+      completedGuideSteps,
     });
-  }, [theme, activeExampleId, mode, code, completedLessonIds, completedChapterIds, calcTextbookReadIds]);
+  }, [
+    theme,
+    activeExampleId,
+    mode,
+    code,
+    completedLessonIds,
+    completedChapterIds,
+    calcTextbookReadIds,
+    completedGuideLabIds,
+    completedGuideSteps,
+  ]);
 
   const handleCompleteLesson = useCallback((lessonId: string) => {
     setCompletedLessonIds((prev) => (prev.includes(lessonId) ? prev : [...prev, lessonId]));
@@ -77,10 +115,31 @@ export default function App() {
     );
   }, []);
 
-  const handleToggleCalcChapterRead = useCallback((chapterId: string) => {
-    setCalcTextbookReadIds((prev) =>
-      prev.includes(chapterId) ? prev.filter((id) => id !== chapterId) : [...prev, chapterId]
+  const handleToggleGuideLab = useCallback((labId: string) => {
+    setCompletedGuideLabIds((prev) =>
+      prev.includes(labId) ? prev.filter((id) => id !== labId) : [...prev, labId]
     );
+  }, []);
+
+  const handleToggleGuideStep = useCallback((labId: string, stepKey: string) => {
+    setCompletedGuideSteps((prev) => {
+      const current = prev[labId] ?? [];
+      const next = current.includes(stepKey)
+        ? current.filter((k) => k !== stepKey)
+        : [...current, stepKey];
+      return { ...prev, [labId]: next };
+    });
+  }, []);
+
+  const handleOpenIdeAtTab = useCallback((tab: IdeTab) => {
+    setIdeInitialTab(tab);
+    setIdeMountKey((k) => k + 1);
+    setActiveTab('esp32ide');
+  }, []);
+
+  const handleOpenBookChapter = useCallback((chapterId?: string) => {
+    if (chapterId) setBookChapterId(chapterId);
+    setActiveTab('book');
   }, []);
 
   // Compile & assemble deterministically whenever source or mode changes
@@ -321,6 +380,27 @@ export default function App() {
     );
   }
 
+  if (activeTab === 'esp32ide') {
+    return (
+      <>
+        <Esp32IdeView
+          key={ideMountKey}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          initialIdeTab={ideInitialTab}
+          onNavigate={(tab) => setActiveTab(tab)}
+          onOpenBookChapter={handleOpenBookChapter}
+          completedGuideLabIds={completedGuideLabIds}
+          completedGuideSteps={completedGuideSteps}
+          onToggleGuideLab={handleToggleGuideLab}
+          onToggleGuideStep={handleToggleGuideStep}
+          onLoadInWorkbench={handleLoadInWorkbench}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-[#F7F8FA] text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
       <TopBar
@@ -478,6 +558,19 @@ export default function App() {
         </main>
       )}
 
+      {activeTab === 'book' && (
+        <BookView
+          completedChapterIds={completedChapterIds}
+          legacyCalcReadIds={calcTextbookReadIds}
+          initialChapterId={bookChapterId}
+          onToggleChapterRead={handleToggleChapterRead}
+          onOpenIdeAtTab={handleOpenIdeAtTab}
+          onOpenWorkbench={handleLoadInWorkbench}
+          onOpenLab={() => setActiveTab('lab')}
+          onOpenFb0={() => setActiveTab('fb0')}
+        />
+      )}
+
       {activeTab === 'lab' && (
         <main className="flex-1">
           <LabView
@@ -488,20 +581,9 @@ export default function App() {
             completedChapterIds={completedChapterIds}
             onToggleChapterRead={handleToggleChapterRead}
             onLoadInWorkbench={handleLoadInWorkbench}
+            onOpenBook={() => setActiveTab('book')}
           />
         </main>
-      )}
-
-      {activeTab === 'esp32ide' && (
-        <div className="flex-1">
-          <Esp32IdeView
-            theme={theme}
-            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            completedChapterIds={calcTextbookReadIds}
-            onToggleChapterRead={handleToggleCalcChapterRead}
-            onLoadInWorkbench={handleLoadInWorkbench}
-          />
-        </div>
       )}
 
       {activeTab === 'fb0' && (
@@ -531,6 +613,9 @@ export default function App() {
           <ExamplesView activeExampleId={activeExampleId} onLoadExample={handleLoadExample} />
         </main>
       )}
+      <OfflineIndicator />
     </div>
   );
 }
+
+

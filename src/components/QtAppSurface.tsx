@@ -1,13 +1,26 @@
 import { useState } from 'react';
 import { getEsp32Profile, type Esp32BoardConfig } from '../engine/esp32s3';
+import {
+  getHandlersForWidget,
+  type HandlerEventType,
+  type QtLispHandler,
+} from '../engine/lisp_handlers';
 import { evaluateQtButtonAction } from '../engine/qt_fb1';
-import type { QtAccentColor, QtCanvasWidget } from '../engine/qt_wysiwyg';
+import {
+  VIRTUAL_VERB_LABELS,
+  getVirtualProfileForWidget,
+  type VirtualInteractionVerb,
+} from '../engine/sensor_handlers';
+import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
 import type { CalcOp } from '../engine/ui_hwa';
+import { QtWidgetFace } from './QtWidgetRenderer';
 
 interface QtAppSurfaceProps {
   config: Esp32BoardConfig;
   appName: string;
   widgets: QtCanvasWidget[];
+  handlers?: QtLispHandler[];
+  fsmStateId?: string;
   displayValue: string;
   lastTrace: string;
   onCalcDigit: (digit: string) => void;
@@ -17,30 +30,16 @@ interface QtAppSurfaceProps {
   onCalcEquals: () => void;
   onCustomLispEval: (expr: string, output: string[], error: string | null) => void;
   onUpdateWidgetValue?: (id: string, value: string) => void;
+  onTriggerWidgetEvent?: (widgetId: string, event: HandlerEventType) => boolean;
+  onSimulateVirtualStep?: (widgetId: string, verb?: VirtualInteractionVerb) => string | null;
 }
-
-const ACCENT_BTN: Record<QtAccentColor, string> = {
-  sky: 'bg-sky-600 text-white hover:bg-sky-500',
-  emerald: 'bg-emerald-600 text-white hover:bg-emerald-500',
-  violet: 'bg-violet-600 text-white hover:bg-violet-500',
-  amber: 'bg-amber-500 text-slate-950 hover:bg-amber-400',
-  rose: 'bg-rose-600 text-white hover:bg-rose-500',
-  slate: 'bg-slate-800 text-slate-100 hover:bg-slate-700',
-};
-
-const ACCENT_BAR: Record<QtAccentColor, string> = {
-  sky: 'bg-sky-500',
-  emerald: 'bg-emerald-500',
-  violet: 'bg-violet-500',
-  amber: 'bg-amber-400',
-  rose: 'bg-rose-500',
-  slate: 'bg-slate-400',
-};
 
 export function QtAppSurface({
   config,
   appName,
   widgets,
+  handlers = [],
+  fsmStateId,
   displayValue,
   lastTrace,
   onCalcDigit,
@@ -50,11 +49,12 @@ export function QtAppSurface({
   onCalcEquals,
   onCustomLispEval,
   onUpdateWidgetValue,
+  onTriggerWidgetEvent,
+  onSimulateVirtualStep,
 }: QtAppSurfaceProps) {
   const meta = getEsp32Profile(config.profile);
   const screenW = meta.hasScreen ? meta.width : 240;
   const screenH = meta.hasScreen ? meta.height : 240;
-  const [localValues, setLocalValues] = useState<Record<string, string>>({});
   const [lastAction, setLastAction] = useState<string>('');
 
   // Fit inside the 310px left rail cleanly while keeping true aspect ratio
@@ -62,39 +62,60 @@ export function QtAppSurface({
   const scale = targetW / screenW;
   const stageH = Math.round(screenH * scale);
 
-  const getVal = (w: QtCanvasWidget) => localValues[w.id] ?? w.value;
+  const handleSetVal = (w: QtCanvasWidget, nextVal: string) => {
+    onUpdateWidgetValue?.(w.id, nextVal);
+    const ev: HandlerEventType =
+      w.qtClass === 'QCheckBox' || w.qtClass === 'QRadioButton' ? 'onToggle' : 'onChange';
+    const fired = onTriggerWidgetEvent?.(w.id, ev) ?? false;
+    setLastAction(fired ? `#${w.id}.${ev} (${nextVal})` : `${w.id} = ${nextVal}`);
+  };
 
-  const handleSetVal = (id: string, nextVal: string) => {
-    setLocalValues((prev) => ({ ...prev, [id]: nextVal }));
-    onUpdateWidgetValue?.(id, nextVal);
+  const handleWidgetClick = (w: QtCanvasWidget) => {
+    const vProfile = getVirtualProfileForWidget(w);
+    if (vProfile && onSimulateVirtualStep) {
+      const trace = onSimulateVirtualStep(w.id, vProfile.defaultVerb);
+      if (trace) {
+        setLastAction(trace);
+        return;
+      }
+    }
+    const fired = onTriggerWidgetEvent?.(w.id, 'onClick') ?? false;
+    if (fired) {
+      setLastAction(`#${w.id}.onClick fired`);
+    }
   };
 
   const handleButtonClick = (w: QtCanvasWidget) => {
+    const fired = onTriggerWidgetEvent?.(w.id, 'onClick') ?? false;
     const intent = evaluateQtButtonAction(w.action, w.label);
     if (intent.kind === 'digit') {
-      setLastAction(`digit ${intent.digit}`);
+      setLastAction(fired ? `#${w.id}.onClick · digit ${intent.digit}` : `digit ${intent.digit}`);
       onCalcDigit(intent.digit);
     } else if (intent.kind === 'op') {
-      setLastAction(`op ${intent.op}`);
+      setLastAction(fired ? `#${w.id}.onClick · op ${intent.op}` : `op ${intent.op}`);
       onCalcOp(intent.op);
     } else if (intent.kind === 'clear') {
-      setLastAction('reset 0');
+      setLastAction(fired ? `#${w.id}.onClick · reset 0` : 'reset 0');
       onCalcClear();
     } else if (intent.kind === 'neg') {
       setLastAction('negate');
       onCalcNeg();
     } else if (intent.kind === 'equals') {
-      setLastAction('eval =');
+      setLastAction(fired ? `#${w.id}.onClick · eval =` : 'eval =');
       onCalcEquals();
     } else if (intent.kind === 'lisp') {
-      setLastAction(
-        intent.error
-          ? `ERR: ${intent.error}`
-          : `${w.action} => ${intent.output.join(' · ') || 'ok'}`
-      );
-      onCustomLispEval(intent.expr, intent.output, intent.error);
+      if (!fired) {
+        setLastAction(
+          intent.error
+            ? `ERR: ${intent.error}`
+            : `${w.action} => ${intent.output.join(' · ') || 'ok'}`
+        );
+        onCustomLispEval(intent.expr, intent.output, intent.error);
+      } else {
+        setLastAction(`#${w.id}.onClick fired`);
+      }
     } else {
-      setLastAction(`clicked ${w.label}`);
+      setLastAction(fired ? `#${w.id}.onClick fired` : `clicked ${w.label}`);
     }
   };
 
@@ -107,6 +128,7 @@ export function QtAppSurface({
           </h2>
           <p className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
             {appName} · {widgets.length} Qt&lt;T&gt;
+            {fsmStateId ? ` · ${fsmStateId}` : ''}
           </p>
         </div>
         <span className="shrink-0 font-mono text-[11px] text-sky-600 dark:text-sky-400">
@@ -118,23 +140,29 @@ export function QtAppSurface({
       <div className="flex justify-center rounded-lg border-2 border-slate-700 bg-slate-950 p-2">
         <div
           style={{ width: targetW, height: stageH }}
-          className={`relative overflow-hidden rounded-xs ${
-            config.profile === 'ssd1306_128' ? 'bg-[#031117]' : 'bg-[#060E1A]'
-          }`}
+          className={`relative overflow-hidden ${
+            meta.shape === 'round'
+              ? 'rounded-full ring-2 ring-slate-600/80 shadow-inner'
+              : 'rounded-xs'
+          } ${config.profile === 'ssd1306_128' ? 'bg-[#031117]' : 'bg-[#060E1A]'}`}
         >
+          {meta.shape === 'round' && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-[6%] rounded-full border border-dashed border-sky-400/25"
+            />
+          )}
           {widgets.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center px-3 text-center font-mono text-[11px] text-slate-400">
               <span>Empty () canvas</span>
               <span className="mt-1 text-[10px] text-slate-500">
-                Add Qt&lt;T&gt; widgets in WYSIWYG and Apply.
+                Add Qt&lt;T&gt; widgets in Stage 2 and Apply.
               </span>
             </div>
           ) : (
             widgets.map((w) => {
-              const rawVal = getVal(w);
-              const valPct = Math.max(0, Math.min(100, Number.parseInt(rawVal, 10) || 40));
-              const isChecked = rawVal !== 'false' && rawVal !== '0';
-
+              const attached = getHandlersForWidget(handlers, w.id);
+              const clickHandler = attached.find((h) => h.event === 'onClick');
               return (
                 <div
                   key={w.id}
@@ -146,84 +174,46 @@ export function QtAppSurface({
                   }}
                   className="absolute overflow-hidden"
                 >
-                  {w.qtClass === 'QLabel' && (
-                    <div className="flex h-full w-full items-center truncate px-1 font-mono text-[10px] font-medium text-sky-200">
-                      {rawVal || w.label}
-                    </div>
+                  <QtWidgetFace
+                    widget={w}
+                    displayValue={displayValue}
+                    interactive
+                    compact={config.profile === 'ssd1306_128'}
+                    lastTrace={lastTrace}
+                    hasClickHandler={Boolean(clickHandler)}
+                    clickHandlerLabel={
+                      clickHandler
+                        ? `#${w.id}.onClick → ${clickHandler.targetState} (${clickHandler.label})`
+                        : undefined
+                    }
+                    onButtonClick={() => handleButtonClick(w)}
+                    onWidgetClick={() => handleWidgetClick(w)}
+                    onValueChange={(val) => handleSetVal(w, val)}
+                  />
+                  {attached.length > 0 && (
+                    <span
+                      title={`${attached.map((h) => h.event).join(', ')} handler attached`}
+                      className="pointer-events-none absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-xs"
+                    />
                   )}
-
-                  {w.qtClass === 'QLineEdit' && (
-                    <div className="flex h-full w-full items-center justify-end rounded-xs border border-slate-700 bg-slate-900 px-1.5 font-mono text-[11px] font-semibold text-white tabular-nums">
-                      {displayValue}
-                    </div>
-                  )}
-
-                  {w.qtClass === 'QLCDNumber' && (
-                    <div className="flex h-full w-full flex-col justify-center rounded-xs border border-slate-800 bg-[#040911] px-2 text-right">
-                      <span className="truncate font-mono text-[9px] text-sky-400/80">
-                        {lastTrace}
-                      </span>
-                      <span className="truncate font-mono text-lg leading-tight font-bold text-emerald-300 tabular-nums">
-                        {displayValue}
-                      </span>
-                    </div>
-                  )}
-
-                  {w.qtClass === 'QPushButton' && (
-                    <button
-                      type="button"
-                      onClick={() => handleButtonClick(w)}
-                      title={w.action ? `${w.label} → ${w.action}` : w.label}
-                      className={`flex h-full w-full items-center justify-center rounded-xs border border-white/10 font-mono text-[11px] font-semibold transition-colors ${ACCENT_BTN[w.color]}`}
-                    >
-                      <span className="truncate px-0.5">{w.label}</span>
-                    </button>
-                  )}
-
-                  {w.qtClass === 'QSlider' && (
-                    <label className="flex h-full w-full items-center gap-1 rounded-xs bg-slate-900/90 px-1.5">
-                      <span className="shrink-0 truncate font-mono text-[9px] text-slate-300 max-w-[44%]">
-                        {w.label}
-                      </span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={valPct}
-                        onChange={(e) => handleSetVal(w.id, e.target.value)}
-                        className="h-1 min-w-0 flex-1 accent-sky-400"
-                      />
-                    </label>
-                  )}
-
-                  {w.qtClass === 'QCheckBox' && (
-                    <button
-                      type="button"
-                      onClick={() => handleSetVal(w.id, isChecked ? 'false' : 'true')}
-                      className="flex h-full w-full items-center gap-1.5 rounded-xs bg-slate-900/80 px-1.5 text-left font-mono text-[9px] text-slate-200"
-                    >
-                      <span
-                        className={`inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-xs text-[8px] font-bold ${
-                          isChecked ? 'bg-emerald-500 text-slate-950' : 'border border-slate-500'
-                        }`}
+                  {(() => {
+                    const vp = getVirtualProfileForWidget(w);
+                    if (!vp || !onSimulateVirtualStep) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const trace = onSimulateVirtualStep(w.id, vp.defaultVerb);
+                          if (trace) setLastAction(trace);
+                        }}
+                        title={`Virtual ${vp.defaultVerb} on #${w.id}`}
+                        className="absolute right-0.5 bottom-0.5 rounded bg-slate-950/85 px-1 py-0 font-mono text-[7px] font-semibold uppercase tracking-tight text-emerald-300 ring-1 ring-emerald-400/50 hover:bg-emerald-500/30"
                       >
-                        {isChecked ? '✓' : ''}
-                      </span>
-                      <span className="truncate">{w.label}</span>
-                    </button>
-                  )}
-
-                  {w.qtClass === 'QProgressBar' && (
-                    <div className="relative flex h-full w-full items-center rounded-xs border border-slate-700 bg-slate-900 p-0.5">
-                      <div
-                        className={`h-full rounded-xs transition-all ${ACCENT_BAR[w.color]}`}
-                        style={{ width: `${valPct}%` }}
-                      />
-                      <span className="absolute inset-0 flex items-center justify-center font-mono text-[8px] font-bold text-white drop-shadow">
-                        {w.label} {valPct}%
-                      </span>
-                    </div>
-                  )}
+                        {VIRTUAL_VERB_LABELS[vp.defaultVerb]}
+                      </button>
+                    );
+                  })()}
                 </div>
               );
             })
@@ -241,3 +231,4 @@ export function QtAppSurface({
     </section>
   );
 }
+

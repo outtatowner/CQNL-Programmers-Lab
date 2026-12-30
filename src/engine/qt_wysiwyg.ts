@@ -9,20 +9,78 @@
 
 import { compileLispToAsm } from './lisp';
 import { getEsp32Profile, type Esp32DisplayProfile } from './esp32s3';
+import type { QtElementCategory } from './qt_mocless';
 
 export type QtElementClass =
+  // Classic core 7
   | 'QLabel'
   | 'QLineEdit'
   | 'QPushButton'
   | 'QSlider'
   | 'QCheckBox'
   | 'QLCDNumber'
-  | 'QProgressBar';
+  | 'QProgressBar'
+  // Extended Display
+  | 'QFrame'
+  | 'QPixmap'
+  // Extended Input
+  | 'QToolButton'
+  | 'QRadioButton'
+  | 'QDial'
+  | 'QSpinBox'
+  | 'QDoubleSpinBox'
+  | 'QComboBox'
+  | 'QTextEdit'
+  | 'QDateTimeEdit'
+  // Containers & Layouts
+  | 'QGroupBox'
+  | 'QTabWidget'
+  | 'QScrollArea'
+  | 'QSplitter'
+  | 'QStackedWidget'
+  | 'QListWidget'
+  | 'QTableWidget'
+  | 'QVBoxLayout'
+  | 'QHBoxLayout'
+  | 'QGridLayout'
+  // Chrome & Feedback
+  | 'QStatusBar'
+  | 'QMenuBar'
+  | 'QToolBar'
+  | 'QDialog'
+  | 'QMessageBox'
+  // Hardware Sensors, Displays, Actuators, Audio & ICs (18)
+  | 'QUltrasonicSensor'
+  | 'QThermistorSensor'
+  | 'QPhotoresistorSensor'
+  | 'QJoystickInput'
+  | 'QPotentiometerDial'
+  | 'QHardwareButton'
+  | 'QLcd1602Display'
+  | 'QSevenSegDisplay'
+  | 'QLedBarGraph'
+  | 'QRgbLedIndicator'
+  | 'QStatusLed'
+  | 'QSpiTftDisplay'
+  | 'QOled128x64Display'
+  | 'QServoGauge'
+  | 'QDcMotorDrive'
+  | 'QBuzzerOutput'
+  | 'QShiftReg74hc595'
+  | 'QCameraModule'
+  // Networking Qt<T> objects (6)
+  | 'QWiFiClient'
+  | 'QHttpRequest'
+  | 'QWebSocket'
+  | 'QMqttClient'
+  | 'QBleGatt'
+  | 'QMeshPeer';
 
 export type QtAccentColor = 'sky' | 'emerald' | 'violet' | 'amber' | 'rose' | 'slate';
 
 export interface QtElementCatalogItem {
   qtClass: QtElementClass;
+  category: QtElementCategory;
   lispKind: 'label' | 'display' | 'button' | 'slider' | 'toggle';
   shortLabel: string;
   description: string;
@@ -35,90 +93,73 @@ export interface QtElementCatalogItem {
 }
 
 export const QT_ELEMENT_CATALOG: ReadonlyArray<QtElementCatalogItem> = [
-  {
-    qtClass: 'QLabel',
-    lispKind: 'label',
-    shortLabel: 'QLabel',
-    description: 'Static or bound text caption.',
-    defaultW: 112,
-    defaultH: 20,
-    defaultLabel: 'Title',
-    defaultAction: '',
-    defaultValue: '4dOS Ready',
-    defaultColor: 'slate',
-  },
-  {
-    qtClass: 'QLineEdit',
-    lispKind: 'display',
-    shortLabel: 'QLineEdit',
-    description: 'Single-line output / display field.',
-    defaultW: 160,
-    defaultH: 32,
-    defaultLabel: 'Display',
-    defaultAction: '(emit cur)',
-    defaultValue: '42',
-    defaultColor: 'sky',
-  },
-  {
-    qtClass: 'QLCDNumber',
-    lispKind: 'display',
-    shortLabel: 'QLCDNumber',
-    description: 'High-contrast numeric readout.',
-    defaultW: 120,
-    defaultH: 36,
-    defaultLabel: 'Readout',
-    defaultAction: '(emit val)',
-    defaultValue: '42',
-    defaultColor: 'emerald',
-  },
-  {
-    qtClass: 'QPushButton',
-    lispKind: 'button',
-    shortLabel: 'QPushButton',
-    description: 'Interactive button emitting Lisp action.',
-    defaultW: 52,
-    defaultH: 28,
-    defaultLabel: 'Run',
-    defaultAction: '(+ 6 7)',
-    defaultValue: '',
-    defaultColor: 'sky',
-  },
-  {
-    qtClass: 'QSlider',
-    lispKind: 'slider',
-    shortLabel: 'QSlider',
-    description: 'BAN3-bounded horizontal value slider.',
-    defaultW: 128,
-    defaultH: 24,
-    defaultLabel: 'Gain',
-    defaultAction: '(clamp v ban3)',
-    defaultValue: '64',
-    defaultColor: 'violet',
-  },
-  {
-    qtClass: 'QCheckBox',
-    lispKind: 'toggle',
-    shortLabel: 'QCheckBox',
-    description: 'Boolean toggle or guard switch.',
-    defaultW: 108,
-    defaultH: 22,
-    defaultLabel: 'BAN3 Guard',
-    defaultAction: '(toggle guard)',
-    defaultValue: 'true',
-    defaultColor: 'emerald',
-  },
-  {
-    qtClass: 'QProgressBar',
-    lispKind: 'display',
-    shortLabel: 'QProgressBar',
-    description: 'Meter bar for DMA or value level.',
-    defaultW: 136,
-    defaultH: 18,
-    defaultLabel: 'SRAM',
-    defaultAction: '',
-    defaultValue: '48',
-    defaultColor: 'amber',
-  },
+  // Display
+  { qtClass: 'QLabel', category: 'display', lispKind: 'label', shortLabel: 'QLabel', description: 'Static or bound text caption.', defaultW: 112, defaultH: 20, defaultLabel: 'Title', defaultAction: '', defaultValue: '4dOS Ready', defaultColor: 'slate' },
+  { qtClass: 'QLineEdit', category: 'display', lispKind: 'display', shortLabel: 'QLineEdit', description: 'Single-line output / display field.', defaultW: 160, defaultH: 32, defaultLabel: 'Display', defaultAction: '(emit cur)', defaultValue: '42', defaultColor: 'sky' },
+  { qtClass: 'QLCDNumber', category: 'display', lispKind: 'display', shortLabel: 'QLCDNumber', description: 'High-contrast numeric readout.', defaultW: 120, defaultH: 36, defaultLabel: 'Readout', defaultAction: '(emit val)', defaultValue: '42', defaultColor: 'emerald' },
+  { qtClass: 'QProgressBar', category: 'display', lispKind: 'display', shortLabel: 'QProgressBar', description: 'Meter bar for DMA or value level.', defaultW: 136, defaultH: 18, defaultLabel: 'SRAM', defaultAction: '', defaultValue: '48', defaultColor: 'amber' },
+  { qtClass: 'QFrame', category: 'display', lispKind: 'label', shortLabel: 'QFrame', description: 'Structural border or divider rule.', defaultW: 140, defaultH: 20, defaultLabel: 'Divider', defaultAction: '', defaultValue: 'Rule', defaultColor: 'slate' },
+  { qtClass: 'QPixmap', category: 'display', lispKind: 'display', shortLabel: 'QPixmap', description: 'Embedded /dev/fb0 bitmap surface.', defaultW: 88, defaultH: 56, defaultLabel: 'fb0 View', defaultAction: '', defaultValue: 'FB0', defaultColor: 'sky' },
+
+  // Input
+  { qtClass: 'QPushButton', category: 'input', lispKind: 'button', shortLabel: 'QPushButton', description: 'Interactive button emitting Lisp action.', defaultW: 52, defaultH: 28, defaultLabel: 'Run', defaultAction: '(+ 6 7)', defaultValue: '', defaultColor: 'sky' },
+  { qtClass: 'QToolButton', category: 'input', lispKind: 'button', shortLabel: 'QToolButton', description: 'Compact icon or command button.', defaultW: 48, defaultH: 26, defaultLabel: 'Tool', defaultAction: '(+ 1 1)', defaultValue: '', defaultColor: 'violet' },
+  { qtClass: 'QCheckBox', category: 'input', lispKind: 'toggle', shortLabel: 'QCheckBox', description: 'Boolean toggle or guard switch.', defaultW: 108, defaultH: 22, defaultLabel: 'BAN3 Guard', defaultAction: '(toggle guard)', defaultValue: 'true', defaultColor: 'emerald' },
+  { qtClass: 'QRadioButton', category: 'input', lispKind: 'toggle', shortLabel: 'QRadioButton', description: 'Exclusive radio option selector.', defaultW: 112, defaultH: 22, defaultLabel: 'Mode A', defaultAction: '(toggle mode)', defaultValue: 'true', defaultColor: 'sky' },
+  { qtClass: 'QSlider', category: 'input', lispKind: 'slider', shortLabel: 'QSlider', description: 'BAN3-bounded horizontal value slider.', defaultW: 128, defaultH: 24, defaultLabel: 'Gain', defaultAction: '(clamp v ban3)', defaultValue: '64', defaultColor: 'violet' },
+  { qtClass: 'QDial', category: 'input', lispKind: 'slider', shortLabel: 'QDial', description: 'Rotary setpoint dial control.', defaultW: 68, defaultH: 56, defaultLabel: 'Dial', defaultAction: '(emit 64)', defaultValue: '64', defaultColor: 'amber' },
+  { qtClass: 'QSpinBox', category: 'input', lispKind: 'slider', shortLabel: 'QSpinBox', description: 'Stepped integer numeric input.', defaultW: 96, defaultH: 26, defaultLabel: 'Step', defaultAction: '(emit 22)', defaultValue: '22', defaultColor: 'sky' },
+  { qtClass: 'QDoubleSpinBox', category: 'input', lispKind: 'slider', shortLabel: 'QDoubleSpinBox', description: 'Q16.16 fixed-point decimal stepper.', defaultW: 112, defaultH: 26, defaultLabel: 'Scale', defaultAction: '(emit 1)', defaultValue: '1.25', defaultColor: 'violet' },
+  { qtClass: 'QComboBox', category: 'input', lispKind: 'toggle', shortLabel: 'QComboBox', description: 'Compact dropdown mode picker.', defaultW: 120, defaultH: 26, defaultLabel: 'Profile', defaultAction: '', defaultValue: 'Auto · Eco', defaultColor: 'sky' },
+  { qtClass: 'QTextEdit', category: 'input', lispKind: 'display', shortLabel: 'QTextEdit', description: 'Multi-line text or log output box.', defaultW: 148, defaultH: 52, defaultLabel: 'Notes', defaultAction: '', defaultValue: 'Log ready\nCRC nominal', defaultColor: 'slate' },
+  { qtClass: 'QDateTimeEdit', category: 'input', lispKind: 'display', shortLabel: 'QDateTimeEdit', description: 'Epoch / clock timestamp field.', defaultW: 132, defaultH: 26, defaultLabel: 'Epoch', defaultAction: '', defaultValue: '00:01:30', defaultColor: 'sky' },
+
+  // Containers & Layouts
+  { qtClass: 'QGroupBox', category: 'container', lispKind: 'label', shortLabel: 'QGroupBox', description: 'Titled container panel frame.', defaultW: 168, defaultH: 92, defaultLabel: 'Panel', defaultAction: '', defaultValue: '', defaultColor: 'slate' },
+  { qtClass: 'QTabWidget', category: 'container', lispKind: 'toggle', shortLabel: 'QTabWidget', description: 'Multi-tab page switcher header.', defaultW: 168, defaultH: 26, defaultLabel: 'Tabs', defaultAction: '', defaultValue: 'Main | Log | IO', defaultColor: 'violet' },
+  { qtClass: 'QScrollArea', category: 'container', lispKind: 'display', shortLabel: 'QScrollArea', description: 'Scrollable viewport region.', defaultW: 156, defaultH: 64, defaultLabel: 'Scroll', defaultAction: '', defaultValue: 'Viewport content', defaultColor: 'slate' },
+  { qtClass: 'QSplitter', category: 'container', lispKind: 'label', shortLabel: 'QSplitter', description: 'Resizable dual-pane split view.', defaultW: 156, defaultH: 52, defaultLabel: 'Split', defaultAction: '', defaultValue: 'A | B', defaultColor: 'slate' },
+  { qtClass: 'QStackedWidget', category: 'container', lispKind: 'toggle', shortLabel: 'QStackedWidget', description: 'Card deck showing active page.', defaultW: 144, defaultH: 48, defaultLabel: 'Stack', defaultAction: '', defaultValue: 'Page 1/3', defaultColor: 'sky' },
+  { qtClass: 'QListWidget', category: 'container', lispKind: 'display', shortLabel: 'QListWidget', description: 'Scrollable item list rows.', defaultW: 148, defaultH: 64, defaultLabel: 'List', defaultAction: '', defaultValue: 'Item 1 · Item 2 · Item 3', defaultColor: 'sky' },
+  { qtClass: 'QTableWidget', category: 'container', lispKind: 'display', shortLabel: 'QTableWidget', description: 'Compact 2D data table grid.', defaultW: 168, defaultH: 58, defaultLabel: 'Table', defaultAction: '', defaultValue: 'CH0:8192 | CH1:4096', defaultColor: 'emerald' },
+  { qtClass: 'QVBoxLayout', category: 'container', lispKind: 'label', shortLabel: 'QVBoxLayout', description: 'Vertical flow layout anchor.', defaultW: 120, defaultH: 48, defaultLabel: 'VBox', defaultAction: '', defaultValue: 'Vertical', defaultColor: 'slate' },
+  { qtClass: 'QHBoxLayout', category: 'container', lispKind: 'label', shortLabel: 'QHBoxLayout', description: 'Horizontal flow layout anchor.', defaultW: 148, defaultH: 32, defaultLabel: 'HBox', defaultAction: '', defaultValue: 'Horizontal', defaultColor: 'slate' },
+  { qtClass: 'QGridLayout', category: 'container', lispKind: 'label', shortLabel: 'QGridLayout', description: 'Row/column grid layout anchor.', defaultW: 144, defaultH: 56, defaultLabel: 'Grid', defaultAction: '', defaultValue: '2×2 Grid', defaultColor: 'slate' },
+
+  // Chrome & Feedback
+  { qtClass: 'QStatusBar', category: 'chrome', lispKind: 'label', shortLabel: 'QStatusBar', description: 'Compact bottom status strip.', defaultW: 200, defaultH: 18, defaultLabel: 'Status', defaultAction: '', defaultValue: 'Ready · 0 errors', defaultColor: 'slate' },
+  { qtClass: 'QMenuBar', category: 'chrome', lispKind: 'button', shortLabel: 'QMenuBar', description: 'Top command menu bar.', defaultW: 200, defaultH: 20, defaultLabel: 'Menu', defaultAction: '', defaultValue: 'File  Edit  View', defaultColor: 'slate' },
+  { qtClass: 'QToolBar', category: 'chrome', lispKind: 'button', shortLabel: 'QToolBar', description: 'Quick action strip bar.', defaultW: 180, defaultH: 24, defaultLabel: 'Toolbar', defaultAction: '', defaultValue: 'Run | Step | Flash', defaultColor: 'sky' },
+  { qtClass: 'QDialog', category: 'chrome', lispKind: 'label', shortLabel: 'QDialog', description: 'Modal prompt or settings card.', defaultW: 148, defaultH: 68, defaultLabel: 'Dialog', defaultAction: '', defaultValue: 'Confirm settings', defaultColor: 'violet' },
+  { qtClass: 'QMessageBox', category: 'chrome', lispKind: 'button', shortLabel: 'QMessageBox', description: 'Alert notification box.', defaultW: 148, defaultH: 56, defaultLabel: 'Alert', defaultAction: '(emit 1)', defaultValue: 'Check OK', defaultColor: 'amber' },
+
+  // Hardware: Sensors, Displays, Actuators, Audio & ICs (18)
+  { qtClass: 'QUltrasonicSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QUltrasonicSensor', description: 'HC-SR04 sonar distance binding (TRIG/ECHO).', defaultW: 120, defaultH: 48, defaultLabel: 'HC-SR04', defaultAction: '(cqnl:ultrasonic-cm 14 21)', defaultValue: '42', defaultColor: 'sky' },
+  { qtClass: 'QThermistorSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QThermistorSensor', description: 'NTC thermistor ADC1 temperature binding (°C).', defaultW: 112, defaultH: 44, defaultLabel: 'NTC Temp', defaultAction: '(cqnl:ntc-temp-c 1)', defaultValue: '22', defaultColor: 'rose' },
+  { qtClass: 'QPhotoresistorSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QPhotoresistorSensor', description: 'LDR photoresistor ambient light binding.', defaultW: 112, defaultH: 44, defaultLabel: 'LDR Lux', defaultAction: '(cqnl:ldr-lux 3)', defaultValue: '640', defaultColor: 'amber' },
+  { qtClass: 'QJoystickInput', category: 'hardware', lispKind: 'slider', shortLabel: 'QJoystickInput', description: '2-axis analog thumbstick + click SW binding.', defaultW: 84, defaultH: 76, defaultLabel: 'Joystick', defaultAction: '(cqnl:joy-read 1 2 42)', defaultValue: '50,50,0', defaultColor: 'violet' },
+  { qtClass: 'QPotentiometerDial', category: 'hardware', lispKind: 'slider', shortLabel: 'QPotentiometerDial', description: '10KΩ rotary potentiometer ADC1 trim binding.', defaultW: 78, defaultH: 64, defaultLabel: 'Pot 10K', defaultAction: '(cqnl:adc-read 2)', defaultValue: '2048', defaultColor: 'amber' },
+  { qtClass: 'QHardwareButton', category: 'hardware', lispKind: 'button', shortLabel: 'QHardwareButton', description: 'Physical tactile switch (INPUT_PULLUP).', defaultW: 76, defaultH: 42, defaultLabel: 'SW1', defaultAction: '(cqnl:btn-read 14)', defaultValue: '0', defaultColor: 'emerald' },
+  { qtClass: 'QLcd1602Display', category: 'hardware', lispKind: 'display', shortLabel: 'QLcd1602Display', description: '16×2 I2C character LCD module (0x27).', defaultW: 172, defaultH: 52, defaultLabel: 'LCD1602', defaultAction: '(cqnl:lcd1602-print 41 42)', defaultValue: 'CQNL Ready|22C OK', defaultColor: 'emerald' },
+  { qtClass: 'QSevenSegDisplay', category: 'hardware', lispKind: 'display', shortLabel: 'QSevenSegDisplay', description: 'Single-digit 7-segment LED via 74HC595.', defaultW: 54, defaultH: 68, defaultLabel: '7-Seg', defaultAction: '(cqnl:seg7-digit 7)', defaultValue: '7', defaultColor: 'rose' },
+  { qtClass: 'QLedBarGraph', category: 'hardware', lispKind: 'display', shortLabel: 'QLedBarGraph', description: '10-segment LED array proximity / VU meter.', defaultW: 140, defaultH: 38, defaultLabel: 'LED Bar', defaultAction: '(cqnl:ledbar-set 6)', defaultValue: '6', defaultColor: 'emerald' },
+  { qtClass: 'QRgbLedIndicator', category: 'hardware', lispKind: 'display', shortLabel: 'QRgbLedIndicator', description: 'Tri-color RGB LED driven by 3× LEDC PWM.', defaultW: 68, defaultH: 54, defaultLabel: 'RGB LED', defaultAction: '(cqnl:rgb-write 56 189 248)', defaultValue: '56,189,248', defaultColor: 'sky' },
+  { qtClass: 'QStatusLed', category: 'hardware', lispKind: 'toggle', shortLabel: 'QStatusLed', description: 'Discrete status LED (Red/Green/Blue GPIO).', defaultW: 64, defaultH: 42, defaultLabel: 'LED', defaultAction: '(cqnl:led-set 2 1)', defaultValue: '1', defaultColor: 'rose' },
+  { qtClass: 'QSpiTftDisplay', category: 'hardware', lispKind: 'display', shortLabel: 'QSpiTftDisplay', description: 'Bound ST7789 / ILI9341 SPI2 TFT surface.', defaultW: 112, defaultH: 88, defaultLabel: 'SPI TFT', defaultAction: '(cqnl:tft-blit 11 12)', defaultValue: '240x240', defaultColor: 'sky' },
+  { qtClass: 'QOled128x64Display', category: 'hardware', lispKind: 'display', shortLabel: 'QOled128x64Display', description: 'Bound SSD1306 128×64 1bpp OLED surface.', defaultW: 124, defaultH: 60, defaultLabel: 'SSD1306', defaultAction: '(cqnl:oled-flush 41 42)', defaultValue: '128x64', defaultColor: 'sky' },
+  { qtClass: 'QServoGauge', category: 'hardware', lispKind: 'slider', shortLabel: 'QServoGauge', description: 'SG90 180° micro servo (50 Hz LEDC PWM).', defaultW: 108, defaultH: 60, defaultLabel: 'SG90', defaultAction: '(cqnl:servo-write 21 90)', defaultValue: '90', defaultColor: 'violet' },
+  { qtClass: 'QDcMotorDrive', category: 'hardware', lispKind: 'slider', shortLabel: 'QDcMotorDrive', description: 'DC motor + L293D H-bridge speed/direction.', defaultW: 116, defaultH: 52, defaultLabel: 'L293D Motor', defaultAction: '(cqnl:motor-pwm 14 120)', defaultValue: '120', defaultColor: 'amber' },
+  { qtClass: 'QBuzzerOutput', category: 'hardware', lispKind: 'button', shortLabel: 'QBuzzerOutput', description: 'Active/passive buzzer or speaker tone output.', defaultW: 88, defaultH: 48, defaultLabel: 'Buzzer', defaultAction: '(cqnl:tone-hz 47 440)', defaultValue: '440', defaultColor: 'amber' },
+  { qtClass: 'QShiftReg74hc595', category: 'hardware', lispKind: 'display', shortLabel: 'QShiftReg74hc595', description: '74HC595 8-bit serial-to-parallel latch IC.', defaultW: 132, defaultH: 46, defaultLabel: '74HC595', defaultAction: '(cqnl:shift-out 63)', defaultValue: '0x3F', defaultColor: 'violet' },
+  { qtClass: 'QCameraModule', category: 'hardware', lispKind: 'display', shortLabel: 'QCameraModule', description: 'OV2640 DVP camera or microSDMMC binding.', defaultW: 96, defaultH: 62, defaultLabel: 'OV2640', defaultAction: '(cqnl:cam-snap 0)', defaultValue: 'QVGA', defaultColor: 'slate' },
+
+  // Networking: Wi-Fi, HTTP, WebSocket, MQTT, BLE GATT, Mesh / Thread (6)
+  { qtClass: 'QWiFiClient', category: 'network', lispKind: 'toggle', shortLabel: 'QWiFiClient', description: 'Wi-Fi STA/AP radio link state & RSSI signal.', defaultW: 116, defaultH: 44, defaultLabel: 'Wi-Fi', defaultAction: '(cqnl:wifi-connect 1)', defaultValue: 'STA · -52dBm', defaultColor: 'sky' },
+  { qtClass: 'QHttpRequest', category: 'network', lispKind: 'button', shortLabel: 'QHttpRequest', description: 'REST HTTP GET/POST action with status code.', defaultW: 116, defaultH: 44, defaultLabel: 'HTTP GET', defaultAction: '(cqnl:http-get 200)', defaultValue: '200 OK', defaultColor: 'emerald' },
+  { qtClass: 'QWebSocket', category: 'network', lispKind: 'display', shortLabel: 'QWebSocket', description: 'Bidirectional WebSocket frame stream.', defaultW: 116, defaultH: 44, defaultLabel: 'WebSocket', defaultAction: '(cqnl:ws-send 1)', defaultValue: 'OPEN · 14ms', defaultColor: 'violet' },
+  { qtClass: 'QMqttClient', category: 'network', lispKind: 'display', shortLabel: 'QMqttClient', description: 'MQTT broker publish/subscribe telemetry topic.', defaultW: 120, defaultH: 46, defaultLabel: 'MQTT Pub', defaultAction: '(cqnl:mqtt-pub 42)', defaultValue: 'cqnl/t · 42', defaultColor: 'amber' },
+  { qtClass: 'QBleGatt', category: 'network', lispKind: 'toggle', shortLabel: 'QBleGatt', description: 'BLE 5 GATT service advertise & notify characteristic.', defaultW: 116, defaultH: 44, defaultLabel: 'BLE GATT', defaultAction: '(cqnl:ble-notify 1)', defaultValue: 'ADV · 1 peer', defaultColor: 'sky' },
+  { qtClass: 'QMeshPeer', category: 'network', lispKind: 'button', shortLabel: 'QMeshPeer', description: 'ESP-NOW / 802.15.4 Thread peer-to-peer mesh.', defaultW: 116, defaultH: 44, defaultLabel: 'Mesh Peer', defaultAction: '(cqnl:mesh-tx 4)', defaultValue: '3 peers · OK', defaultColor: 'emerald' },
 ];
 
 export interface QtCanvasWidget {
@@ -132,6 +173,10 @@ export interface QtCanvasWidget {
   action: string;
   value: string;
   color: QtAccentColor;
+  partId?: string;
+  hwInterface?: string;
+  pins?: number[];
+  unit?: string;
 }
 
 export function getCatalogItem(qtClass: QtElementClass): QtElementCatalogItem {
@@ -150,6 +195,56 @@ export function clampWidgetToScreen(
   return { ...widget, x: safeX, y: safeY, w: safeW, h: safeH };
 }
 
+export function getCircleSafeInsets(diameter: number): { radius: number; safeRadius: number; inset: number } {
+  const radius = diameter / 2;
+  const inset = Math.round(diameter * 0.06);
+  return { radius, safeRadius: Math.max(16, radius - inset), inset };
+}
+
+export function isPointInsideCircle(x: number, y: number, diameter: number, inset = 0): boolean {
+  const r = diameter / 2 - inset;
+  const dx = x - diameter / 2;
+  const dy = y - diameter / 2;
+  return dx * dx + dy * dy <= r * r + 0.5;
+}
+
+export function clampWidgetToCircle(
+  widget: QtCanvasWidget,
+  diameter: number,
+  inset = 4
+): QtCanvasWidget {
+  const maxDim = Math.max(24, Math.round(diameter * 0.82));
+  const safeW = Math.max(24, Math.min(maxDim, widget.w));
+  const safeH = Math.max(14, Math.min(maxDim, widget.h));
+  const cx = diameter / 2;
+  const cy = diameter / 2;
+  const safeR = Math.max(safeW / 2, safeH / 2, diameter / 2 - inset);
+  let wx = Math.round(widget.x);
+  let wy = Math.round(widget.y);
+  const wcx = wx + safeW / 2;
+  const wcy = wy + safeH / 2;
+  const dx = wcx - cx;
+  const dy = wcy - cy;
+  const dist = Math.hypot(dx, dy);
+  const cornerDist = Math.hypot(Math.abs(dx) + safeW / 2, Math.abs(dy) + safeH / 2);
+
+  if (cornerDist > safeR) {
+    const allowedCenterR = Math.max(0, Math.sqrt(Math.max(0, safeR * safeR - Math.pow(Math.min(safeW, safeH) / 2, 2))) - Math.max(safeW, safeH) / 4);
+    const targetDist = Math.min(dist, Math.max(0, safeR - Math.hypot(safeW / 2, safeH / 2) * 0.72));
+    if (dist > 0.001) {
+      const clampedR = Math.min(dist, Math.max(targetDist, allowedCenterR * 0.5));
+      const scale = clampedR / dist;
+      wx = Math.round(cx + dx * scale - safeW / 2);
+      wy = Math.round(cy + dy * scale - safeH / 2);
+    } else {
+      wx = Math.round(cx - safeW / 2);
+      wy = Math.round(cy - safeH / 2);
+    }
+  }
+
+  return clampWidgetToScreen({ ...widget, x: wx, y: wy, w: safeW, h: safeH }, diameter, diameter);
+}
+
 export function defaultWysiwygWidgets(
   profile: Esp32DisplayProfile,
   preset: 'calculator' | 'sensor' | 'blank' = 'calculator'
@@ -162,10 +257,40 @@ export function defaultWysiwygWidgets(
   const w = meta.hasScreen ? meta.width : 240;
   const h = meta.hasScreen ? meta.height : 240;
 
+  if (meta.shape === 'round') {
+    const scale = w / 240;
+    const sc = (n: number) => Math.round(n * scale);
+    if (preset === 'sensor') {
+      return [
+        { id: 'hdr', qtClass: 'QLabel', label: 'Dial', x: sc(64), y: sc(24), w: sc(112), h: sc(18), action: '', value: `${meta.short} Node`, color: 'slate' },
+        { id: 'lcd', qtClass: 'QLCDNumber', label: 'Reading', x: sc(46), y: sc(52), w: sc(148), h: sc(44), action: '(emit 8192)', value: '8192', color: 'emerald' },
+        { id: 'dial', qtClass: 'QDial', label: 'Gain', x: sc(80), y: sc(104), w: sc(80), h: sc(58), action: '(clamp g ban3)', value: '64', color: 'violet' },
+        { id: 'bar', qtClass: 'QProgressBar', label: 'DMA', x: sc(52), y: sc(168), w: sc(136), h: sc(16), action: '', value: '28', color: 'amber' },
+        { id: 'btn', qtClass: 'QPushButton', label: 'Step', x: sc(76), y: sc(192), w: sc(88), h: sc(26), action: '(* 6 7)', value: '', color: 'sky' },
+      ];
+    }
+    return [
+      { id: 'title', qtClass: 'QLabel', label: 'WatchCalc', x: sc(62), y: sc(22), w: sc(116), h: sc(18), action: '', value: `${meta.short} Calc`, color: 'slate' },
+      { id: 'disp', qtClass: 'QLCDNumber', label: 'Display', x: sc(42), y: sc(44), w: sc(156), h: sc(40), action: '(* 6 7)', value: '42', color: 'sky' },
+      { id: 'b7', qtClass: 'QPushButton', label: '7', x: sc(36), y: sc(94), w: sc(38), h: sc(28), action: '(push 7)', value: '', color: 'slate' },
+      { id: 'b8', qtClass: 'QPushButton', label: '8', x: sc(80), y: sc(94), w: sc(38), h: sc(28), action: '(push 8)', value: '', color: 'slate' },
+      { id: 'b9', qtClass: 'QPushButton', label: '9', x: sc(124), y: sc(94), w: sc(38), h: sc(28), action: '(push 9)', value: '', color: 'slate' },
+      { id: 'bmul', qtClass: 'QPushButton', label: '×', x: sc(168), y: sc(94), w: sc(36), h: sc(28), action: '(* 6 7)', value: '', color: 'sky' },
+      { id: 'b4', qtClass: 'QPushButton', label: '4', x: sc(36), y: sc(128), w: sc(38), h: sc(28), action: '(push 4)', value: '', color: 'slate' },
+      { id: 'b5', qtClass: 'QPushButton', label: '5', x: sc(80), y: sc(128), w: sc(38), h: sc(28), action: '(push 5)', value: '', color: 'slate' },
+      { id: 'b6', qtClass: 'QPushButton', label: '6', x: sc(124), y: sc(128), w: sc(38), h: sc(28), action: '(push 6)', value: '', color: 'slate' },
+      { id: 'badd', qtClass: 'QPushButton', label: '+', x: sc(168), y: sc(128), w: sc(36), h: sc(28), action: '(+ 6 7)', value: '', color: 'sky' },
+      { id: 'bclr', qtClass: 'QPushButton', label: 'C', x: sc(54), y: sc(162), w: sc(40), h: sc(28), action: '(reset 0)', value: '', color: 'rose' },
+      { id: 'b0', qtClass: 'QPushButton', label: '0', x: sc(100), y: sc(162), w: sc(40), h: sc(28), action: '(push 0)', value: '', color: 'slate' },
+      { id: 'beq', qtClass: 'QPushButton', label: '=', x: sc(146), y: sc(162), w: sc(40), h: sc(28), action: '(* 6 7)', value: '', color: 'emerald' },
+      { id: 'bar', qtClass: 'QProgressBar', label: 'FB1', x: sc(74), y: sc(196), w: sc(92), h: sc(14), action: '', value: '42', color: 'emerald' },
+    ];
+  }
+
   if (preset === 'sensor') {
     if (profile === 'ssd1306_128') {
       return [
-        { id: 'hdr', qtClass: 'QLabel', label: 'Node', x: 4, y: 2, w: 68, h: 14, action: '', value: 'ESP32-S3', color: 'slate' },
+        { id: 'hdr', qtClass: 'QLabel', label: 'Node', x: 4, y: 2, w: 68, h: 14, action: '', value: 'ESP32', color: 'slate' },
         { id: 'lcd', qtClass: 'QLCDNumber', label: 'Temp', x: 4, y: 18, w: 120, h: 24, action: '(emit 24)', value: '24', color: 'emerald' },
         { id: 'bar', qtClass: 'QProgressBar', label: 'SRAM', x: 4, y: 46, w: 120, h: 14, action: '', value: '18', color: 'sky' },
       ];
@@ -292,10 +417,11 @@ ${lispRows.join('\n') || "  '(empty label \"Empty\")"}
   const asm = compiled.errors.length === 0 ? compiled.asm : `; Fix syntax error: ${compiled.errors[0].message}`;
 
   const cppWidgets = widgets
-    .map(
-      (item) =>
-        `  { "${item.id}", "${item.qtClass}", "${item.label.replace(/"/g, '\\"')}", ${item.x}, ${item.y}, ${item.w}, ${item.h}, "${item.value.replace(/"/g, '\\"')}", "${item.action.replace(/"/g, '\\"')}", "${item.color}" },`
-    )
+    .map((item) => {
+      const partAttr = item.partId ?? '';
+      const pinsAttr = item.pins && item.pins.length > 0 ? item.pins.join(',') : '';
+      return `  { "${item.id}", "${item.qtClass}", "${item.label.replace(/"/g, '\\"')}", ${item.x}, ${item.y}, ${item.w}, ${item.h}, "${item.value.replace(/"/g, '\\"')}", "${item.action.replace(/"/g, '\\"')}", "${item.color}", "${partAttr}", "${pinsAttr}" },`;
+    })
     .join('\n');
 
   const cpp = `// Auto-generated zero-moc Qt<T> UI Layout for /dev/fb1 (${meta.driver} ${w}x${h})
@@ -311,10 +437,13 @@ struct QtFb1Widget {
   const char* value;
   const char* lisp_action;
   const char* accent;
+  const char* part_id;
+  const char* safe_pins;
 };
 
 static constexpr int CQNL_UI_W = ${w};
 static constexpr int CQNL_UI_H = ${h};
+static constexpr int CQNL_UI_ROUND = ${meta.shape === 'round' ? 1 : 0};
 static constexpr int CQNL_UI_COUNT = ${widgets.length};
 
 static const QtFb1Widget CQNL_UI_WIDGETS[] = {
@@ -329,12 +458,13 @@ inline void cqnl_render_qt_fb1(DrawFn&& draw_rect, const char* live_result) {
   }
 }`;
 
+  const roundRadius = meta.shape === 'round' ? '50%' : '8px';
   const html = `<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>${appName} — ESP32-S3 /dev/fb1 UI</title></head>
+<head><meta charset="utf-8"><title>${appName} — ESP32 /dev/fb1 UI</title></head>
 <body style="background:#050b14;color:#e2e8f0;font-family:monospace;text-align:center;padding:24px">
-  <h3>${appName} · ${meta.driver} (${w}×${h}) · /dev/fb1 UI</h3>
-  <canvas id="fb1" width="${w}" height="${h}" style="border:2px solid #334155;border-radius:8px;image-rendering:pixelated"></canvas>
+  <h3>${appName} · ${meta.driver} (${w}×${h}${meta.shape === 'round' ? ' Round' : ''}) · /dev/fb1 UI</h3>
+  <canvas id="fb1" width="${w}" height="${h}" style="border:2px solid #334155;border-radius:${roundRadius};image-rendering:pixelated"></canvas>
   <p style="color:#94a3b8;font-size:12px">Heartbeat provenance: /fb0.bin · Qt&lt;T&gt; UI surface: /fb1.bin</p>
   <script>
     const cv = document.getElementById('fb1');
@@ -362,3 +492,5 @@ inline void cqnl_render_qt_fb1(DrawFn&& draw_rect, const char* live_result) {
 
   return { lisp, asm, cpp, html };
 }
+
+

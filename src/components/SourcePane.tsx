@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
-import { AlertCircle, CornerDownLeft, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { CornerDownLeft, Trash2 } from 'lucide-react';
 import type { CompileError, ReplEntry } from '../engine/types';
+import type { DiagnosticItem } from '../engine/diagnostics';
+import { CodeEditor } from './CodeEditor';
 
 interface SourcePaneProps {
   mode: 'lisp' | 'asm';
@@ -28,36 +30,22 @@ export function SourcePane({
   onRunShortcut,
 }: SourcePaneProps) {
   const [replInput, setReplInput] = useState('');
-  const gutterRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const lineCount = code.split('\n').length;
 
-  const lines = code.split('\n');
-  const errorLines = new Set(errors.map((e) => e.line));
-
-  const syncScroll = () => {
-    if (gutterRef.current && textareaRef.current) {
-      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault();
-      onRunShortcut();
-      return;
-    }
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const target = e.currentTarget;
-      const start = target.selectionStart;
-      const end = target.selectionEnd;
-      const next = code.slice(0, start) + '  ' + code.slice(end);
-      onChangeCode(next);
-      requestAnimationFrame(() => {
-        target.selectionStart = target.selectionEnd = start + 2;
-      });
-    }
-  };
+  const externalDiagnostics = useMemo<DiagnosticItem[]>(
+    () =>
+      errors
+        .filter((e) => e.phase === 'runtime')
+        .map((e) => ({
+          line: Math.max(1, e.line),
+          col: 1,
+          endCol: 80,
+          severity: 'error',
+          phase: 'runtime',
+          message: e.message,
+        })),
+    [errors]
+  );
 
   const handleReplSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,68 +62,22 @@ export function SourcePane({
           {mode === 'lisp' ? 'Lisp Source' : 'Assembly Source'}
         </h2>
         <span className="font-mono text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
-          {lines.length} {lines.length === 1 ? 'line' : 'lines'} · Cmd+Enter to run
+          {lineCount} {lineCount === 1 ? 'line' : 'lines'} · Cmd+Enter to run
         </span>
       </div>
 
-      {/* Line-numbered code editor */}
-      <div className="relative flex min-h-[200px] flex-1 overflow-hidden">
-        <div
-          ref={gutterRef}
-          aria-hidden="true"
-          className="select-none overflow-hidden border-r border-slate-100 bg-slate-50/70 py-3 text-right font-mono text-[12px] leading-6 text-slate-400 tabular-nums dark:border-slate-800/80 dark:bg-[#0B0F17]/60 dark:text-slate-600"
-          style={{ width: '42px' }}
-        >
-          {lines.map((_, idx) => {
-            const ln = idx + 1;
-            const isActive = activeLine === ln;
-            const isErr = errorLines.has(ln);
-            return (
-              <div
-                key={ln}
-                className={`pr-2.5 ${
-                  isErr
-                    ? 'bg-red-50 font-semibold text-red-600 dark:bg-red-950/50 dark:text-red-400'
-                    : isActive
-                      ? 'bg-blue-50 font-semibold text-blue-600 dark:bg-blue-950/50 dark:text-blue-400'
-                      : ''
-                }`}
-              >
-                {ln}
-              </div>
-            );
-          })}
-        </div>
-
-        <textarea
-          ref={textareaRef}
-          value={code}
-          onChange={(e) => onChangeCode(e.target.value)}
-          onScroll={syncScroll}
-          onKeyDown={handleKeyDown}
-          wrap="off"
-          spellCheck={false}
-          aria-label={mode === 'lisp' ? 'Lisp source code editor' : 'Assembly source code editor'}
-          className="flex-1 resize-none overflow-x-auto whitespace-pre bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-6 text-slate-900 placeholder-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder-slate-600"
-          placeholder={mode === 'lisp' ? '(emit (+ 19 23))' : 'LOADI R0, 42\nPRINT R0\nHALT'}
-        />
-      </div>
-
-      {/* Inline diagnostics */}
-      {errors.length > 0 && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 border-t border-red-200 bg-red-50/90 px-3.5 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-        >
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <div className="min-w-0">
-            <span className="font-medium">
-              Line {errors[0].line} ({errors[0].phase}):
-            </span>{' '}
-            {errors[0].message}
-          </div>
-        </div>
-      )}
+      {/* Syntax-highlighted live error-checking code editor */}
+      <CodeEditor
+        value={code}
+        onChange={onChangeCode}
+        lang={mode}
+        ariaLabel={mode === 'lisp' ? 'Lisp source code editor' : 'Assembly source code editor'}
+        placeholder={mode === 'lisp' ? '(emit (+ 19 23))' : 'LOADI R0, 42\nPRINT R0\nHALT'}
+        activeLine={activeLine}
+        externalDiagnostics={externalDiagnostics}
+        onRunShortcut={onRunShortcut}
+        heightClass="min-h-[200px] flex-1"
+      />
 
       {/* Program Output + Interactive REPL */}
       <div className="flex flex-col border-t border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-[#0B0F17]/70">
@@ -215,3 +157,4 @@ export function SourcePane({
     </section>
   );
 }
+

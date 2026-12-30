@@ -165,3 +165,5 @@ export function MemoryView({ vm, program }: MemoryViewProps) {
     </div>
   );
 }
+
+

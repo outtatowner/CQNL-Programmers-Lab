@@ -1,0 +1,407 @@
+/**
+ * Extended Zero-Moc Qt<T> Toolkit — Cross-Platform Compatibility Layer
+ *
+ * Extends the Qt<T> element catalog to all standard mocless Qt widgets,
+ * inputs, containers, layouts, and chrome/feedback elements, and emits
+ * a header-only C++17 parity layer (`src/qt_mocless_all.h`) supporting:
+ *   - ESP32-S3 (ST7789 240x240, ILI9341 320x240, SSD1306 128x64, Headless USB CDC)
+ *   - Desktop C++17 (`HAS_REAL_QT6` / `QT6_MOCLESS_PARITY_C++17` / `HEADER_ONLY_MOCLESS_C++17`)
+ *   - Mobile Web Touch / Responsive viewport
+ *   - Web Canvas / WASM framebuffer (`/dev/fb1`)
+ *
+ * Uses `hwa` signal dispatch (never collides with Qt's `slots` macro).
+ */
+
+import type { Esp32DisplayProfile } from './esp32s3';
+
+export type QtElementCategory = 'display' | 'input' | 'container' | 'chrome' | 'hardware' | 'network';
+
+export type QtPlatformTargetId =
+  | 'esp32_st7789'
+  | 'esp32_ili9341'
+  | 'esp32_ssd1306'
+  | 'esp32_gc9a01'
+  | 'esp32_sh8601'
+  | 'esp32_headless'
+  | 'desktop_qt6'
+  | 'desktop_mocless'
+  | 'mobile_web'
+  | 'wasm_canvas';
+
+export interface QtPlatformTarget {
+  id: QtPlatformTargetId;
+  label: string;
+  shortLabel: string;
+  backendMacro: string;
+  width: number;
+  height: number;
+  bpp: number;
+  requiresMoc: false;
+  supportsTouch: boolean;
+  supportsExceptions: boolean;
+  runtimeNotes: string;
+}
+
+export const QT_PLATFORM_TARGETS: ReadonlyArray<QtPlatformTarget> = [
+  {
+    id: 'esp32_st7789',
+    label: 'ESP32-S3 · ST7789 (240×240)',
+    shortLabel: 'ST7789',
+    backendMacro: 'ESP32S3_SPI_DMA_FB1',
+    width: 240,
+    height: 240,
+    bpp: 16,
+    requiresMoc: false,
+    supportsTouch: false,
+    supportsExceptions: false,
+    runtimeNotes: '16-row Strip DMA RGB565 over SPI2_HOST',
+  },
+  {
+    id: 'esp32_ili9341',
+    label: 'ESP32-S3 · ILI9341 (320×240)',
+    shortLabel: 'ILI9341',
+    backendMacro: 'ESP32S3_SPI_DMA_FB1',
+    width: 320,
+    height: 240,
+    bpp: 16,
+    requiresMoc: false,
+    supportsTouch: true,
+    supportsExceptions: false,
+    runtimeNotes: 'Landscape RGB565 with optional XPT2046 touch',
+  },
+  {
+    id: 'esp32_ssd1306',
+    label: 'ESP32 · SSD1306 (128×64)',
+    shortLabel: 'SSD1306',
+    backendMacro: 'ESP32S3_OLED_1BPP_FB1',
+    width: 128,
+    height: 64,
+    bpp: 1,
+    requiresMoc: false,
+    supportsTouch: false,
+    supportsExceptions: false,
+    runtimeNotes: '1bpp paged monochrome framebuffer (1 KB)',
+  },
+  {
+    id: 'esp32_gc9a01',
+    label: 'ESP32 · GC9A01 (240×240 Round)',
+    shortLabel: 'GC9A01 Ø',
+    backendMacro: 'ESP32_GC9A01_ROUND_FB1',
+    width: 240,
+    height: 240,
+    bpp: 16,
+    requiresMoc: false,
+    supportsTouch: false,
+    supportsExceptions: false,
+    runtimeNotes: 'Circular 240px RGB565 SPI watch/gauge bezel',
+  },
+  {
+    id: 'esp32_sh8601',
+    label: 'ESP32 · SH8601 (466×466 AMOLED)',
+    shortLabel: 'SH8601 Ø',
+    backendMacro: 'ESP32_SH8601_AMOLED_FB1',
+    width: 466,
+    height: 466,
+    bpp: 16,
+    requiresMoc: false,
+    supportsTouch: true,
+    supportsExceptions: false,
+    runtimeNotes: 'High-DPI round QSPI AMOLED with 16-row Strip DMA',
+  },
+  {
+    id: 'esp32_headless',
+    label: 'ESP32 · Headless USB CDC',
+    shortLabel: 'Headless',
+    backendMacro: 'USB_CDC_HEADLESS',
+    width: 240,
+    height: 240,
+    bpp: 0,
+    requiresMoc: false,
+    supportsTouch: false,
+    supportsExceptions: false,
+    runtimeNotes: 'Virtual DOM tree serialized over USB CDC / HTTP JSON',
+  },
+  {
+    id: 'desktop_qt6',
+    label: 'Desktop · Native Qt6 Parity',
+    shortLabel: 'Desktop Qt6',
+    backendMacro: 'HAS_REAL_QT6',
+    width: 480,
+    height: 320,
+    bpp: 32,
+    requiresMoc: false,
+    supportsTouch: false,
+    supportsExceptions: true,
+    runtimeNotes: 'Direct QWidget template mapping with zero Q_OBJECT / moc',
+  },
+  {
+    id: 'desktop_mocless',
+    label: 'Desktop · Header-Only C++17',
+    shortLabel: 'POSIX C++17',
+    backendMacro: 'HEADER_ONLY_MOCLESS_C++17',
+    width: 480,
+    height: 320,
+    bpp: 32,
+    requiresMoc: false,
+    supportsTouch: false,
+    supportsExceptions: true,
+    runtimeNotes: 'Zero-dependency Linux/macOS/Windows C++17 header',
+  },
+  {
+    id: 'mobile_web',
+    label: 'Mobile · Responsive Touch',
+    shortLabel: 'Mobile',
+    backendMacro: 'MOBILE_TOUCH_FB1',
+    width: 320,
+    height: 480,
+    bpp: 32,
+    requiresMoc: false,
+    supportsTouch: true,
+    supportsExceptions: false,
+    runtimeNotes: 'Touch-friendly scaled layout on iOS/Android browsers',
+  },
+  {
+    id: 'wasm_canvas',
+    label: 'Web / WASM · /dev/fb1 Canvas',
+    shortLabel: 'WASM',
+    backendMacro: 'WEB_CANVAS_FB1',
+    width: 320,
+    height: 240,
+    bpp: 32,
+    requiresMoc: false,
+    supportsTouch: true,
+    supportsExceptions: false,
+    runtimeNotes: 'Identical widget coordinates blitted via Canvas2D',
+  },
+];
+
+export function profileToPlatformTarget(profile: Esp32DisplayProfile): QtPlatformTargetId {
+  if (profile === 'ili9341_320') return 'esp32_ili9341';
+  if (profile === 'ssd1306_128') return 'esp32_ssd1306';
+  if (profile === 'gc9a01_240') return 'esp32_gc9a01';
+  if (profile === 'sh8601_466') return 'esp32_sh8601';
+  if (profile === 'headless') return 'esp32_headless';
+  return 'esp32_st7789';
+}
+
+export function getPlatformTarget(id: QtPlatformTargetId): QtPlatformTarget {
+  return QT_PLATFORM_TARGETS.find((p) => p.id === id) ?? QT_PLATFORM_TARGETS[0];
+}
+
+export interface MoclessCompatEntry {
+  qtClass: string;
+  category: QtElementCategory;
+  cppStruct: string;
+  lispKind: 'label' | 'display' | 'button' | 'slider' | 'toggle';
+  hwaSignal: string;
+  byteFootprint: number;
+  esp32Ready: boolean;
+  desktopReady: boolean;
+  mobileReady: boolean;
+  wasmReady: boolean;
+  headlessSummary: string;
+}
+
+export const QT_MOCLESS_COMPAT_MATRIX: ReadonlyArray<MoclessCompatEntry> = [
+  // Display (5)
+  { qtClass: 'QLabel', category: 'display', cppStruct: 'QLabelT', lispKind: 'label', hwaSignal: 'onText', byteFootprint: 40, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Prints caption line' },
+  { qtClass: 'QLineEdit', category: 'display', cppStruct: 'QLineEditT', lispKind: 'display', hwaSignal: 'onEdit', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Reads/writes single line' },
+  { qtClass: 'QLCDNumber', category: 'display', cppStruct: 'QLCDNumberT', lispKind: 'display', hwaSignal: 'onValue', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Emits numeric value' },
+  { qtClass: 'QProgressBar', category: 'display', cppStruct: 'QProgressBarT', lispKind: 'display', hwaSignal: 'onPercent', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Renders ASCII bar' },
+  { qtClass: 'QFrame', category: 'display', cppStruct: 'QFrameT', lispKind: 'label', hwaSignal: 'onPaint', byteFootprint: 36, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Logical divider rule' },
+  { qtClass: 'QPixmap', category: 'display', cppStruct: 'QPixmapT', lispKind: 'display', hwaSignal: 'onFrame', byteFootprint: 64, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'CRC32 frame digest' },
+
+  // Input (11)
+  { qtClass: 'QPushButton', category: 'input', cppStruct: 'QPushButtonT', lispKind: 'button', hwaSignal: 'onClick', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Triggers via serial cmd' },
+  { qtClass: 'QToolButton', category: 'input', cppStruct: 'QToolButtonT', lispKind: 'button', hwaSignal: 'onTrigger', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Compact action cmd' },
+  { qtClass: 'QCheckBox', category: 'input', cppStruct: 'QCheckBoxT', lispKind: 'toggle', hwaSignal: 'onToggle', byteFootprint: 40, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Boolean [x]/[ ] flag' },
+  { qtClass: 'QRadioButton', category: 'input', cppStruct: 'QRadioButtonT', lispKind: 'toggle', hwaSignal: 'onSelect', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Exclusive mode flag' },
+  { qtClass: 'QSlider', category: 'input', cppStruct: 'QSliderT', lispKind: 'slider', hwaSignal: 'onSlide', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'BAN3-clamped integer' },
+  { qtClass: 'QDial', category: 'input', cppStruct: 'QDialT', lispKind: 'slider', hwaSignal: 'onRotate', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Rotary setpoint angle' },
+  { qtClass: 'QSpinBox', category: 'input', cppStruct: 'QSpinBoxT', lispKind: 'slider', hwaSignal: 'onStep', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Stepped int value' },
+  { qtClass: 'QDoubleSpinBox', category: 'input', cppStruct: 'QDoubleSpinBoxT', lispKind: 'slider', hwaSignal: 'onFixed', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Q16.16 fixed scalar' },
+  { qtClass: 'QComboBox', category: 'input', cppStruct: 'QComboBoxT', lispKind: 'toggle', hwaSignal: 'onChoose', byteFootprint: 60, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Enumerated option' },
+  { qtClass: 'QTextEdit', category: 'input', cppStruct: 'QTextEditT', lispKind: 'display', hwaSignal: 'onBuffer', byteFootprint: 72, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Multi-line log buffer' },
+  { qtClass: 'QDateTimeEdit', category: 'input', cppStruct: 'QDateTimeEditT', lispKind: 'display', hwaSignal: 'onEpoch', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Epoch / timer stamp' },
+
+  // Containers & Layouts (10)
+  { qtClass: 'QGroupBox', category: 'container', cppStruct: 'QGroupBoxT', lispKind: 'label', hwaSignal: 'onGroup', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Named section header' },
+  { qtClass: 'QTabWidget', category: 'container', cppStruct: 'QTabWidgetT', lispKind: 'toggle', hwaSignal: 'onTab', byteFootprint: 64, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Active view selector' },
+  { qtClass: 'QScrollArea', category: 'container', cppStruct: 'QScrollAreaT', lispKind: 'display', hwaSignal: 'onScroll', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Paged list viewport' },
+  { qtClass: 'QSplitter', category: 'container', cppStruct: 'QSplitterT', lispKind: 'label', hwaSignal: 'onSplit', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Pane ratio divider' },
+  { qtClass: 'QStackedWidget', category: 'container', cppStruct: 'QStackedWidgetT', lispKind: 'toggle', hwaSignal: 'onIndex', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Active card index' },
+  { qtClass: 'QListWidget', category: 'container', cppStruct: 'QListWidgetT', lispKind: 'display', hwaSignal: 'onRow', byteFootprint: 68, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Numbered rows list' },
+  { qtClass: 'QTableWidget', category: 'container', cppStruct: 'QTableWidgetT', lispKind: 'display', hwaSignal: 'onCell', byteFootprint: 80, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'CSV matrix printout' },
+  { qtClass: 'QVBoxLayout', category: 'container', cppStruct: 'QVBoxLayoutT', lispKind: 'label', hwaSignal: 'onLayout', byteFootprint: 32, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Vertical flow group' },
+  { qtClass: 'QHBoxLayout', category: 'container', cppStruct: 'QHBoxLayoutT', lispKind: 'label', hwaSignal: 'onLayout', byteFootprint: 32, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Horizontal flow group' },
+  { qtClass: 'QGridLayout', category: 'container', cppStruct: 'QGridLayoutT', lispKind: 'label', hwaSignal: 'onLayout', byteFootprint: 36, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '2D grid slot layout' },
+
+  // Chrome & Feedback (5)
+  { qtClass: 'QStatusBar', category: 'chrome', cppStruct: 'QStatusBarT', lispKind: 'label', hwaSignal: 'onStatus', byteFootprint: 40, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Footer status line' },
+  { qtClass: 'QMenuBar', category: 'chrome', cppStruct: 'QMenuBarT', lispKind: 'button', hwaSignal: 'onMenu', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Command menu list' },
+  { qtClass: 'QToolBar', category: 'chrome', cppStruct: 'QToolBarT', lispKind: 'button', hwaSignal: 'onAction', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Quick action strip' },
+  { qtClass: 'QDialog', category: 'chrome', cppStruct: 'QDialogT', lispKind: 'label', hwaSignal: 'onAccept', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Prompt overlay box' },
+  { qtClass: 'QMessageBox', category: 'chrome', cppStruct: 'QMessageBoxT', lispKind: 'button', hwaSignal: 'onConfirm', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Alert banner confirm' },
+
+  // Hardware: Sensors, Displays, Actuators, Audio & ICs (18)
+  { qtClass: 'QUltrasonicSensor', category: 'hardware', cppStruct: 'QUltrasonicSensorT', lispKind: 'display', hwaSignal: 'onEcho', byteFootprint: 64, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'HC-SR04 sonar cm' },
+  { qtClass: 'QThermistorSensor', category: 'hardware', cppStruct: 'QThermistorSensorT', lispKind: 'display', hwaSignal: 'onTemp', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'NTC ADC1 temp C' },
+  { qtClass: 'QPhotoresistorSensor', category: 'hardware', cppStruct: 'QPhotoresistorSensorT', lispKind: 'display', hwaSignal: 'onLux', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'LDR ADC1 light level' },
+  { qtClass: 'QJoystickInput', category: 'hardware', cppStruct: 'QJoystickInputT', lispKind: 'slider', hwaSignal: 'onAxis', byteFootprint: 72, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '2-axis ADC1 + SW' },
+  { qtClass: 'QPotentiometerDial', category: 'hardware', cppStruct: 'QPotentiometerDialT', lispKind: 'slider', hwaSignal: 'onTrim', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '10K rotary ADC1' },
+  { qtClass: 'QHardwareButton', category: 'hardware', cppStruct: 'QHardwareButtonT', lispKind: 'button', hwaSignal: 'onPress', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'INPUT_PULLUP switch' },
+  { qtClass: 'QLcd1602Display', category: 'hardware', cppStruct: 'QLcd1602DisplayT', lispKind: 'display', hwaSignal: 'onPrint', byteFootprint: 88, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'I2C 0x27 2x16 chars' },
+  { qtClass: 'QSevenSegDisplay', category: 'hardware', cppStruct: 'QSevenSegDisplayT', lispKind: 'display', hwaSignal: 'onDigit', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '7-segment LED digit' },
+  { qtClass: 'QLedBarGraph', category: 'hardware', cppStruct: 'QLedBarGraphT', lispKind: 'display', hwaSignal: 'onLevel', byteFootprint: 64, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '10-seg LED array' },
+  { qtClass: 'QRgbLedIndicator', category: 'hardware', cppStruct: 'QRgbLedIndicatorT', lispKind: 'display', hwaSignal: 'onColor', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '3x LEDC PWM RGB' },
+  { qtClass: 'QStatusLed', category: 'hardware', cppStruct: 'QStatusLedT', lispKind: 'toggle', hwaSignal: 'onGate', byteFootprint: 40, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'GPIO indicator LED' },
+  { qtClass: 'QSpiTftDisplay', category: 'hardware', cppStruct: 'QSpiTftDisplayT', lispKind: 'display', hwaSignal: 'onBlit', byteFootprint: 96, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'ST7789/ILI9341 TFT' },
+  { qtClass: 'QOled128x64Display', category: 'hardware', cppStruct: 'QOled128x64DisplayT', lispKind: 'display', hwaSignal: 'onPage', byteFootprint: 80, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'SSD1306 1bpp OLED' },
+  { qtClass: 'QServoGauge', category: 'hardware', cppStruct: 'QServoGaugeT', lispKind: 'slider', hwaSignal: 'onAngle', byteFootprint: 60, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'SG90 50Hz PWM deg' },
+  { qtClass: 'QDcMotorDrive', category: 'hardware', cppStruct: 'QDcMotorDriveT', lispKind: 'slider', hwaSignal: 'onDrive', byteFootprint: 68, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'L293D H-bridge PWM' },
+  { qtClass: 'QBuzzerOutput', category: 'hardware', cppStruct: 'QBuzzerOutputT', lispKind: 'button', hwaSignal: 'onTone', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Buzzer/Speaker Hz' },
+  { qtClass: 'QShiftReg74hc595', category: 'hardware', cppStruct: 'QShiftReg74hc595T', lispKind: 'display', hwaSignal: 'onLatch', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '74HC595 8-bit latch' },
+  { qtClass: 'QCameraModule', category: 'hardware', cppStruct: 'QCameraModuleT', lispKind: 'display', hwaSignal: 'onCapture', byteFootprint: 96, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'OV2640/SDMMC module' },
+
+  // Networking: Wi-Fi, HTTP, WebSocket, MQTT, BLE GATT, Mesh / Thread (6)
+  { qtClass: 'QWiFiClient', category: 'network', cppStruct: 'QWiFiClientT', lispKind: 'toggle', hwaSignal: 'onWifi', byteFootprint: 80, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Wi-Fi STA/AP radio link' },
+  { qtClass: 'QHttpRequest', category: 'network', cppStruct: 'QHttpRequestT', lispKind: 'button', hwaSignal: 'onResponse', byteFootprint: 88, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'REST GET/POST client' },
+  { qtClass: 'QWebSocket', category: 'network', cppStruct: 'QWebSocketT', lispKind: 'display', hwaSignal: 'onFrame', byteFootprint: 92, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Full-duplex WS stream' },
+  { qtClass: 'QMqttClient', category: 'network', cppStruct: 'QMqttClientT', lispKind: 'display', hwaSignal: 'onTopic', byteFootprint: 96, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'MQTT pub/sub telemetry' },
+  { qtClass: 'QBleGatt', category: 'network', cppStruct: 'QBleGattT', lispKind: 'toggle', hwaSignal: 'onNotify', byteFootprint: 84, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'BLE 5 GATT notify' },
+  { qtClass: 'QMeshPeer', category: 'network', cppStruct: 'QMeshPeerT', lispKind: 'button', hwaSignal: 'onPeerRx', byteFootprint: 76, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'ESP-NOW / Thread peer' },
+];
+
+export const QT_CATEGORY_LABELS: Record<QtElementCategory, string> = {
+  display: 'Display',
+  input: 'Input',
+  container: 'Containers & Layouts',
+  chrome: 'Chrome & Feedback',
+  hardware: 'Sensors & Parts',
+  network: 'Network',
+};
+
+export function getMoclessCompat(qtClass: string): MoclessCompatEntry {
+  return (
+    QT_MOCLESS_COMPAT_MATRIX.find((e) => e.qtClass === qtClass) ??
+    QT_MOCLESS_COMPAT_MATRIX[0]
+  );
+}
+
+export function estimateMoclessRamBytes(qtClasses: ReadonlyArray<string>): number {
+  return qtClasses.reduce((sum, cls) => sum + getMoclessCompat(cls).byteFootprint, 0);
+}
+
+/**
+ * Generates the header-only cross-platform mocless Qt<T> C++17 runtime header
+ * (`src/qt_mocless_all.h`) supporting ESP32-S3, Desktop Qt6 parity, POSIX C++17,
+ * Mobile Touch, and WASM Canvas — with zero Q_OBJECT, zero moc, zero exceptions.
+ */
+export function generateMoclessHeader(appName: string, widgetClasses: ReadonlyArray<string>): string {
+  const uniqueClasses = Array.from(new Set(widgetClasses));
+  const usedEntries = uniqueClasses.map((cls) => getMoclessCompat(cls));
+  const ramBytes = estimateMoclessRamBytes(widgetClasses);
+
+  const structs = QT_MOCLESS_COMPAT_MATRIX.map(
+    (entry) =>
+      `struct ${entry.cppStruct} : WidgetBase {\n` +
+      `  static constexpr const char* kClass = "${entry.qtClass}";\n` +
+      `  static constexpr const char* kSignal = "${entry.hwaSignal}";\n` +
+      `  static constexpr uint16_t kFootprint = ${entry.byteFootprint};\n` +
+      `  HolonSignal<const char*> ${entry.hwaSignal};\n` +
+      `};`
+  ).join('\n\n');
+
+  const safeApp = appName.replace(/"/g, '\\"');
+
+  return `// ============================================================================
+// qt_mocless_all.h — Header-Only Cross-Platform Mocless Qt<T> Toolkit
+// App: ${safeApp} | Elements: ${widgetClasses.length} (${uniqueClasses.length} unique) | ~${ramBytes} B static RAM
+//
+// Compatible platforms (zero Q_OBJECT / zero moc / zero RTTI / zero exceptions):
+//   - ESP32-S3 ST7789 / ILI9341 / SSD1306 / Headless USB CDC
+//   - Desktop Qt6 parity   (#define HAS_REAL_QT6)
+//   - Desktop C++17 header (#define HEADER_ONLY_MOCLESS_C++17)
+//   - WebAssembly / Canvas (#define WEB_CANVAS_FB1)
+//
+// Uses HolonSignal / hwa dispatch (never collides with Qt's "slots" keyword).
+// ============================================================================
+#pragma once
+#include <cstdint>
+#include <cstddef>
+
+#if defined(ESP_PLATFORM) || defined(ARDUINO_ARCH_ESP32)
+  #define QT_MOCLESS_PLATFORM "ESP32-S3"
+#elif defined(__EMSCRIPTEN__)
+  #define QT_MOCLESS_PLATFORM "WASM_CANVAS_FB1"
+#elif defined(HAS_REAL_QT6)
+  #define QT_MOCLESS_PLATFORM "QT6_MOCLESS_PARITY_C++17"
+#else
+  #define QT_MOCLESS_PLATFORM "HEADER_ONLY_MOCLESS_C++17"
+#endif
+
+namespace cqnl::qt_mocless {
+
+static constexpr uint32_t QT_BAN3_RAIL = 0x7000u;
+static constexpr size_t QT_TOTAL_CATALOG = ${QT_MOCLESS_COMPAT_MATRIX.length};
+static constexpr size_t QT_APP_WIDGETS = ${widgetClasses.length};
+static constexpr size_t QT_APP_RAM_BYTES = ${ramBytes};
+
+// Fixed-capacity mocless callback slot (no heap allocation, safe on ESP32-S3)
+template <typename Arg>
+struct HolonSignal {
+  using Fn = void (*)(Arg, void*);
+  static constexpr size_t kMaxListeners = 4;
+  Fn fns[kMaxListeners] = {};
+  void* ctxs[kMaxListeners] = {};
+  uint8_t count = 0;
+
+  void hwa_connect(Fn fn, void* ctx = nullptr) noexcept {
+    if (fn && count < kMaxListeners) {
+      fns[count] = fn;
+      ctxs[count] = ctx;
+      ++count;
+    }
+  }
+
+  void emit_signal(Arg arg) const noexcept {
+    for (uint8_t i = 0; i < count; ++i) {
+      if (fns[i]) fns[i](arg, ctxs[i]);
+    }
+  }
+};
+
+struct WidgetBounds {
+  int16_t x = 0;
+  int16_t y = 0;
+  int16_t w = 64;
+  int16_t h = 24;
+};
+
+struct WidgetBase {
+  const char* id = "";
+  const char* label = "";
+  const char* value = "";
+  const char* lisp_action = "";
+  const char* accent = "sky";
+  WidgetBounds bounds{};
+  bool visible = true;
+  bool enabled = true;
+};
+
+${structs}
+
+// Used widget types in "${safeApp}":
+// ${usedEntries.length > 0 ? usedEntries.map((e) => e.qtClass).join(', ') : '(empty () app)'}
+
+template <typename DrawFn>
+inline void dispatch_render(const WidgetBase* items, size_t count, DrawFn&& draw) noexcept {
+  for (size_t i = 0; i < count; ++i) {
+    if (items[i].visible) draw(items[i]);
+  }
+}
+
+} // namespace cqnl::qt_mocless
+`;
+}
+

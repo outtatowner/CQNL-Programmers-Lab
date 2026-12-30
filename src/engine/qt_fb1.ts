@@ -180,3 +180,5 @@ export function evaluateQtButtonAction(action: string, label: string): QtButtonI
 
   return { kind: 'noop' };
 }
+
+

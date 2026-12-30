@@ -157,3 +157,5 @@ loop: ADD R0, R0, R1   ; acc += counter
       HALT`,
   },
 ];
+
+

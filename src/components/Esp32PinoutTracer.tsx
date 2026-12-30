@@ -1,5 +1,5 @@
 import { AlertTriangle, ChevronLeft, ChevronRight, Cpu, Monitor, Terminal } from 'lucide-react';
-import { getEsp32Profile, type Esp32BoardConfig, type PinIssue } from '../engine/esp32s3';
+import { getEsp32Chip, getEsp32Profile, type Esp32BoardConfig, type PinIssue } from '../engine/esp32s3';
 import type { ActiveWireId, DataTraceFrame } from '../engine/esp32_ide';
 
 interface Esp32PinoutTracerProps {
@@ -46,6 +46,7 @@ export function Esp32PinoutTracer({
   onStepPrev,
   onStepNext,
 }: Esp32PinoutTracerProps) {
+  const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
   const clampedStep = Math.max(0, Math.min(frames.length - 1, activeStep));
   const currentFrame = frames[clampedStep] ?? frames[0];
@@ -162,7 +163,7 @@ export function Esp32PinoutTracer({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2 dark:border-slate-800">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
             <Cpu className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-            <span>ESP32-S3-DevKitC-1 ↔ {meta.hasScreen ? meta.driver : 'USB CDC Host'}</span>
+            <span>{chip.label} ↔ {meta.hasScreen ? meta.driver : 'USB CDC Host'}</span>
           </div>
           <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
             {pinIssues.length > 0 ? (
@@ -219,22 +220,22 @@ export function Esp32PinoutTracer({
                 stroke="#d4af37"
                 strokeWidth="1.5"
               />
-              {/* Main ESP32-S3 metallic RF shield */}
+              {/* Main ESP32 metallic RF shield */}
               <rect x="44" y="42" width="102" height="110" rx="4" className="fill-slate-700 stroke-slate-500" strokeWidth="1" />
               <text x="95" y="82" textAnchor="middle" className="fill-slate-100 font-mono text-[11px] font-bold">
-                ESP32-S3
+                {chip.id.toUpperCase().replace('_', '-')}
               </text>
-              <text x="95" y="98" textAnchor="middle" className="fill-sky-300 font-mono text-[9px]">
-                {config.psramOctal ? 'N16R8 · OPI' : 'WROOM-1'}
+              <text x="95" y="98" textAnchor="middle" className="fill-sky-300 font-mono text-[8.5px]">
+                {chip.arch.replace('RISC-V ', 'RV ').slice(0, 14)}
               </text>
               <text x="95" y="114" textAnchor="middle" className="fill-slate-300 font-mono text-[8.5px]">
-                240 MHz · 512 KB
+                {chip.maxMhz} MHz · {Math.round(chip.sramBytes / 1024)} KB
               </text>
               <text x="95" y="130" textAnchor="middle" className="fill-slate-400 font-mono text-[7.5px]">
-                BAN3 · Q16.16
+                {[chip.hasWifi ? 'WiFi' : null, chip.hasBle ? 'BLE' : null, chip.hasThread ? 'Thread' : null, chip.hasEthernet ? 'ETH' : null].filter(Boolean).join('·') || 'No Radio'}
               </text>
 
-              {/* Heartbeat RGB LED (GPIO48) */}
+              {/* Heartbeat RGB LED */}
               <g transform="translate(82, 184)">
                 <rect x="0" y="0" width="26" height="26" rx="4" className="fill-slate-800 stroke-slate-600" strokeWidth="1" />
                 <circle
@@ -253,10 +254,10 @@ export function Esp32PinoutTracer({
               {/* Reserved pins note */}
               <rect x="16" y="242" width="136" height="32" rx="4" className="fill-slate-800/90 stroke-slate-700" strokeWidth="0.8" />
               <text x="24" y="256" className="fill-slate-300 font-mono text-[8px]">
-                Reserved: 26–32 Flash
+                Flash: {chip.flashPins[0]}–{chip.flashPins[chip.flashPins.length - 1]}
               </text>
               <text x="24" y="268" className="fill-slate-400 font-mono text-[8px]">
-                19/20 USB · 33–37 PSRAM
+                {chip.usbPins.length > 0 ? `USB ${chip.usbPins.join('/')}` : 'UART0'} · GPIO 0–{chip.maxGpio}
               </text>
 
               {/* Bottom USB-C port */}
@@ -391,45 +392,73 @@ export function Esp32PinoutTracer({
                   className="fill-[#0f2b46] stroke-sky-700/70 dark:fill-[#0c1d30] dark:stroke-sky-600/60"
                   strokeWidth="1.5"
                 />
-                {/* Screen bezel */}
-                <rect
-                  x="56"
-                  y="32"
-                  width="166"
-                  height="208"
-                  rx="6"
-                  className="fill-slate-950 stroke-slate-700"
-                  strokeWidth="1.5"
-                />
-                {/* Active panel area */}
-                <rect
-                  x="66"
-                  y="46"
-                  width="146"
-                  height="150"
-                  rx="3"
-                  fill={meta.bpp === 1 ? '#041219' : '#06111c'}
-                  stroke={activeWire === 'mosi' ? '#38bdf8' : '#1e293b'}
-                  strokeWidth={activeWire === 'mosi' ? '1.8' : '1'}
-                />
-                <text x="139" y="65" textAnchor="middle" className="fill-sky-400/90 font-mono text-[8px]">
-                  CQNL · {meta.driver}
-                </text>
-                <text x="139" y="114" textAnchor="middle" className="fill-white font-mono text-[26px] font-bold">
-                  {displayValue.slice(0, 9)}
-                </text>
-                <line x1="78" y1="138" x2="200" y2="138" stroke="#1e3a5f" strokeWidth="1" />
-                <text x="139" y="156" textAnchor="middle" className="fill-emerald-300 font-mono text-[8.5px]">
-                  {meta.width}×{meta.height} · {meta.bpp === 1 ? '1bpp' : 'RGB565'}
-                </text>
-                <text x="139" y="174" textAnchor="middle" className="fill-slate-400 font-mono text-[7.5px]">
-                  SPI2 @ {config.spiMhz} MHz
-                </text>
+                {/* Screen bezel (circular for GC9A01/SH8601) */}
+                {meta.shape === 'round' ? (
+                  <>
+                    <circle cx="139" cy="126" r="82" className="fill-slate-950 stroke-slate-600" strokeWidth="2.5" />
+                    <circle
+                      cx="139"
+                      cy="126"
+                      r="72"
+                      fill="#06111c"
+                      stroke={activeWire === 'mosi' ? '#38bdf8' : '#1e293b'}
+                      strokeWidth={activeWire === 'mosi' ? '2' : '1.2'}
+                    />
+                    <circle cx="139" cy="126" r="65" fill="none" stroke="#38bdf8" strokeDasharray="3 3" strokeOpacity="0.3" strokeWidth="1" />
+                    <text x="139" y="88" textAnchor="middle" className="fill-sky-400/90 font-mono text-[8px]">
+                      CQNL · {meta.short}
+                    </text>
+                    <text x="139" y="130" textAnchor="middle" className="fill-white font-mono text-[26px] font-bold">
+                      {displayValue.slice(0, 9)}
+                    </text>
+                    <text x="139" y="152" textAnchor="middle" className="fill-emerald-300 font-mono text-[8.5px]">
+                      Ø {meta.width}px · RGB565
+                    </text>
+                    <text x="139" y="168" textAnchor="middle" className="fill-slate-400 font-mono text-[7.5px]">
+                      SPI @ {config.spiMhz} MHz
+                    </text>
+                  </>
+                ) : (
+                  <>
+                    <rect
+                      x="56"
+                      y="32"
+                      width="166"
+                      height="208"
+                      rx="6"
+                      className="fill-slate-950 stroke-slate-700"
+                      strokeWidth="1.5"
+                    />
+                    <rect
+                      x="66"
+                      y="46"
+                      width="146"
+                      height="150"
+                      rx="3"
+                      fill={meta.bpp === 1 ? '#041219' : '#06111c'}
+                      stroke={activeWire === 'mosi' ? '#38bdf8' : '#1e293b'}
+                      strokeWidth={activeWire === 'mosi' ? '1.8' : '1'}
+                    />
+                    <text x="139" y="65" textAnchor="middle" className="fill-sky-400/90 font-mono text-[8px]">
+                      CQNL · {meta.driver}
+                    </text>
+                    <text x="139" y="114" textAnchor="middle" className="fill-white font-mono text-[26px] font-bold">
+                      {displayValue.slice(0, 9)}
+                    </text>
+                    <line x1="78" y1="138" x2="200" y2="138" stroke="#1e3a5f" strokeWidth="1" />
+                    <text x="139" y="156" textAnchor="middle" className="fill-emerald-300 font-mono text-[8.5px]">
+                      {meta.width}×{meta.height} · {meta.bpp === 1 ? '1bpp' : 'RGB565'}
+                    </text>
+                    <text x="139" y="174" textAnchor="middle" className="fill-slate-400 font-mono text-[7.5px]">
+                      SPI2 @ {config.spiMhz} MHz
+                    </text>
+                  </>
+                )}
 
-                <text x="139" y="218" textAnchor="middle" className="fill-slate-200 font-mono text-[10px] font-semibold">
+                <text x="139" y="232" textAnchor="middle" className="fill-slate-200 font-mono text-[10px] font-semibold">
                   {meta.short} Module
                 </text>
-                <text x="139" y="232" textAnchor="middle" className="fill-sky-300/80 font-mono text-[8px]">
+                <text x="139" y="246" textAnchor="middle" className="fill-sky-300/80 font-mono text-[8px]">
                   {config.stripDma ? '16-row Strip DMA' : 'Full Framebuffer'}
                 </text>
 
@@ -709,3 +738,5 @@ export function Esp32PinoutTracer({
     </div>
   );
 }
+
+

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Check,
   Code2,
   Copy,
@@ -44,12 +45,15 @@ interface SelfLandingViewProps {
   onLoadInWorkbench: (code: string, mode: 'lisp' | 'asm') => void;
 }
 
-const DIMS: Array<{ id: ManifoldDim; label: string }> = [
+type LandingDim = ManifoldDim | 'quadbit';
+
+const DIMS: Array<{ id: LandingDim; label: string }> = [
   { id: '5d', label: '5D' },
   { id: '4d', label: '4D' },
   { id: '3d', label: '3D' },
   { id: '2d', label: '2D' },
   { id: '1d', label: '1D' },
+  { id: 'quadbit', label: 'qb||()' },
 ];
 
 const LANGS: Array<{ id: EmitTargetLang; label: string }> = [
@@ -60,12 +64,13 @@ const LANGS: Array<{ id: EmitTargetLang; label: string }> = [
 ];
 
 const NAV_LINKS: Array<{ id: Exclude<ActiveTab, 'landing'>; label: string }> = [
-  { id: 'workbench', label: 'Workbench' },
-  { id: 'lab', label: 'Teaching Lab' },
   { id: 'esp32ide', label: 'ESP32 IDE' },
+  { id: 'book', label: 'Book' },
+  { id: 'workbench', label: 'Workbench' },
+  { id: 'lab', label: 'Lab' },
   { id: 'fb0', label: 'fb0 & HWA' },
   { id: 'memory', label: 'Memory' },
-  { id: 'instructions', label: 'Instructions' },
+  { id: 'instructions', label: 'ISA' },
   { id: 'examples', label: 'Examples' },
 ];
 
@@ -123,7 +128,7 @@ const CUBE_EDGES: ReadonlyArray<[number, number]> = [
 function renderManifold(
   canvas: HTMLCanvasElement,
   container: SelfContainer,
-  dim: ManifoldDim,
+  dim: LandingDim,
   timeSec: number,
   pointer: { x: number; y: number; active: boolean },
   bound: boolean,
@@ -471,7 +476,7 @@ function renderManifold(
       ctx.arc(x, y, (isHot ? 3.2 : 2.0) + pulse * 0.6, 0, Math.PI * 2);
       ctx.fill();
     }
-  } else {
+  } else if (dim === '1d') {
     // 1D: LAYER_N_KEYS {0, 1, e, π, e+π, 2π} + 2-NN continuum curve + 256-slot (0|1|U) Kleene barcode
     const padX = Math.max(28, w * 0.08);
     const spanW = w - padX * 2;
@@ -555,10 +560,68 @@ function renderManifold(
       ctx.fillStyle = atomColor(s.d1.atom, i === sweepIdx ? 1 : 0.72);
       ctx.fillRect(x, barTop + barH * (1 - hFrac), Math.max(1, cellW - 0.6), barH * hFrac);
     }
+  } else if (dim === 'quadbit') {
+    // Pure-vector obsidian quadbit || () floor: 64 nibbles (b3 b2 b1 b0) derived from self[256]
+    const cols = 8;
+    const rows = 8;
+    const spanW = Math.min(w * 0.86, 860);
+    const cellW = spanW / cols;
+    const cellH = Math.min(26, Math.max(17, h * 0.032));
+    const startX = (w - spanW) * 0.5;
+    const startY = Math.max(h * 0.64, h - rows * (cellH + 6) - 66);
+    const sweepIdx = Math.floor(timeSec * 12) % (cols * rows);
+
+    for (let idx = 0; idx < cols * rows; idx += 1) {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const slot = container.slots[(idx * 4) % container.slots.length];
+      const nib = (slot.d1.atom * 5 + (slot.d1.hQ16 >> 12) + cycleDepth) & 0x0f;
+      const x = startX + c * cellW;
+      const y = startY + r * (cellH + 6);
+      const isSweep = idx === sweepIdx;
+
+      ctx.strokeStyle = isSweep
+        ? 'rgba(56, 189, 248, 0.92)'
+        : bound
+          ? 'rgba(56, 189, 248, 0.24)'
+          : 'rgba(148, 163, 184, 0.2)';
+      ctx.fillStyle = isSweep
+        ? 'rgba(56, 189, 248, 0.16)'
+        : 'rgba(15, 23, 42, 0.55)';
+      ctx.lineWidth = isSweep ? 1.4 : 0.9;
+      ctx.beginPath();
+      ctx.rect(x + 2, y, cellW - 4, cellH);
+      ctx.fill();
+      ctx.stroke();
+
+      // 4-bit indicator pips (b3 b2 b1 b0)
+      for (let b = 0; b < 4; b += 1) {
+        const on = (nib & (1 << (3 - b))) !== 0;
+        const px = x + 9 + b * 10;
+        const py = y + cellH * 0.5;
+        ctx.fillStyle = on
+          ? b === 0
+            ? 'rgba(167, 139, 250, 0.95)'
+            : 'rgba(56, 189, 248, 0.95)'
+          : 'rgba(71, 85, 105, 0.45)';
+        ctx.fillRect(px, py - 3.5, 6, 7);
+      }
+
+      ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isSweep ? 'rgba(224, 242, 254, 0.95)' : 'rgba(148, 163, 184, 0.8)';
+      ctx.fillText(nib === 0 ? '()' : `0x${nib.toString(16).toUpperCase()}`, x + cellW - 8, y + cellH * 0.5);
+    }
+
+    ctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.72)';
+    ctx.fillText('b3 b2 b1 b0 || ()  ·  64 live quadbit nibbles from self[256]', cx, startY - 12);
   }
 
   // *->self->* recursive wildcard echo arc when active
-  if (cycleDepth > 0 && dim !== '1d') {
+  if (cycleDepth > 0 && dim !== '1d' && dim !== 'quadbit') {
     const rx = minDim * (0.46 + Math.min(cycleDepth, 6) * 0.008);
     const ry = minDim * (0.14 + Math.min(cycleDepth, 6) * 0.006);
     const tilt = -0.35 + (cycleDepth % 6) * 0.14;
@@ -609,7 +672,7 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
   const [cycle, setCycle] = useState<WildcardCycleState>(() =>
     createInitialWildcardCycle(buildSelfContainer('klein'))
   );
-  const [dim, setDim] = useState<ManifoldDim>('5d');
+  const [dim, setDim] = useState<LandingDim>('5d');
   const [bound, setBound] = useState(true);
   const [showHwaDrawer, setShowHwaDrawer] = useState(false);
   const [showQtDrawer, setShowQtDrawer] = useState(false);
@@ -618,10 +681,11 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
   const [hwaLang, setHwaLang] = useState<EmitTargetLang>('cpp');
   const [copied, setCopied] = useState(false);
   const anyDrawerOpen = showHwaDrawer || showQtDrawer;
+  const manifoldDim: ManifoldDim = dim === 'quadbit' ? '1d' : dim;
 
   const hwaSource = useMemo(
-    () => presentSelfAsHwa(container, dim, hwaLang),
-    [container, dim, hwaLang]
+    () => presentSelfAsHwa(container, manifoldDim, hwaLang),
+    [container, manifoldDim, hwaLang]
   );
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -715,7 +779,7 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
     pulseRef.current = 0.55;
   };
 
-  const handleSwitchDim = (nextDim: ManifoldDim) => {
+  const handleSwitchDim = (nextDim: LandingDim) => {
     setDim(nextDim);
     pulseRef.current = 0.85;
   };
@@ -740,11 +804,19 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
     if (hwaLang === 'lisp' || hwaLang === 'asm') {
       onLoadInWorkbench(hwaSource, hwaLang);
     } else {
-      onLoadInWorkbench(presentSelfAsHwa(container, dim, 'lisp'), 'lisp');
+      onLoadInWorkbench(presentSelfAsHwa(container, manifoldDim, 'lisp'), 'lisp');
     }
   };
 
-  const activeInfo = container.dimSummary[dim];
+  const activeInfo =
+    dim === 'quadbit'
+      ? {
+          title: 'Quadbit || () Floor',
+          metric: '64 × 4-bit nibbles',
+          seal: container.dimSummary['1d'].seal,
+        }
+      : container.dimSummary[dim];
+  const dimLabel = dim === 'quadbit' ? 'qb||()' : dim.toUpperCase();
 
   return (
     <div
@@ -803,26 +875,32 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
       {/* Center floating typography & () query control directly over the live manifold */}
       <main
         className={`pointer-events-none absolute inset-0 z-10 flex flex-col items-center px-5 text-center transition-[padding] duration-200 ${
-          dim === '1d' ? 'justify-start pt-20 sm:pt-24' : 'justify-center'
+          dim === '1d' || dim === 'quadbit' ? 'justify-start pt-16 sm:pt-20' : 'justify-center'
         } ${showQtDrawer ? 'sm:pr-[490px]' : showHwaDrawer ? 'sm:pr-[460px]' : ''}`}
       >
         <h1
           className={`font-mono font-semibold tracking-tight text-white ${
             anyDrawerOpen
-              ? 'text-4xl sm:text-5xl lg:text-6xl'
-              : 'text-5xl sm:text-7xl md:text-[5.5rem]'
+              ? 'text-3xl sm:text-4xl lg:text-5xl'
+              : 'text-3xl sm:text-5xl md:text-6xl lg:text-[4.2rem]'
           }`}
-          style={{ textShadow: '0 2px 24px rgba(5, 7, 14, 0.95), 0 0 42px rgba(56, 189, 248, 0.28)' }}
+          style={{ textShadow: '0 2px 24px rgba(5, 7, 14, 0.95), 0 0 42px rgba(56, 189, 248, 0.3)' }}
         >
-          self<span className="text-sky-300/90">&amp;&amp;</span>self[]
+          (. <span className="text-sky-300">asm</span> (.lisp <span className="text-violet-300">()</span>))
         </h1>
 
         <p
-          className="mt-2.5 rounded px-2 font-mono text-xs tracking-wide text-slate-200/90 tabular-nums sm:text-sm"
-          style={{ textShadow: '0 1px 12px rgba(5, 7, 14, 1), 0 0 20px rgba(5, 7, 14, 0.95)' }}
+          className="mt-2.5 rounded bg-[#05070E]/55 px-2.5 py-0.5 font-mono text-[11px] tracking-wide text-slate-100 tabular-nums backdrop-blur-[2px] sm:text-xs"
+          style={{ textShadow: '0 1px 12px rgba(5, 7, 14, 1)' }}
         >
-          {container.count}/{container.capacity} slots · {dim.toUpperCase()}→HWA
-          <span className="hidden sm:inline"> · {activeInfo.title}</span>
+          HWA := (. asm (. Qt&lt;T&gt; (. lisp ()))) · {dimLabel}→HWA · {activeInfo.title}
+        </p>
+
+        <p
+          className="mt-1 hidden rounded bg-[#05070E]/50 px-2.5 py-0.5 font-mono text-[11px] text-slate-300 backdrop-blur-[2px] sm:block"
+          style={{ textShadow: '0 1px 10px rgba(5, 7, 14, 1)' }}
+        >
+          self&amp;&amp;self[256] · 56 Qt&lt;T&gt; · 33 CQNL · Virtual Handlers · 6NF · Stand-alone ESP32 IDE
         </p>
 
         {/* Interactive user query bar: () := user query */}
@@ -882,20 +960,29 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
         </div>
 
         {/* Clean primary/secondary CTA row */}
-        <div className="pointer-events-auto mt-5 flex flex-wrap items-center justify-center gap-2.5">
+        <div className="pointer-events-auto mt-5 flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
-            onClick={() => onNavigate('lab')}
+            onClick={() => onNavigate('esp32ide')}
             className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-white px-4 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
           >
-            <span>Open Lab</span>
+            <span>ESP32 IDE</span>
             <ArrowRight className="h-4 w-4" />
           </button>
 
           <button
             type="button"
+            onClick={() => onNavigate('book')}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-sky-300/35 bg-sky-500/15 px-3.5 py-2 text-sm font-medium text-sky-100 backdrop-blur-md transition-colors hover:border-sky-300/60 hover:bg-sky-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            <BookOpen className="h-4 w-4 text-sky-300" />
+            <span>Read Book</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => onNavigate('workbench')}
-            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md border border-white/20 bg-slate-950/55 px-4 py-2 text-sm font-medium text-slate-100 backdrop-blur-md transition-colors hover:border-white/40 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-white/20 bg-slate-950/55 px-3.5 py-2 text-sm font-medium text-slate-100 backdrop-blur-md transition-colors hover:border-white/40 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
           >
             <span>Workbench</span>
           </button>
@@ -906,7 +993,7 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
               setShowHwaDrawer((v) => !v);
               setShowQtDrawer(false);
             }}
-            className={`inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md border px-4 py-2 text-sm font-medium backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border px-3.5 py-2 text-sm font-medium backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               showHwaDrawer
                 ? 'border-sky-400/50 bg-sky-400/20 text-white'
                 : 'border-white/20 bg-slate-950/55 text-slate-100 hover:border-white/40 hover:bg-white/10'
@@ -922,7 +1009,7 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
               setShowQtDrawer((v) => !v);
               setShowHwaDrawer(false);
             }}
-            className={`inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md border px-4 py-2 text-sm font-medium backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border px-3.5 py-2 text-sm font-medium backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               showQtDrawer
                 ? 'border-violet-400/55 bg-violet-500/25 text-white'
                 : 'border-white/20 bg-slate-950/55 text-slate-100 hover:border-white/40 hover:bg-white/10'
@@ -1138,3 +1225,5 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
     </div>
   );
 }
+
+

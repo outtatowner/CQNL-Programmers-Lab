@@ -75,3 +75,5 @@ test('all 5 ESP32-S3 challenges pass with their target configs', () => {
   assert.equal(ESP32_CHALLENGES[3].check({ ...DEFAULT_ESP32_CONFIG, profile: 'ssd1306_128' }).passed, true);
   assert.equal(ESP32_CHALLENGES[4].check({ ...DEFAULT_ESP32_CONFIG, profile: 'st7789_240', spiMhz: 80, stripDma: true }).passed, true);
 });
+
+

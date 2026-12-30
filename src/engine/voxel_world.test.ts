@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DEFAULT_ESP32_CONFIG } from './esp32s3';
+import { createQuadbitLattice, verifyLosslessBijection } from './quadbit_5d';
+import {
+  applyPhysicalSupport,
+  applyTautologySeal,
+  createVoxelWorld,
+  emitVoxelWorldHeader,
+  evaluatePhysicalResolution,
+  evaluateTautologicalResolution,
+  exportEpochToQuadbitLattice,
+  getVoxel,
+  resolveBothPhysicalAndTautological,
+  setVoxel,
+} from './voxel_world';
+
+test('default () Sanctuary world resolves both physically PASS and tautologically TAUT', () => {
+  const world = createVoxelWorld('sanctuary');
+  const phys = evaluatePhysicalResolution(world, DEFAULT_ESP32_CONFIG);
+  const taut = evaluateTautologicalResolution(world);
+
+  assert.equal(phys.status, 'PASS', phys.summary);
+  assert.equal(phys.floatingCoords.length, 0);
+  assert.equal(taut.status, 'TAUT', taut.summary);
+  assert.equal(taut.bijectionPassed, true);
+  assert.equal(taut.conflictPairs.length, 0);
+});
+
+test('floating_bug world detects both physical & tautological defects and resolveBoth fixes both', () => {
+  const broken = createVoxelWorld('floating_bug');
+  const physBefore = evaluatePhysicalResolution(broken, DEFAULT_ESP32_CONFIG);
+  const tautBefore = evaluateTautologicalResolution(broken);
+
+  assert.ok(physBefore.floatingCoords.length > 0);
+  assert.notEqual(physBefore.status, 'PASS');
+  assert.ok(tautBefore.conflictPairs.length > 0);
+  assert.equal(tautBefore.status, 'CONFLICT');
+
+  const fixed = resolveBothPhysicalAndTautological(broken, DEFAULT_ESP32_CONFIG);
+  const physAfter = evaluatePhysicalResolution(fixed, DEFAULT_ESP32_CONFIG);
+  const tautAfter = evaluateTautologicalResolution(fixed);
+
+  assert.equal(physAfter.status, 'PASS', physAfter.summary);
+  assert.equal(tautAfter.status, 'TAUT', tautAfter.summary);
+  assert.equal(tautAfter.conflictPairs.length, 0);
+});
+
+test('individual place, break, physical support, and tautology seal mutate world deterministically', () => {
+  let world = createVoxelWorld('flat_world');
+  world = setVoxel(world, 0, 2, 2, 2, 2); // floating Qt<T> block
+  assert.equal(getVoxel(world, 0, 2, 2, 2), 2);
+  assert.ok(evaluatePhysicalResolution(world, DEFAULT_ESP32_CONFIG).floatingCoords.length === 1);
+
+  world = applyPhysicalSupport(world, DEFAULT_ESP32_CONFIG);
+  assert.equal(getVoxel(world, 0, 2, 1, 2), 1);
+  assert.equal(getVoxel(world, 0, 2, 0, 2), 1);
+  assert.equal(evaluatePhysicalResolution(world, DEFAULT_ESP32_CONFIG).status, 'PASS');
+
+  // Remove the block cleanly
+  world = setVoxel(world, 0, 2, 2, 2, 0);
+  assert.equal(getVoxel(world, 0, 2, 2, 2), 0);
+
+  // Add unmediated conflict and seal
+  world = setVoxel(world, 1, 0, 0, 0, 2);
+  world = setVoxel(world, 1, 1, 0, 0, 3);
+  assert.equal(evaluateTautologicalResolution(world).status, 'CONFLICT');
+  world = applyTautologySeal(world);
+  assert.equal(evaluateTautologicalResolution(world).status, 'TAUT');
+});
+
+test('voxel world syncs losslessly to 5D->1D quadbit lattice and emits packed C++17 header', () => {
+  const seed = createQuadbitLattice('mesh_wave', 'test', 0);
+  const world = createVoxelWorld('sync_quadbit', seed);
+  const exported = exportEpochToQuadbitLattice(world, 0);
+  const bij = verifyLosslessBijection(exported);
+  assert.equal(bij.passed, true);
+
+  const header = emitVoxelWorldHeader(world, DEFAULT_ESP32_CONFIG);
+  assert.match(header, /kWorldPacked\[128\]/);
+  assert.match(header, /namespace cqnl::voxel4d/);
+  assert.match(header, /Physical Proof:/);
+  assert.match(header, /Tautological Proof:/);
+});

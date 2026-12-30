@@ -70,9 +70,18 @@ test('buildFlashPackageFiles live-wires student Lisp/ASM edits into main.cpp, pl
     summary,
     customQtHeader
   );
-  assert.equal(files.length, 10);
+  assert.equal(files.length, 18);
+  const traceManifest = files.find((f) => f.path === 'docs/trace_5d_manifest.json')!.content;
+  assert.ok(traceManifest.includes('"schema": "cqnl-trace-5d-v1"'));
   const mainCpp = files.find((f) => f.path === 'src/main.cpp')!.content;
+  const nativeHeader = files.find((f) => f.path === 'src/cqnl_native.h')!.content;
+  const nativeLisp = files.find((f) => f.path === 'logic/cqnl_native.lisp')!.content;
   const httpHeader = files.find((f) => f.path === 'src/http_fb0_server.h')!.content;
+  const datastoreHeader = files.find((f) => f.path === 'src/datastore_6nf.h')!.content;
+  const datasetJson = files.find((f) => f.path === 'data/dataset.6nf.json')!.content;
+  const freenoveHeader = files.find((f) => f.path === 'src/freenove_kit.h')!.content;
+  const handlersHeader = files.find((f) => f.path === 'src/qt_handlers.h')!.content;
+  const moclessHeader = files.find((f) => f.path === 'src/qt_mocless_all.h')!.content;
   const qtHeader = files.find((f) => f.path === 'src/qt_ui_layout.h')!.content;
   const ini = files.find((f) => f.path === 'platformio.ini')!.content;
   const cmake = files.find((f) => f.path === 'CMakeLists.txt')!.content;
@@ -80,8 +89,22 @@ test('buildFlashPackageFiles live-wires student Lisp/ASM edits into main.cpp, pl
   assert.ok(mainCpp.includes('CQNL_APP_VM_OUTPUT   "123"'));
   assert.ok(mainCpp.includes(summary.checksumHex));
   assert.ok(mainCpp.includes('CQNL_APP_ASM[]'));
+  assert.ok(mainCpp.includes('#include "cqnl_native.h"'));
+  assert.ok(mainCpp.includes('cqnl_native_init();'));
+  assert.ok(nativeHeader.includes('namespace cqnl::native'));
+  assert.ok(nativeLisp.includes('cqnl_active_hw'));
+  assert.ok(mainCpp.includes('#include "datastore_6nf.h"'));
+  assert.ok(mainCpp.includes('#include "freenove_kit.h"'));
   assert.ok(mainCpp.includes('#include "http_fb0_server.h"'));
+  assert.ok(mainCpp.includes('#include "qt_handlers.h"'));
+  assert.ok(mainCpp.includes('#include "qt_mocless_all.h"'));
   assert.ok(mainCpp.includes('#include "qt_ui_layout.h"'));
+  assert.ok(mainCpp.includes('cqnl_6nf_register_http()'));
+  assert.ok(datastoreHeader.includes('CQNL_6NF_DATASET'));
+  assert.ok(datasetJson.includes('"schema": "cqnl-6nf-v1"'));
+  assert.ok(freenoveHeader.includes('FN_KIT_PART_TYPES'));
+  assert.ok(handlersHeader.includes('CQNL_HANDLER_COUNT'));
+  assert.ok(moclessHeader.includes('HEADER_ONLY_MOCLESS_C++17'));
   assert.ok(mainCpp.includes('cqnl_http_fb0_begin()'));
   assert.ok(httpHeader.includes('/fb0.bin'));
   assert.ok(httpHeader.includes('/fb1.bin'));
@@ -103,9 +126,9 @@ test('buildFlashPackageFiles live-wires student Lisp/ASM edits into main.cpp, pl
   assert.equal(dv.getUint32(0, true), 0x04034b50);
   // PK\x05\x06 EOCD magic at end - 22
   assert.equal(dv.getUint32(zip.length - 22, true), 0x06054b50);
-  // Entry count matches 10 files (EOCD offsets 8 & 10)
-  assert.equal(dv.getUint16(zip.length - 14, true), 10);
-  assert.equal(dv.getUint16(zip.length - 12, true), 10);
+  // Entry count matches 18 files (EOCD offsets 8 & 10)
+  assert.equal(dv.getUint16(zip.length - 14, true), 18);
+  assert.equal(dv.getUint16(zip.length - 12, true), 18);
   // Central directory size (EOCD offset 12) is positive
   assert.ok(dv.getUint32(zip.length - 10, true) > 0);
 
@@ -181,3 +204,5 @@ test('all 8 CALC_TEXTBOOK_CHAPTERS code examples compile and execute accurately 
     assert.deepEqual(vm.output, ch.example.expectedOutput, `${ch.id} output mismatch`);
   }
 });
+
+

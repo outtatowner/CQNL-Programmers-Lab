@@ -199,3 +199,5 @@ export function MachinePane({ vm, program }: MachinePaneProps) {
     </section>
   );
 }
+
+

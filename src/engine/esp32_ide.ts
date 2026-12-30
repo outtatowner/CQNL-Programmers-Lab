@@ -8,12 +8,17 @@
 import {
   type Esp32BoardConfig,
   generateEsp32Bundle,
+  getEsp32Chip,
   getEsp32Profile,
   estimateEsp32Budget,
 } from './esp32s3';
 import { evalCalcOnVm, type CalcOp, type UiHwaSpec } from './ui_hwa';
 import { BAN3, MAGIC_4DOS, MAGIC_HQ6T, TAG_HOLON_QT6_T } from './qt_bridge';
 import { hex16, hex32 } from './cqnl';
+import { generateMoclessHeader } from './qt_mocless';
+import { createDiskFromDataset, export6nfJson, generate6nfHeader } from './datastore_6nf';
+import { generateFreenoveHeader } from './freenove_kit';
+import { generateCqnlNativeHeader, generateCqnlNativeLispBindings } from './cqnl_native';
 
 export type ActiveWireId = 'none' | 'usb' | 'mosi' | 'sclk' | 'cs' | 'dc' | 'rst' | 'bl' | 'led';
 
@@ -426,6 +431,29 @@ inline void cqnl_http_fb0_begin() {
     cqnl_http.send(200, "application/json", json);
   });
 
+  cqnl_http.on("/handlers.json", HTTP_GET, []() {
+    cqnl_http.send(200, "application/json", cqnl_handlers_json());
+  });
+
+  cqnl_http.on("/state.json", HTTP_GET, []() {
+    String json = String("{\\"fsm\\":\\"") + cqnl_fsm_state +
+                  "\\",\\"last_handler\\":\\"" + cqnl_last_handler_id +
+                  "\\",\\"last_out\\":\\"" + cqnl_last_handler_out +
+                  "\\",\\"fires\\":" + String(cqnl_handler_fire_count) +
+                  ",\\"bind\\":\\"" + cqnl_fb_bind + "\\"}";
+    cqnl_http.send(200, "application/json", json);
+  });
+
+  cqnl_http.on("/event", HTTP_GET, []() {
+    String wid = cqnl_http.arg("widget");
+    String ev = cqnl_http.arg("event");
+    uint16_t fired = cqnl_dispatch_handler(wid.c_str(), ev.c_str());
+    String json = String("{\\"fired\\":") + String(fired) +
+                  ",\\"fsm\\":\\"" + cqnl_fsm_state +
+                  "\\",\\"last_out\\":\\"" + cqnl_last_handler_out + "\\"}";
+    cqnl_http.send(200, "application/json", json);
+  });
+
   cqnl_http.on("/rebind", HTTP_GET, []() {
     String t = cqnl_http.arg("target");
     if (t == "fb0" || t == "fb1" || t == "mix") cqnl_fb_bind = (t == "fb0") ? "fb0" : (t == "mix" ? "mix" : "fb1");
@@ -433,7 +461,7 @@ inline void cqnl_http_fb0_begin() {
   });
 
   cqnl_http.on("/status", HTTP_GET, []() {
-    cqnl_http.send(200, "text/plain", String("OK · CQNL /dev/fb0 (heartbeat) + /dev/fb1 (Qt<T> UI) · bind=") + cqnl_fb_bind);
+    cqnl_http.send(200, "text/plain", String("OK · CQNL /dev/fb0 (heartbeat) + /dev/fb1 (Qt<T> UI) · fsm=") + cqnl_fsm_state + " · bind=" + cqnl_fb_bind);
   });
 
   cqnl_http.begin();
@@ -488,7 +516,18 @@ export function buildFlashPackageFiles(
   asmSource: string,
   uiSpec: UiHwaSpec,
   liveSummary?: LiveLogicSummary,
-  qtLayoutCpp?: string
+  qtLayoutCpp?: string,
+  opts?: {
+    datastoreHeaderCpp?: string;
+    datastoreDatasetJson?: string;
+    handlersHeaderCpp?: string;
+    freenoveHeaderCpp?: string;
+    traceManifestJson?: string;
+    cqnlNativeHeaderCpp?: string;
+    cqnlNativeLisp?: string;
+    napkinSvg?: string;
+    libraryFiles?: FlashProjectFile[];
+  }
 ): FlashProjectFile[] {
   const base = generateEsp32Bundle(config);
   const meta = getEsp32Profile(config.profile);
@@ -515,7 +554,12 @@ export function buildFlashPackageFiles(
   const liveAppName = escapeCppString(summary.appName);
 
   const liveMainCppHeader = `// LIVE-WIRED CQNL APP METADATA (auto-updated from IDE ${summary.mode.toUpperCase()} editor)
+#include "cqnl_native.h"
+#include "datastore_6nf.h"
+#include "freenove_kit.h"
 #include "http_fb0_server.h"
+#include "qt_handlers.h"
+#include "qt_mocless_all.h"
 #include "qt_ui_layout.h"
 #define CQNL_APP_NAME        "${liveAppName}"
 #define CQNL_APP_SOURCE_MODE "${summary.mode}"
@@ -543,12 +587,15 @@ ${asmArrayLiteral}
       `  Serial.printf("APP=%s OPS=%d CYCLES=%d HEAP=%d CRC=%08X\\n",
                 CQNL_APP_NAME, CQNL_APP_ASM_OPS, CQNL_APP_VM_CYCLES, CQNL_APP_HEAP_CELLS, CQNL_APP_CHECKSUM);
   Serial.printf("VM_OUT=%s\\n", CQNL_APP_VM_OUTPUT);
+  cqnl_native_init();
+  cqnl_dispatch_boot_handlers();
   cqnl_http_fb0_begin();
+  cqnl_6nf_register_http();
   cqnl_print_damp_oracle();`
     )
     .replace(
       'void loop() {',
-      `void loop() {\n  cqnl_http_fb0_tick();`
+      `void loop() {\n  cqnl_dispatch_tick_handlers(millis());\n  cqnl_http_fb0_tick();`
     );
 
   const httpHeader = buildHttpFb0ServerHeader(config, summary, 'ap');
@@ -559,9 +606,41 @@ ${asmArrayLiteral}
 static constexpr int CQNL_UI_COUNT = ${summary.widgetCount};
 `;
 
+  // Extract qtClass names from qtLayoutCpp if available for accurate header summary
+  const detectedClasses = Array.from(
+    (layoutHeader.matchAll(/"(Q[A-Z][A-Za-z0-9]+)"/g))
+  ).map((m) => m[1]);
+  const moclessHeader = generateMoclessHeader(summary.appName, detectedClasses);
+  const defaultDisk = createDiskFromDataset('empty');
+  const datastoreHeader = opts?.datastoreHeaderCpp ?? generate6nfHeader(defaultDisk, summary.appName);
+  const datastoreJson = opts?.datastoreDatasetJson ?? export6nfJson(defaultDisk);
+  const handlersHeader =
+    opts?.handlersHeaderCpp ??
+    `// Default Qt<T> handler dispatch table (edit in Handlers & FSM tab)
+#pragma once
+#include <cstdint>
+static constexpr uint16_t CQNL_HANDLER_COUNT = 0u;
+`;
+  const freenoveHeader = opts?.freenoveHeaderCpp ?? generateFreenoveHeader();
+  const cqnlNativeHeader =
+    opts?.cqnlNativeHeaderCpp ?? generateCqnlNativeHeader(summary.appName, [], config);
+  const cqnlNativeLisp =
+    opts?.cqnlNativeLisp ?? generateCqnlNativeLispBindings(summary.appName, []);
+  const traceManifestJson =
+    opts?.traceManifestJson ??
+    JSON.stringify(
+      {
+        schema: 'cqnl-trace-5d-v1',
+        app_name: summary.appName,
+        app_crc32: summary.checksumHex,
+        note: 'Generated without full tensor graph input.',
+      },
+      null,
+      2
+    );
+
   const livePlatformioIni = `${base.platformioIni}
-; Live-synced IDE build flags (CRC ${summary.checksumHex})
-build_flags =
+  ; Live-synced IDE build flags (CRC ${summary.checksumHex})
   -DCQNL_APP_ASM_OPS=${summary.asmLines.length}
   -DCQNL_APP_WIDGET_CNT=${summary.widgetCount}
   -DCQNL_APP_CHECKSUM=${summary.checksumHex}u
@@ -599,29 +678,54 @@ pio device monitor -b ${config.serialBaud}
 Connect to WiFi AP \`CQNL-ESP32S3\` (password \`4dos-cqnl\`) and open \`http://192.168.4.1/\` to view the exact device framebuffer live in any browser.
 
 ## Included Files
-- \`src/main.cpp\` — ESP32-S3 firmware with embedded ASM program & HTTP server hooks
-- \`src/http_fb0_server.h\` — Built-in HTTP server serving \`/\`, \`/fb0.bin\`, \`/fb0.json\`, \`/status\`
+- \`src/main.cpp\` — ESP32-S3 firmware with embedded ASM program, native init, HTTP server & 6NF disk hooks
+- \`src/cqnl_native.h\` — Header-only CQNL 1.0 Native Hardware Library (sensors, displays, actuators, safe GPIO)
+- \`src/http_fb0_server.h\` — Built-in HTTP server serving \`/\`, \`/fb0.bin\`, \`/fb1.bin\`, \`/fb0.json\`, \`/fb1.json\`, \`/handlers.json\`, \`/state.json\`, \`/event\`, \`/rebind\`, \`/status\`
+- \`src/datastore_6nf.h\` — 6NF temporal datastore complementing HTTP with \`/db/*\` endpoints on SPIFFS
+- \`src/freenove_kit.h\` — Freenove ESP32-S3 Starter Kit (FNK0082/FNK0083) safe GPIO & sensor pin map
+- \`src/qt_handlers.h\` — Executable Qt<T> Lisp handler runtime (per-handler ASM ops, 6NF DB writes, UI updates, FSM dispatcher)
+- \`src/qt_mocless_all.h\` — Header-only cross-platform mocless Qt<T> C++17 toolkit (56 elements, hwa dispatch)
 - \`src/qt_ui_layout.h\` — Zero-moc Qt<T> WYSIWYG layout coordinates
+- \`data/dataset.6nf.json\` — Pre-generated 6NF dataset ready for \`pio run -t uploadfs\`
 - \`platformio.ini\` — Board, pin, and live CRC build flags
 - \`CMakeLists.txt\` — ESP-IDF project stub (${summary.safeIdent})
-- \`partitions.csv\` — Safe flash partition table
+- \`partitions.csv\` — Safe flash partition table (includes 1MB \`spiffs\` @ \`0x1F0000\`)
 - \`logic/app.lisp\` — Homoiconic UI/logic source
+- \`logic/cqnl_native.lisp\` — Runnable Lisp FFI bindings for CQNL native hardware drivers
 - \`logic/app.asm\` — Compiled register-machine assembly (${summary.asmLines.length} ops)
-- \`docs/wiring.txt\` — Verified ESP32-S3 ↔ Display pinout table
+- \`docs/wiring.txt\` — Verified ${getEsp32Chip(config.chip).label} ↔ Display pinout table
+- \`docs/trace_5d_manifest.json\` — 5D code-path datum & factum provenance manifest${opts?.napkinSvg ? '\n- `docs/napkin_sketch.svg` — Original napkin sketch blueprint SVG' : ''}${opts?.libraryFiles?.length ? `\n- \`lib/ESP32_CQNL_QT/*\` — Freestanding zero-moc HWA := (. HWA HWA[]) & ESP32* library (${opts.libraryFiles.length} files)` : ''}
 `;
 
-  return [
+  const files: FlashProjectFile[] = [
     { path: 'src/main.cpp', content: liveMainCpp },
+    { path: 'src/cqnl_native.h', content: cqnlNativeHeader },
     { path: 'src/http_fb0_server.h', content: httpHeader },
+    { path: 'src/datastore_6nf.h', content: datastoreHeader },
+    { path: 'src/freenove_kit.h', content: freenoveHeader },
+    { path: 'src/qt_handlers.h', content: handlersHeader },
+    { path: 'src/qt_mocless_all.h', content: moclessHeader },
     { path: 'src/qt_ui_layout.h', content: layoutHeader },
+    { path: 'data/dataset.6nf.json', content: datastoreJson },
     { path: 'platformio.ini', content: livePlatformioIni },
     { path: 'CMakeLists.txt', content: cmakeLists },
     { path: 'partitions.csv', content: partitionsCsv },
     { path: 'logic/app.lisp', content: lispSource },
+    { path: 'logic/cqnl_native.lisp', content: cqnlNativeLisp },
     { path: 'logic/app.asm', content: asmSource },
     { path: 'docs/wiring.txt', content: base.wiringTable },
-    { path: 'README.md', content: readme },
+    { path: 'docs/trace_5d_manifest.json', content: traceManifestJson },
   ];
+  if (opts?.napkinSvg) {
+    files.push({ path: 'docs/napkin_sketch.svg', content: opts.napkinSvg });
+  }
+  if (opts?.libraryFiles?.length) {
+    for (const lf of opts.libraryFiles) {
+      files.push({ path: `lib/ESP32_CQNL_QT/${lf.path}`, content: lf.content });
+    }
+  }
+  files.push({ path: 'README.md', content: readme });
+  return files;
 }
 
 // ---------------------------------------------------------------------------
@@ -725,3 +829,5 @@ export function buildStoreZip(files: FlashProjectFile[]): Uint8Array {
   out.set(eocd, pos);
   return out;
 }
+
+

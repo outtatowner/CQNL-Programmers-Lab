@@ -8,6 +8,8 @@ export interface SavedPreferences {
   completedLessonIds?: string[];
   completedChapterIds?: string[];
   calcTextbookReadIds?: string[];
+  completedGuideLabIds?: string[];
+  completedGuideSteps?: Record<string, string[]>;
 }
 
 export function loadPreferences(): Partial<SavedPreferences> {
@@ -27,3 +29,5 @@ export function savePreferences(prefs: SavedPreferences): void {
     // ignore quota errors in restricted frames
   }
 }
+
+

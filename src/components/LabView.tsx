@@ -20,6 +20,7 @@ import {
   type LabCheckResult,
   type LabLesson,
 } from '../engine/lab';
+import { CodeEditor } from './CodeEditor';
 import { ConsHeapGraph } from './ConsHeapGraph';
 import { CqnlSimulatorPanel } from './CqnlSimulatorPanel';
 import { Esp32ChallengePanel } from './Esp32ChallengePanel';
@@ -35,6 +36,7 @@ interface LabViewProps {
   completedChapterIds: string[];
   onToggleChapterRead: (chapterId: string) => void;
   onLoadInWorkbench: (code: string, mode: 'lisp' | 'asm') => void;
+  onOpenBook?: () => void;
 }
 
 const TRACK_LABELS: Record<LabLesson['track'], string> = {
@@ -57,6 +59,7 @@ export function LabView({
   completedChapterIds,
   onToggleChapterRead,
   onLoadInWorkbench,
+  onOpenBook,
 }: LabViewProps) {
   const [subTab, setSubTab] = useState<'lessons' | 'hwa' | 'builder' | 'textbook' | 'sandbox' | 'cqnl' | 'esp32'>('lessons');
   const [builderPreset, setBuilderPreset] = useState<string>('calculator');
@@ -257,19 +260,36 @@ export function LabView({
           onLoadInWorkbench={onLoadInWorkbench}
         />
       ) : subTab === 'textbook' ? (
-        <TextbookPanel
-          completedChapterIds={completedChapterIds}
-          onToggleChapterRead={onToggleChapterRead}
-          onOpenLesson={(lessonId) => {
-            selectLesson(lessonId);
-            setSubTab('lessons');
-          }}
-          onOpenUiBuilder={(presetId) => {
-            setBuilderPreset(presetId);
-            setSubTab('builder');
-          }}
-          onLoadInWorkbench={onLoadInWorkbench}
-        />
+        <div className="space-y-3">
+          {onOpenBook && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs dark:border-sky-500/30 dark:bg-sky-500/10">
+              <span className="text-slate-700 dark:text-slate-200">
+                Looking for all 16 chapters covering HWA Edit, 5D Tensor, 56 Qt&lt;T&gt;, Virtual Handlers, and 6NF?
+              </span>
+              <button
+                type="button"
+                onClick={onOpenBook}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-sky-600 px-2.5 py-1 font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+              >
+                <span>Open Full Book</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+          <TextbookPanel
+            completedChapterIds={completedChapterIds}
+            onToggleChapterRead={onToggleChapterRead}
+            onOpenLesson={(lessonId) => {
+              selectLesson(lessonId);
+              setSubTab('lessons');
+            }}
+            onOpenUiBuilder={(presetId) => {
+              setBuilderPreset(presetId);
+              setSubTab('builder');
+            }}
+            onLoadInWorkbench={onLoadInWorkbench}
+          />
+        </div>
       ) : subTab === 'hwa' ? (
         <HwaQtGuidePanel
           onStartLesson09={() => {
@@ -412,14 +432,13 @@ export function LabView({
                   </div>
                 )}
 
-                <textarea
-                  aria-label="Lesson code editor"
+                <CodeEditor
+                  ariaLabel="Lesson code editor"
                   value={code}
-                  onChange={(e) => setDrafts((prev) => ({ ...prev, [lesson.id]: e.target.value }))}
-                  spellCheck={false}
-                  wrap="off"
-                  rows={9}
-                  className="w-full flex-1 resize-y overflow-x-auto whitespace-pre bg-slate-50/70 p-4 font-mono text-[13px] leading-6 text-slate-900 focus:outline-none dark:bg-[#0B0F17] dark:text-slate-100"
+                  lang={lesson.mode}
+                  onChange={(next) => setDrafts((prev) => ({ ...prev, [lesson.id]: next }))}
+                  onRunShortcut={handleCheck}
+                  heightClass="h-[240px]"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3.5 py-2.5 dark:border-slate-800">
@@ -666,3 +685,5 @@ export function LabView({
     </div>
   );
 }
+
+

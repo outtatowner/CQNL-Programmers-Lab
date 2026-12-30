@@ -18,7 +18,26 @@ import { BAN3, MAGIC_4DOS, MAGIC_HQ6T, TAG_HOLON_QT6_T, WAVE_N } from './qt_brid
 import { hex16, hex32 } from './cqnl';
 import { q16MulAsr } from './cqnl_core';
 
-export type Esp32DisplayProfile = 'headless' | 'st7789_240' | 'ili9341_320' | 'ssd1306_128';
+export type Esp32ChipVariantId =
+  | 'esp32'
+  | 'esp32_s2'
+  | 'esp32_s3'
+  | 'esp32_c2'
+  | 'esp32_c3'
+  | 'esp32_c5'
+  | 'esp32_c6'
+  | 'esp32_c61'
+  | 'esp32_h2'
+  | 'esp32_p4'
+  | 'esp32_auto';
+
+export type Esp32DisplayProfile =
+  | 'headless'
+  | 'st7789_240'
+  | 'ili9341_320'
+  | 'ssd1306_128'
+  | 'gc9a01_240'
+  | 'sh8601_466';
 
 export interface Esp32Pins {
   mosi: number;
@@ -30,7 +49,77 @@ export interface Esp32Pins {
   led: number;
 }
 
+export type Esp32BarrierIsa = 'xtensa_memw' | 'riscv_fence' | 'auto';
+
+export interface Esp32ChipMeta {
+  id: Esp32ChipVariantId;
+  label: string;
+  short: string;
+  arch:
+    | 'Xtensa LX6'
+    | 'Xtensa LX7'
+    | 'RISC-V RV32IMC'
+    | 'RISC-V RV32IMAC'
+    | 'RISC-V Dual HP'
+    | 'ESP32* Auto';
+  cores: 1 | 2;
+  maxMhz: number;
+  sramBytes: number;
+  maxGpio: number;
+  psramMaxMb: number;
+  flashMaxMb: number;
+  simdLanes: number;
+  hasDualBandWifi: boolean;
+  hasMipiDsi: boolean;
+  hasUsbOtg: boolean;
+  hasLpCore: boolean;
+  maxSpiMhz: 20 | 40 | 80;
+  adcChannels: number;
+  pwmChannels: number;
+  barrierIsa: Esp32BarrierIsa;
+  idfTargetMacro: string;
+  flashPins: number[];
+  usbPins: number[];
+  octalPsramPins: number[];
+  strappingPins: number[];
+  hasWifi: boolean;
+  hasBle: boolean;
+  hasThread: boolean;
+  hasEthernet: boolean;
+  platformioBoard: string;
+  defaultPins: Esp32Pins;
+  summary: string;
+}
+
+export interface TargetMaxCapability {
+  chipId: Esp32ChipVariantId;
+  chipLabel: string;
+  formula: string;
+  barrierIsa: Esp32BarrierIsa;
+  idfTargetMacro: string;
+  cores: 1 | 2;
+  maxMhz: number;
+  sramBytes: number;
+  usableSramBytes: number;
+  psramMaxMb: number;
+  flashMaxMb: number;
+  vectorLanes: number;
+  consCap: number;
+  organelleSlots: number;
+  continuumPages: number;
+  holodbPages: number;
+  estQ16Mops: number;
+  maxSpiMhz: 20 | 40 | 80;
+  serialBaud: 921600;
+  psramOctal: boolean;
+  stripDma: boolean;
+  recommendedBufferMode: 'headless_cdc' | 'mono_full' | 'strip_dma_16' | 'full_frame_psram';
+  radioSummary: string;
+  peripherals: string[];
+}
+
 export interface Esp32BoardConfig {
+  chip?: Esp32ChipVariantId;
   profile: Esp32DisplayProfile;
   psramOctal: boolean;
   stripDma: boolean;
@@ -48,11 +137,378 @@ export interface Esp32ProfileMeta {
   bpp: number; // bits per pixel
   driver: string;
   hasScreen: boolean;
+  shape: 'rect' | 'round';
   summary: string;
 }
 
 export const ESP32_INTERNAL_SRAM_BYTES = 512 * 1024;
 export const ESP32_CQNL_CORE_BYTES = 4096 + 256 * 16 + WAVE_N * 4 * 3 + 24576; // continuum ctx + self[256] + waves + FreeRTOS/stack reserve
+
+export const ESP32_CHIP_VARIANTS: ReadonlyArray<Esp32ChipMeta> = [
+  {
+    id: 'esp32',
+    label: 'ESP32 (Classic)',
+    short: 'ESP32',
+    arch: 'Xtensa LX6',
+    cores: 2,
+    maxMhz: 240,
+    sramBytes: 520 * 1024,
+    maxGpio: 39,
+    psramMaxMb: 8,
+    flashMaxMb: 16,
+    simdLanes: 1,
+    hasDualBandWifi: false,
+    hasMipiDsi: false,
+    hasUsbOtg: false,
+    hasLpCore: false,
+    maxSpiMhz: 40,
+    adcChannels: 18,
+    pwmChannels: 16,
+    barrierIsa: 'xtensa_memw',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32',
+    flashPins: [6, 7, 8, 9, 10, 11],
+    usbPins: [],
+    octalPsramPins: [16, 17],
+    strappingPins: [0, 2, 5, 12, 15],
+    hasWifi: true,
+    hasBle: true,
+    hasThread: false,
+    hasEthernet: true,
+    platformioBoard: 'esp32dev',
+    defaultPins: { mosi: 23, sclk: 18, cs: 5, dc: 19, rst: 21, bl: 22, led: 2 },
+    summary: 'Dual-core classic Xtensa LX6 with Wi-Fi, Bluetooth Classic/BLE, and RMII Ethernet.',
+  },
+  {
+    id: 'esp32_s2',
+    label: 'ESP32-S2 (Single LX7)',
+    short: 'S2',
+    arch: 'Xtensa LX7',
+    cores: 1,
+    maxMhz: 240,
+    sramBytes: 320 * 1024,
+    maxGpio: 46,
+    psramMaxMb: 8,
+    flashMaxMb: 16,
+    simdLanes: 1,
+    hasDualBandWifi: false,
+    hasMipiDsi: false,
+    hasUsbOtg: true,
+    hasLpCore: true,
+    maxSpiMhz: 80,
+    adcChannels: 20,
+    pwmChannels: 8,
+    barrierIsa: 'xtensa_memw',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32S2',
+    flashPins: [26, 27, 28, 29, 30, 31, 32],
+    usbPins: [19, 20],
+    octalPsramPins: [33, 34, 35, 36, 37],
+    strappingPins: [0, 45, 46],
+    hasWifi: true,
+    hasBle: false,
+    hasThread: false,
+    hasEthernet: false,
+    platformioBoard: 'esp32-s2-saola-1',
+    defaultPins: { mosi: 11, sclk: 12, cs: 10, dc: 9, rst: 8, bl: 7, led: 15 },
+    summary: 'Native USB OTG + Wi-Fi single-core LX7 with ULP-RISC-V coprocessor; no BLE radio onboard.',
+  },
+  {
+    id: 'esp32_s3',
+    label: 'ESP32-S3 (Dual LX7)',
+    short: 'S3',
+    arch: 'Xtensa LX7',
+    cores: 2,
+    maxMhz: 240,
+    sramBytes: 512 * 1024,
+    maxGpio: 48,
+    psramMaxMb: 16,
+    flashMaxMb: 32,
+    simdLanes: 8,
+    hasDualBandWifi: false,
+    hasMipiDsi: false,
+    hasUsbOtg: true,
+    hasLpCore: true,
+    maxSpiMhz: 80,
+    adcChannels: 20,
+    pwmChannels: 8,
+    barrierIsa: 'xtensa_memw',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32S3',
+    flashPins: [26, 27, 28, 29, 30, 31, 32],
+    usbPins: [19, 20],
+    octalPsramPins: [33, 34, 35, 36, 37],
+    strappingPins: [0, 3, 45, 46],
+    hasWifi: true,
+    hasBle: true,
+    hasThread: false,
+    hasEthernet: false,
+    platformioBoard: 'esp32-s3-devkitc-1',
+    defaultPins: { mosi: 11, sclk: 12, cs: 10, dc: 9, rst: 8, bl: 7, led: 48 },
+    summary: 'Flagship dual-core LX7 with PIE vector SIMD, Octal PSRAM, Wi-Fi 4, and BLE 5.',
+  },
+  {
+    id: 'esp32_c2',
+    label: 'ESP32-C2 / ESP8684 (RISC-V)',
+    short: 'C2',
+    arch: 'RISC-V RV32IMC',
+    cores: 1,
+    maxMhz: 120,
+    sramBytes: 272 * 1024,
+    maxGpio: 20,
+    psramMaxMb: 0,
+    flashMaxMb: 4,
+    simdLanes: 1,
+    hasDualBandWifi: false,
+    hasMipiDsi: false,
+    hasUsbOtg: false,
+    hasLpCore: false,
+    maxSpiMhz: 40,
+    adcChannels: 5,
+    pwmChannels: 6,
+    barrierIsa: 'riscv_fence',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32C2',
+    flashPins: [12, 13, 14, 15, 16, 17],
+    usbPins: [],
+    octalPsramPins: [],
+    strappingPins: [8, 9],
+    hasWifi: true,
+    hasBle: true,
+    hasThread: false,
+    hasEthernet: false,
+    platformioBoard: 'esp32-c2-devkitm-1',
+    defaultPins: { mosi: 6, sclk: 4, cs: 7, dc: 5, rst: 10, bl: 3, led: 2 },
+    summary: 'Ultra-compact ESP8684 RISC-V MCU (120 MHz, 272 KB SRAM) with Wi-Fi 4 and BLE 5.',
+  },
+  {
+    id: 'esp32_c3',
+    label: 'ESP32-C3 (RISC-V)',
+    short: 'C3',
+    arch: 'RISC-V RV32IMC',
+    cores: 1,
+    maxMhz: 160,
+    sramBytes: 400 * 1024,
+    maxGpio: 21,
+    psramMaxMb: 0,
+    flashMaxMb: 16,
+    simdLanes: 1,
+    hasDualBandWifi: false,
+    hasMipiDsi: false,
+    hasUsbOtg: false,
+    hasLpCore: false,
+    maxSpiMhz: 80,
+    adcChannels: 6,
+    pwmChannels: 6,
+    barrierIsa: 'riscv_fence',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32C3',
+    flashPins: [12, 13, 14, 15, 16, 17],
+    usbPins: [18, 19],
+    octalPsramPins: [],
+    strappingPins: [2, 8, 9],
+    hasWifi: true,
+    hasBle: true,
+    hasThread: false,
+    hasEthernet: false,
+    platformioBoard: 'esp32-c3-devkitm-1',
+    defaultPins: { mosi: 6, sclk: 4, cs: 7, dc: 5, rst: 10, bl: 3, led: 8 },
+    summary: 'Ultra-lean single-core RISC-V MCU with Wi-Fi 4 and BLE 5 (22 GPIOs).',
+  },
+  {
+    id: 'esp32_c5',
+    label: 'ESP32-C5 (Dual-Band Wi-Fi 6)',
+    short: 'C5',
+    arch: 'RISC-V RV32IMAC',
+    cores: 1,
+    maxMhz: 240,
+    sramBytes: 384 * 1024,
+    maxGpio: 28,
+    psramMaxMb: 8,
+    flashMaxMb: 16,
+    simdLanes: 1,
+    hasDualBandWifi: true,
+    hasMipiDsi: false,
+    hasUsbOtg: false,
+    hasLpCore: true,
+    maxSpiMhz: 80,
+    adcChannels: 6,
+    pwmChannels: 6,
+    barrierIsa: 'riscv_fence',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32C5',
+    flashPins: [16, 17, 18, 19, 20, 21],
+    usbPins: [13, 14],
+    octalPsramPins: [],
+    strappingPins: [2, 7, 27],
+    hasWifi: true,
+    hasBle: true,
+    hasThread: true,
+    hasEthernet: false,
+    platformioBoard: 'esp32-c5-devkitc-1',
+    defaultPins: { mosi: 6, sclk: 4, cs: 10, dc: 5, rst: 8, bl: 3, led: 9 },
+    summary: 'Dual-band 2.4/5 GHz Wi-Fi 6 + BLE 5 + 802.15.4 Thread/Zigbee RISC-V @ 240 MHz.',
+  },
+  {
+    id: 'esp32_c6',
+    label: 'ESP32-C6 (Wi-Fi 6 + Thread)',
+    short: 'C6',
+    arch: 'RISC-V RV32IMAC',
+    cores: 1,
+    maxMhz: 160,
+    sramBytes: 512 * 1024,
+    maxGpio: 30,
+    psramMaxMb: 0,
+    flashMaxMb: 16,
+    simdLanes: 1,
+    hasDualBandWifi: false,
+    hasMipiDsi: false,
+    hasUsbOtg: false,
+    hasLpCore: true,
+    maxSpiMhz: 80,
+    adcChannels: 7,
+    pwmChannels: 6,
+    barrierIsa: 'riscv_fence',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32C6',
+    flashPins: [24, 25, 26, 27, 28, 29, 30],
+    usbPins: [12, 13],
+    octalPsramPins: [],
+    strappingPins: [8, 9, 15],
+    hasWifi: true,
+    hasBle: true,
+    hasThread: true,
+    hasEthernet: false,
+    platformioBoard: 'esp32-c6-devkitc-1',
+    defaultPins: { mosi: 6, sclk: 7, cs: 18, dc: 19, rst: 20, bl: 21, led: 8 },
+    summary: 'Multi-radio RISC-V: Wi-Fi 6, BLE 5.3, and 802.15.4 Thread/Zigbee.',
+  },
+  {
+    id: 'esp32_c61',
+    label: 'ESP32-C61 (Wi-Fi 6 + PSRAM)',
+    short: 'C61',
+    arch: 'RISC-V RV32IMAC',
+    cores: 1,
+    maxMhz: 160,
+    sramBytes: 320 * 1024,
+    maxGpio: 28,
+    psramMaxMb: 8,
+    flashMaxMb: 16,
+    simdLanes: 1,
+    hasDualBandWifi: false,
+    hasMipiDsi: false,
+    hasUsbOtg: false,
+    hasLpCore: false,
+    maxSpiMhz: 80,
+    adcChannels: 4,
+    pwmChannels: 6,
+    barrierIsa: 'riscv_fence',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32C61',
+    flashPins: [16, 17, 18, 19, 20, 21],
+    usbPins: [12, 13],
+    octalPsramPins: [],
+    strappingPins: [8, 9],
+    hasWifi: true,
+    hasBle: true,
+    hasThread: false,
+    hasEthernet: false,
+    platformioBoard: 'esp32-c61-devkitc-1',
+    defaultPins: { mosi: 6, sclk: 7, cs: 10, dc: 5, rst: 4, bl: 3, led: 8 },
+    summary: 'Cost-optimized Wi-Fi 6 + BLE 5 RISC-V with external PSRAM support (up to 8 MB).',
+  },
+  {
+    id: 'esp32_h2',
+    label: 'ESP32-H2 (BLE + Thread)',
+    short: 'H2',
+    arch: 'RISC-V RV32IMAC',
+    cores: 1,
+    maxMhz: 96,
+    sramBytes: 320 * 1024,
+    maxGpio: 27,
+    psramMaxMb: 0,
+    flashMaxMb: 4,
+    simdLanes: 1,
+    hasDualBandWifi: false,
+    hasMipiDsi: false,
+    hasUsbOtg: false,
+    hasLpCore: false,
+    maxSpiMhz: 40,
+    adcChannels: 5,
+    pwmChannels: 6,
+    barrierIsa: 'riscv_fence',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32H2',
+    flashPins: [15, 16, 17, 18, 19, 20, 21],
+    usbPins: [26, 27],
+    octalPsramPins: [],
+    strappingPins: [8, 9, 25],
+    hasWifi: false,
+    hasBle: true,
+    hasThread: true,
+    hasEthernet: false,
+    platformioBoard: 'esp32-h2-devkitm-1',
+    defaultPins: { mosi: 4, sclk: 5, cs: 1, dc: 2, rst: 3, bl: 0, led: 8 },
+    summary: 'Low-power 802.15.4 Thread/Zigbee & BLE 5.3 Matter node (no Wi-Fi radio).',
+  },
+  {
+    id: 'esp32_p4',
+    label: 'ESP32-P4 (Dual HP RISC-V)',
+    short: 'P4',
+    arch: 'RISC-V Dual HP',
+    cores: 2,
+    maxMhz: 400,
+    sramBytes: 768 * 1024,
+    maxGpio: 54,
+    psramMaxMb: 32,
+    flashMaxMb: 32,
+    simdLanes: 8,
+    hasDualBandWifi: false,
+    hasMipiDsi: true,
+    hasUsbOtg: true,
+    hasLpCore: true,
+    maxSpiMhz: 80,
+    adcChannels: 14,
+    pwmChannels: 8,
+    barrierIsa: 'riscv_fence',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_ESP32P4',
+    flashPins: [24, 25, 26, 27, 28, 29],
+    usbPins: [22, 23],
+    octalPsramPins: [30, 31, 32, 33, 34, 35],
+    strappingPins: [36, 37, 38],
+    hasWifi: false,
+    hasBle: false,
+    hasThread: false,
+    hasEthernet: true,
+    platformioBoard: 'esp32-p4-function-ev',
+    defaultPins: { mosi: 11, sclk: 12, cs: 10, dc: 9, rst: 8, bl: 7, led: 40 },
+    summary: '400 MHz dual-core HP RISC-V HMI MCU with PIE SIMD, MIPI DSI/CSI, USB HS & Ethernet.',
+  },
+  {
+    id: 'esp32_auto',
+    label: 'ESP32* Universal Auto-Detect',
+    short: 'ESP32*',
+    arch: 'ESP32* Auto',
+    cores: 2,
+    maxMhz: 240,
+    sramBytes: 512 * 1024,
+    maxGpio: 48,
+    psramMaxMb: 16,
+    flashMaxMb: 32,
+    simdLanes: 8,
+    hasDualBandWifi: true,
+    hasMipiDsi: false,
+    hasUsbOtg: true,
+    hasLpCore: true,
+    maxSpiMhz: 80,
+    adcChannels: 20,
+    pwmChannels: 8,
+    barrierIsa: 'auto',
+    idfTargetMacro: 'CONFIG_IDF_TARGET_AUTO',
+    flashPins: [26, 27, 28, 29, 30, 31, 32],
+    usbPins: [19, 20],
+    octalPsramPins: [33, 34, 35, 36, 37],
+    strappingPins: [0, 3, 45, 46],
+    hasWifi: true,
+    hasBle: true,
+    hasThread: true,
+    hasEthernet: true,
+    platformioBoard: 'esp32-s3-devkitc-1',
+    defaultPins: { mosi: 11, sclk: 12, cs: 10, dc: 9, rst: 8, bl: 7, led: 48 },
+    summary: 'Portable CONFIG_IDF_TARGET_* dispatch accommodating any ESP32* chip with compile-time guards.',
+  },
+];
 
 export const ESP32_PROFILES: ReadonlyArray<Esp32ProfileMeta> = [
   {
@@ -64,7 +520,8 @@ export const ESP32_PROFILES: ReadonlyArray<Esp32ProfileMeta> = [
     bpp: 0,
     driver: 'USB_CDC_ONLY',
     hasScreen: false,
-    summary: 'Runs CQNL directly over USB Serial REPL with optional RGB status LED (GPIO48).',
+    shape: 'rect',
+    summary: 'Runs CQNL directly over USB Serial REPL with optional RGB status LED.',
   },
   {
     id: 'st7789_240',
@@ -75,6 +532,7 @@ export const ESP32_PROFILES: ReadonlyArray<Esp32ProfileMeta> = [
     bpp: 16,
     driver: 'ST7789',
     hasScreen: true,
+    shape: 'rect',
     summary: 'RGB565 square IPS display: 8×8 CQNL patches map cleanly to 30×30 px tiles.',
   },
   {
@@ -86,6 +544,7 @@ export const ESP32_PROFILES: ReadonlyArray<Esp32ProfileMeta> = [
     bpp: 16,
     driver: 'ILI9341',
     hasScreen: true,
+    shape: 'rect',
     summary: 'RGB565 landscape TFT: wide standing-wave oscilloscope + 8×8 patch minimap.',
   },
   {
@@ -97,11 +556,37 @@ export const ESP32_PROFILES: ReadonlyArray<Esp32ProfileMeta> = [
     bpp: 1,
     driver: 'SSD1306_SPI',
     hasScreen: true,
+    shape: 'rect',
     summary: 'Ultra-lean 1 KB monochrome framebuffer ideal for low-power battery CQNL nodes.',
+  },
+  {
+    id: 'gc9a01_240',
+    label: 'GC9A01 · 240×240 Round SPI',
+    short: 'GC9A01 Ø',
+    width: 240,
+    height: 240,
+    bpp: 16,
+    driver: 'GC9A01_ROUND',
+    hasScreen: true,
+    shape: 'round',
+    summary: 'Circular 240px IPS watch/gauge face; radial safe-zone clipping keeps Qt<T> inside bezel.',
+  },
+  {
+    id: 'sh8601_466',
+    label: 'SH8601 · 466×466 Round AMOLED',
+    short: 'SH8601 Ø',
+    width: 466,
+    height: 466,
+    bpp: 16,
+    driver: 'SH8601_AMOLED',
+    hasScreen: true,
+    shape: 'round',
+    summary: 'High-DPI circular AMOLED (434 KB full frame vs 14.9 KB Strip DMA — massive SRAM savings!).',
   },
 ];
 
 export const DEFAULT_ESP32_CONFIG: Esp32BoardConfig = {
+  chip: 'esp32_s3',
   profile: 'st7789_240',
   psramOctal: true,
   stripDma: true,
@@ -125,11 +610,127 @@ export interface PinIssue {
   message: string;
 }
 
+export function getEsp32Chip(variant?: Esp32ChipVariantId): Esp32ChipMeta {
+  return (
+    ESP32_CHIP_VARIANTS.find((c) => c.id === (variant ?? 'esp32_s3')) ??
+    ESP32_CHIP_VARIANTS.find((c) => c.id === 'esp32_s3')!
+  );
+}
+
+export function applyChipDefaultPins(
+  config: Esp32BoardConfig,
+  nextChip: Esp32ChipVariantId
+): Esp32BoardConfig {
+  const chip = getEsp32Chip(nextChip);
+  return {
+    ...config,
+    chip: chip.id,
+    psramOctal: chip.psramMaxMb > 0 && chip.octalPsramPins.length > 0 ? config.psramOctal : false,
+    spiMhz: config.spiMhz > chip.maxSpiMhz ? chip.maxSpiMhz : config.spiMhz,
+    pins: { ...chip.defaultPins },
+  };
+}
+
+/**
+ * Computes the `(. target (. max ()))` hardware ceiling profile for any ESP32* target
+ * and active display configuration.
+ */
+export function computeTargetMaxCapability(config: Esp32BoardConfig): TargetMaxCapability {
+  const chip = getEsp32Chip(config.chip);
+  const meta = getEsp32Profile(config.profile);
+  const fullFrameBytes = meta.hasScreen
+    ? Math.ceil((meta.width * meta.height * meta.bpp) / 8)
+    : 0;
+  const usableSramBytes = Math.max(64 * 1024, Math.floor(chip.sramBytes * 0.72));
+  const hasBigPsram = chip.psramMaxMb >= 8;
+  const recommendedBufferMode: TargetMaxCapability['recommendedBufferMode'] = !meta.hasScreen
+    ? 'headless_cdc'
+    : meta.bpp === 1
+      ? 'mono_full'
+      : hasBigPsram && fullFrameBytes <= 512 * 1024
+        ? 'full_frame_psram'
+        : 'strip_dma_16';
+
+  const consCap = chip.sramBytes >= 512 * 1024 ? 128 : chip.sramBytes >= 384 * 1024 ? 96 : 64;
+  const organelleSlots = hasBigPsram ? 64 : chip.sramBytes >= 512 * 1024 ? 32 : 16;
+  const continuumPages = Math.max(
+    4,
+    Math.min(hasBigPsram ? 64 : 16, Math.floor(usableSramBytes / (4096 * 6)))
+  );
+  const holodbPages = hasBigPsram ? 256 : Math.max(8, Math.floor(chip.flashMaxMb * 8));
+  const estQ16Mops = Math.round(
+    (chip.cores * chip.maxMhz * (chip.simdLanes > 1 ? 1.8 : 0.42)) * 10
+  ) / 10;
+
+  const radios = [
+    chip.hasWifi ? (chip.hasDualBandWifi ? 'Wi-Fi 6 (2.4/5G)' : 'Wi-Fi') : null,
+    chip.hasBle ? 'BLE 5' : null,
+    chip.hasThread ? '802.15.4' : null,
+    chip.hasEthernet ? 'ETH' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ') || 'No onboard radio';
+
+  const peripherals: string[] = [
+    `${chip.maxGpio + 1} GPIOs`,
+    `${chip.adcChannels} ADC`,
+    `${chip.pwmChannels} PWM`,
+    `SPI ${chip.maxSpiMhz} MHz`,
+  ];
+  if (chip.psramMaxMb > 0) peripherals.push(`PSRAM ≤${chip.psramMaxMb} MB`);
+  if (chip.simdLanes > 1) peripherals.push(`PIE SIMD ×${chip.simdLanes}`);
+  if (chip.hasUsbOtg) peripherals.push('USB OTG');
+  if (chip.hasLpCore) peripherals.push('LP/ULP Core');
+  if (chip.hasMipiDsi) peripherals.push('MIPI DSI/CSI');
+
+  return {
+    chipId: chip.id,
+    chipLabel: chip.label,
+    formula: `(. ${chip.id} (. max ()))`,
+    barrierIsa: chip.barrierIsa,
+    idfTargetMacro: chip.idfTargetMacro,
+    cores: chip.cores,
+    maxMhz: chip.maxMhz,
+    sramBytes: chip.sramBytes,
+    usableSramBytes,
+    psramMaxMb: chip.psramMaxMb,
+    flashMaxMb: chip.flashMaxMb,
+    vectorLanes: chip.simdLanes,
+    consCap,
+    organelleSlots,
+    continuumPages,
+    holodbPages,
+    estQ16Mops,
+    maxSpiMhz: chip.maxSpiMhz,
+    serialBaud: 921600,
+    psramOctal: chip.psramMaxMb > 0 && chip.octalPsramPins.length > 0,
+    stripDma: recommendedBufferMode === 'strip_dma_16',
+    recommendedBufferMode,
+    radioSummary: radios,
+    peripherals,
+  };
+}
+
+/**
+ * Applies the maximum safe hardware capability profile `(. target (. max ()))` to a board config.
+ */
+export function applyMaxCapabilityConfig(config: Esp32BoardConfig): Esp32BoardConfig {
+  const maxCap = computeTargetMaxCapability(config);
+  return {
+    ...config,
+    psramOctal: maxCap.psramOctal,
+    stripDma: maxCap.stripDma,
+    spiMhz: maxCap.maxSpiMhz,
+    serialBaud: maxCap.serialBaud,
+  };
+}
+
 export function getEsp32Profile(profile: Esp32DisplayProfile): Esp32ProfileMeta {
   return ESP32_PROFILES.find((p) => p.id === profile) ?? ESP32_PROFILES[0];
 }
 
 export function validateEsp32Pins(config: Esp32BoardConfig): PinIssue[] {
+  const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
   const issues: PinIssue[] = [];
 
@@ -148,12 +749,12 @@ export function validateEsp32Pins(config: Esp32BoardConfig): PinIssue[] {
   const seen = new Map<number, string>();
 
   for (const [name, gpio] of activeEntries) {
-    if (!Number.isInteger(gpio) || gpio < 0 || gpio > 48) {
+    if (!Number.isInteger(gpio) || gpio < 0 || gpio > chip.maxGpio) {
       issues.push({
         severity: 'error',
         pinName: name,
         gpio,
-        message: `${name} GPIO${gpio} is out of ESP32-S3 range (0–48).`,
+        message: `${name} GPIO${gpio} is out of ${chip.label} range (0–${chip.maxGpio}).`,
       });
       continue;
     }
@@ -169,33 +770,33 @@ export function validateEsp32Pins(config: Esp32BoardConfig): PinIssue[] {
       seen.set(gpio, name);
     }
 
-    if (gpio === 19 || gpio === 20) {
+    if (chip.usbPins.includes(gpio)) {
       issues.push({
         severity: 'error',
         pinName: name,
         gpio,
-        message: `${name} uses GPIO${gpio}, which is reserved for native USB D-/D+.`,
+        message: `${name} uses GPIO${gpio}, which is reserved for native USB D-/D+ on ${chip.short}.`,
       });
-    } else if (gpio >= 26 && gpio <= 32) {
+    } else if (chip.flashPins.includes(gpio)) {
       issues.push({
         severity: 'error',
         pinName: name,
         gpio,
-        message: `${name} uses GPIO${gpio}, which is wired to internal SPI Flash.`,
+        message: `${name} uses GPIO${gpio}, which is wired to internal SPI Flash on ${chip.short}.`,
       });
-    } else if (config.psramOctal && gpio >= 33 && gpio <= 37) {
+    } else if (config.psramOctal && chip.octalPsramPins.includes(gpio)) {
       issues.push({
         severity: 'error',
         pinName: name,
         gpio,
-        message: `${name} uses GPIO${gpio}, which is reserved for Octal PSRAM (disable Octal PSRAM or remap).`,
+        message: `${name} uses GPIO${gpio}, which is reserved for PSRAM on ${chip.short} (disable PSRAM or remap).`,
       });
-    } else if (gpio === 0 || gpio === 3 || gpio === 45 || gpio === 46) {
+    } else if (chip.strappingPins.includes(gpio)) {
       issues.push({
         severity: 'warning',
         pinName: name,
         gpio,
-        message: `${name} uses boot strapping pin GPIO${gpio} — pull state affects reset.`,
+        message: `${name} uses boot strapping pin GPIO${gpio} on ${chip.short} — pull state affects reset.`,
       });
     }
   }
@@ -208,12 +809,14 @@ export interface Esp32MemoryBudget {
   displayBufferBytes: number;
   fullFrameBytes: number;
   totalSramBytes: number;
+  chipSramBytes: number;
   sramPercent: number;
   usesStripDma: boolean;
   fitsComfortable: boolean;
 }
 
 export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget {
+  const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
   const fullFrameBytes = meta.hasScreen
     ? Math.ceil((meta.width * meta.height * meta.bpp) / 8)
@@ -234,13 +837,14 @@ export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget
   }
 
   const totalSramBytes = ESP32_CQNL_CORE_BYTES + displayBufferBytes;
-  const sramPercent = Math.round((totalSramBytes / ESP32_INTERNAL_SRAM_BYTES) * 100);
+  const sramPercent = Math.round((totalSramBytes / chip.sramBytes) * 100);
 
   return {
     coreBytes: ESP32_CQNL_CORE_BYTES,
     displayBufferBytes,
     fullFrameBytes,
     totalSramBytes,
+    chipSramBytes: chip.sramBytes,
     sramPercent,
     usesStripDma,
     fitsComfortable: sramPercent <= 45,
@@ -252,8 +856,13 @@ export interface Esp32SerialOutput {
   dampSteps: number[]; // [0x10000, 0x8000, 0x4000, 0x2000]
 }
 
-export function runEsp32SerialCommand(cmd: string, epoch: number): Esp32SerialOutput {
+export function runEsp32SerialCommand(
+  cmd: string,
+  epoch: number,
+  config?: Esp32BoardConfig
+): Esp32SerialOutput {
   const clean = cmd.trim().toLowerCase();
+  const chip = getEsp32Chip(config?.chip);
   const s0 = 0x00010000;
   const s1 = q16MulAsr(s0, 0x00008000);
   const s2 = q16MulAsr(s1, 0x00008000);
@@ -286,12 +895,18 @@ export function runEsp32SerialCommand(cmd: string, epoch: number): Esp32SerialOu
   }
 
   if (clean === 'status' || clean === 'info') {
+    const radios = [
+      chip.hasWifi ? 'Wi-Fi' : null,
+      chip.hasBle ? 'BLE' : null,
+      chip.hasThread ? '802.15.4' : null,
+      chip.hasEthernet ? 'ETH' : null,
+    ].filter(Boolean).join('/') || 'No onboard radio';
     return {
       dampSteps: [s0, s1, s2, s3],
       lines: [
         `> ${clean}`,
-        `MCU: ESP32-S3 · MAGIC ${hex32(MAGIC_4DOS)} · HQ6T ${hex32(MAGIC_HQ6T)}`,
-        `TAG: ${hex16(TAG_HOLON_QT6_T)} · WAVE_N=${WAVE_N} · epoch=${epoch}`,
+        `MCU: ${chip.label} (${chip.arch}, ${chip.cores}C @ ${chip.maxMhz} MHz) · ${radios}`,
+        `MAGIC ${hex32(MAGIC_4DOS)} · HQ6T ${hex32(MAGIC_HQ6T)} · TAG ${hex16(TAG_HOLON_QT6_T)} · epoch=${epoch}`,
         `STAS..BAN3 frozen opcode bijection active.`,
       ],
     };
@@ -325,17 +940,38 @@ export interface Esp32FirmwareBundle {
 }
 
 export function generateEsp32Bundle(config: Esp32BoardConfig): Esp32FirmwareBundle {
+  const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
   const hasScreenFlag = meta.hasScreen ? 1 : 0;
+  const isRoundFlag = meta.shape === 'round' ? 1 : 0;
+  const avoided: string[] = [];
+  if (chip.usbPins.length > 0) avoided.push(`GPIO${chip.usbPins.join('/')} (USB)`);
+  if (chip.flashPins.length > 0) avoided.push(`GPIO${chip.flashPins[0]}-${chip.flashPins[chip.flashPins.length - 1]} (Flash)`);
+  if (config.psramOctal && chip.octalPsramPins.length > 0) {
+    avoided.push(`GPIO${chip.octalPsramPins[0]}-${chip.octalPsramPins[chip.octalPsramPins.length - 1]} (PSRAM)`);
+  }
 
-  const mainCpp = `// CQNL 1.0 ESP32-S3 Firmware Bundle (${meta.label})
-// Target: ESP32-S3 · Dual-Core LX7 · ${config.psramOctal ? 'Octal PSRAM enabled' : 'Internal SRAM only'}
-// Mode: ${meta.hasScreen ? `SPI Display (${meta.driver} ${meta.width}x${meta.height}, ${config.stripDma ? '16-row Strip DMA' : 'Full Frame'})` : 'Headless USB CDC Serial REPL'}
+  const maxCap = computeTargetMaxCapability(config);
+  const mainCpp = `// CQNL 1.0 ${chip.label} Firmware Bundle (${meta.label})
+// Target: ${chip.label} · ${chip.cores}x ${chip.arch} @ ${chip.maxMhz} MHz · ${Math.round(chip.sramBytes / 1024)} KB SRAM
+// Max Cap: ${maxCap.formula} · Barrier=${maxCap.barrierIsa} · ConsCap=${maxCap.consCap} · SIMD=${maxCap.vectorLanes}
+// Mode: ${meta.hasScreen ? `SPI Display (${meta.driver} ${meta.width}x${meta.height}${meta.shape === 'round' ? ' ROUND' : ''}, ${config.stripDma ? '16-row Strip DMA' : 'Full Frame'})` : 'Headless USB CDC Serial REPL'}
 #include <Arduino.h>
 #include <cstdint>
 ${meta.hasScreen ? '#include <SPI.h>' : '// No SPI display headers linked in headless build'}
 
+#define CQNL_CHIP_VARIANT    "${chip.id}"
+#define ${maxCap.idfTargetMacro} 1
+#define CQNL_BARRIER_ISA     "${maxCap.barrierIsa}"
+#define CQNL_MAX_CAP_CONS    ${maxCap.consCap}
+#define CQNL_MAX_CAP_ORGS    ${maxCap.organelleSlots}
+#define CQNL_MAX_CAP_PAGES   ${maxCap.continuumPages}
+#define CQNL_MAX_CAP_LANES   ${maxCap.vectorLanes}
+#define CQNL_CHIP_HAS_WIFI   ${chip.hasWifi ? 1 : 0}
+#define CQNL_CHIP_HAS_BLE    ${chip.hasBle ? 1 : 0}
+#define CQNL_CHIP_HAS_THREAD ${chip.hasThread ? 1 : 0}
 #define CQNL_HAS_SPI_DISPLAY ${hasScreenFlag}
+#define CQNL_DISP_ROUND      ${isRoundFlag}
 #define CQNL_MAGIC_4DOS      ${hex32(MAGIC_4DOS)}u
 #define CQNL_MAGIC_HQ6T      ${hex32(MAGIC_HQ6T)}u
 #define CQNL_TAG_HOLON_QT6_T ${hex16(TAG_HOLON_QT6_T)}u
@@ -392,10 +1028,11 @@ void setup() {
   pinMode(CQNL_SPI_DC, OUTPUT);
   pinMode(CQNL_SPI_RST, OUTPUT);
   digitalWrite(CQNL_SPI_RST, HIGH);
-  Serial.printf("CQNL SPI %s %dx%d ready @ %u MHz\\n",
-                "${meta.driver}", CQNL_DISP_W, CQNL_DISP_H, ${config.spiMhz});
+  Serial.printf("CQNL %s %s %dx%d%s ready @ %u MHz\\n",
+                CQNL_CHIP_VARIANT, "${meta.driver}", CQNL_DISP_W, CQNL_DISP_H,
+                CQNL_DISP_ROUND ? " (round)" : "", ${config.spiMhz});
 #else
-  Serial.println("CQNL Headless USB CDC REPL ready (no SPI screen).");
+  Serial.printf("CQNL %s Headless USB CDC REPL ready (no SPI screen).\\n", CQNL_CHIP_VARIANT);
 #endif
 
   Serial.printf("MAGIC=%08X HQ6T=%08X TAG=%04X\\n",
@@ -410,7 +1047,7 @@ void loop() {
     if (cmd == "damp") cqnl_print_damp_oracle();
     else if (cmd == "ban3") Serial.printf("BAN3=±0x%08X\\n", CQNL_BAN3_Q16);
     else if (cmd == "status") {
-      Serial.printf("epoch=%u mode=%s\\n", cqnl_epoch, "${meta.driver}");
+      Serial.printf("chip=%s epoch=%u mode=%s\\n", CQNL_CHIP_VARIANT, cqnl_epoch, "${meta.driver}");
     } else {
       Serial.println("cmds: damp | ban3 | status");
     }
@@ -424,17 +1061,27 @@ void loop() {
   delay(250);
 }`;
 
-  const platformioIni = `; PlatformIO project configuration for CQNL 1.0 on ESP32-S3
-[env:esp32s3_cqnl]
+  const memLine =
+    chip.id === 'esp32_s3'
+      ? config.psramOctal
+        ? 'board_build.arduino.memory_type = qio_opi\nboard_upload.flash_size = 16MB'
+        : 'board_build.arduino.memory_type = qio_qspi'
+      : `board_build.f_cpu = ${chip.maxMhz}000000L`;
+
+  const usbFlag = chip.usbPins.length > 0 && chip.id !== 'esp32' ? '  -DARDUINO_USB_CDC_ON_BOOT=1\n' : '';
+
+  const platformioIni = `; PlatformIO project configuration for CQNL 1.0 on ${chip.label}
+[env:${chip.id}_cqnl]
 platform = espressif32
-board = esp32-s3-devkitc-1
+board = ${chip.platformioBoard}
 framework = arduino
 monitor_speed = ${config.serialBaud}
-${config.psramOctal ? 'board_build.arduino.memory_type = qio_opi\nboard_upload.flash_size = 16MB' : 'board_build.arduino.memory_type = qio_qspi'}
+${memLine}
 build_flags =
-  -DARDUINO_USB_CDC_ON_BOOT=1
+${usbFlag}  -DCQNL_CHIP_VARIANT=\\"${chip.id}\\"
   -DCQNL_HAS_SPI_DISPLAY=${hasScreenFlag}
   -DCQNL_DISP_DRIVER=\\"${meta.driver}\\"
+  -DCQNL_DISP_ROUND=${isRoundFlag}
   -DCQNL_STRIP_DMA=${config.stripDma ? 1 : 0}
   -DCQNL_SPI_MHZ=${config.spiMhz}
   -DCQNL_LED_GPIO=${config.pins.led}${
@@ -445,9 +1092,9 @@ build_flags =
 
   const wiringTable = meta.hasScreen
     ? [
-        `ESP32-S3 ↔ ${meta.label} Wiring Table (SPI2_HOST / FSPI)`,
+        `${chip.label} ↔ ${meta.label} Wiring Table`,
         `--------------------------------------------------------`,
-        `Display Pin  | ESP32-S3 GPIO | Notes`,
+        `Display Pin  | ${chip.short.padEnd(13)} | Notes`,
         `-------------+---------------+--------------------------`,
         `VCC          | 3V3           | Do NOT feed 5V to logic`,
         `GND          | GND           | Common ground`,
@@ -461,23 +1108,25 @@ build_flags =
           : [`BL / LED     | GPIO${String(config.pins.bl).padEnd(9)} | Backlight control`]),
         `Onboard LED  | GPIO${String(config.pins.led).padEnd(9)} | Epoch heartbeat`,
         ``,
-        `Avoid: GPIO19/20 (USB), GPIO26-32 (Flash)${config.psramOctal ? ', GPIO33-37 (Octal PSRAM)' : ''}.`,
+        `Avoid: ${avoided.join(', ') || 'Check datasheet strapping pins'}.`,
       ].join('\n')
     : [
-        `ESP32-S3 Headless Wiring (No SPI Screen Required)`,
+        `${chip.label} Headless Wiring (No SPI Screen Required)`,
         `--------------------------------------------------`,
-        `Signal       | ESP32-S3 GPIO | Notes`,
+        `Signal       | ${chip.short.padEnd(13)} | Notes`,
         `-------------+---------------+--------------------------`,
-        `USB D-/D+    | GPIO19/20     | Built-in CDC Serial ${config.serialBaud}`,
+        `Serial REPL  | ${chip.usbPins.length > 0 ? `GPIO${chip.usbPins.join('/')}`.padEnd(13) : 'UART0 TX/RX  '} | ${config.serialBaud} baud`,
         `Onboard LED  | GPIO${String(config.pins.led).padEnd(9)} | Heartbeat / BAN3 pulse`,
       ].join('\n');
 
-  const lispTest = `; ESP32-S3 CQNL parity check (${meta.short})
+  const lispTest = `; ${chip.label} CQNL parity check (${meta.short})
 (define (smul x s) (/ (* x s) 65536))
 (define damp3 (smul (smul (smul 65536 32768) 32768) 32768))
 (define target '${meta.hasScreen ? meta.driver : 'USB_CDC_HEADLESS'})
+(define chip '${chip.id})
 (define HWA (. asm (. Qt<T> (. lisp ()))))
 
+(emit chip)
 (emit target)
 (emit damp3)
 (emit HWA)`;
@@ -578,3 +1227,5 @@ export const ESP32_CHALLENGES: ReadonlyArray<Esp32Challenge> = [
     },
   },
 ];
+
+

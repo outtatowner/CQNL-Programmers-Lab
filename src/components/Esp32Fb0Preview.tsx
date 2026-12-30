@@ -48,7 +48,7 @@ function drawHeartbeatFb0(
   ctx.fillStyle = bpp === 1 ? '#031117' : '#050b14';
   ctx.fillRect(0, 0, width, height);
 
-  if (config.profile === 'st7789_240') {
+  if (config.profile === 'st7789_240' || config.profile === 'gc9a01_240' || config.profile === 'sh8601_466') {
     const tileW = width / 8;
     const tileH = height / 8;
     for (let gy = 0; gy < 8; gy += 1) {
@@ -71,41 +71,82 @@ function drawHeartbeatFb0(
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
 
-    ctx.strokeStyle = subtleBackground ? 'rgba(125,211,252,0.45)' : '#7dd3fc';
-    ctx.lineWidth = subtleBackground ? 1.5 : 2;
-    ctx.beginPath();
-    wave64.forEach((s, i) => {
-      const x = (i / (wave64.length - 1)) * width;
-      const y = height * 0.72 - s * 28;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
+    if (config.profile === 'gc9a01_240' || config.profile === 'sh8601_466') {
+      const cx = width / 2;
+      const cy = height / 2;
+      const ringR = width * 0.43;
+      ctx.strokeStyle = 'rgba(56,189,248,0.35)';
+      ctx.lineWidth = Math.max(1.5, width / 160);
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+      ctx.stroke();
 
-    if (!subtleBackground) {
-      ctx.fillStyle = '#38bdf8';
-      ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
-      ctx.textAlign = 'left';
-      ctx.fillText(`fb0 · ${summary.appName.slice(0, 12)}`, 8, 17);
+      ctx.strokeStyle = subtleBackground ? 'rgba(125,211,252,0.45)' : '#7dd3fc';
+      ctx.lineWidth = Math.max(2, width / 120);
+      ctx.beginPath();
+      wave64.forEach((s, i) => {
+        const ang = (i / wave64.length) * Math.PI * 2 - Math.PI / 2;
+        const r = ringR - 10 + s * (width * 0.06);
+        const x = cx + Math.cos(ang) * r;
+        const y = cy + Math.sin(ang) * r;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      ctx.stroke();
 
-      ctx.fillStyle = '#94a3b8';
-      ctx.textAlign = 'right';
-      ctx.fillText(`CRC ${summary.checksumHex.slice(2, 8)}`, width - 8, 17);
+      if (!subtleBackground) {
+        const fs = Math.round(width * 0.16);
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = `600 ${Math.round(width * 0.04)}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.textAlign = 'center';
+        ctx.fillText(`fb0 · ${config.profile === 'sh8601_466' ? 'AMOLED' : 'GC9A01'}`, cx, height * 0.28);
 
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '700 42px ui-monospace, SFMono-Regular, monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(displayValue.slice(0, 9), width / 2, height * 0.44);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `700 ${fs}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.fillText(displayValue.slice(0, 9), cx, height * 0.54);
 
-      ctx.fillStyle = '#a7f3d0';
-      ctx.font = '500 10px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText(
-        summary.hasErrors
-          ? 'ERR: check logic editor'
-          : `${summary.asmLines.length} ops · ${summary.cycles} cyc · ${summary.heapCells} cells`,
-        width / 2,
-        height - 16
-      );
+        ctx.fillStyle = '#a7f3d0';
+        ctx.font = `500 ${Math.round(width * 0.042)}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.fillText(`${summary.asmLines.length} ops · ${summary.checksumHex.slice(2, 8)}`, cx, height * 0.72);
+      }
+    } else {
+      ctx.strokeStyle = subtleBackground ? 'rgba(125,211,252,0.45)' : '#7dd3fc';
+      ctx.lineWidth = subtleBackground ? 1.5 : 2;
+      ctx.beginPath();
+      wave64.forEach((s, i) => {
+        const x = (i / (wave64.length - 1)) * width;
+        const y = height * 0.72 - s * 28;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      if (!subtleBackground) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText(`fb0 · ${summary.appName.slice(0, 12)}`, 8, 17);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.textAlign = 'right';
+        ctx.fillText(`CRC ${summary.checksumHex.slice(2, 8)}`, width - 8, 17);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 42px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(displayValue.slice(0, 9), width / 2, height * 0.44);
+
+        ctx.fillStyle = '#a7f3d0';
+        ctx.font = '500 10px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillText(
+          summary.hasErrors
+            ? 'ERR: check logic editor'
+            : `${summary.asmLines.length} ops · ${summary.cycles} cyc · ${summary.heapCells} cells`,
+          width / 2,
+          height - 16
+        );
+      }
     }
   } else if (config.profile === 'ili9341_320') {
     const mapSize = 96;
@@ -291,7 +332,7 @@ function drawQtUiFb1(
       ctx.font = `700 ${Math.max(8, Math.min(12, Math.round(bh * 0.45)))}px ui-monospace, SFMono-Regular, monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(w.label.slice(0, 12), x + bw / 2, y + bh / 2 + 0.5);
+      ctx.fillText(w.label.slice(0, 20), x + bw / 2, y + bh / 2 + 0.5);
     } else if (w.qtClass === 'QSlider') {
       const pct = Math.max(0, Math.min(100, Number.parseInt(w.value, 10) || 40));
       ctx.fillStyle = isMono ? '#031117' : '#0f172a';
@@ -320,6 +361,55 @@ function drawQtUiFb1(
       ctx.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
       ctx.fillStyle = isMono ? '#a5f3fc' : ACCENT_HEX[w.color];
       ctx.fillRect(x + 2, y + 2, Math.max(0, Math.round(((bw - 4) * pct) / 100)), Math.max(1, bh - 4));
+    } else if (w.qtClass === 'QDial') {
+      const pct = Math.max(0, Math.min(100, Number.parseInt(w.value, 10) || 50));
+      const cx = x + bw / 2;
+      const cy = y + bh / 2;
+      const r = Math.max(6, Math.min(bw, bh) / 2 - 4);
+      ctx.strokeStyle = isMono ? '#a5f3fc' : '#475569';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      const ang = ((-135 + (pct / 100) * 270 - 90) * Math.PI) / 180;
+      ctx.strokeStyle = isMono ? '#a5f3fc' : ACCENT_HEX[w.color];
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+      ctx.stroke();
+    } else if (w.qtClass === 'QGroupBox' || w.qtClass === 'QFrame') {
+      ctx.strokeStyle = isMono ? '#a5f3fc' : '#475569';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
+      if (w.label) {
+        ctx.fillStyle = isMono ? '#a5f3fc' : '#94a3b8';
+        ctx.font = '600 8px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(w.label.slice(0, 18), x + 4, y + 3);
+      }
+    } else if (w.qtClass === 'QStatusBar' || w.qtClass === 'QMenuBar' || w.qtClass === 'QToolBar') {
+      ctx.fillStyle = isMono ? '#031117' : '#0f172a';
+      ctx.fillRect(x, y, bw, bh);
+      ctx.strokeStyle = isMono ? '#a5f3fc' : '#334155';
+      ctx.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
+      ctx.fillStyle = isMono ? '#a5f3fc' : '#cbd5e1';
+      ctx.font = '600 8px ui-monospace, SFMono-Regular, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText((w.value || w.label).slice(0, 28), x + 4, y + bh / 2);
+    } else {
+      // Generic crisp rendering for all other mocless Qt<T> widgets (QComboBox, QSpinBox, QListWidget, QTableWidget, QTabWidget, etc.)
+      ctx.fillStyle = isMono ? '#031117' : '#0f172a';
+      ctx.fillRect(x, y, bw, bh);
+      ctx.strokeStyle = isMono ? '#a5f3fc' : ACCENT_HEX[w.color];
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
+      ctx.fillStyle = isMono ? '#a5f3fc' : '#e2e8f0';
+      ctx.font = `600 ${Math.max(8, Math.min(10, Math.round(bh * 0.4)))}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText((w.value || w.label || w.qtClass).slice(0, 20), x + bw / 2, y + bh / 2);
     }
 
     ctx.restore();
@@ -444,11 +534,15 @@ export function Esp32Fb0Preview({
 
       <div className="flex flex-col items-center gap-2 bg-slate-50/70 p-3 dark:bg-[#090D14]">
         {meta.hasScreen ? (
-          <div className="rounded-lg border-2 border-slate-700 bg-slate-950 p-2 shadow-sm">
+          <div
+            className={`border-2 border-slate-700 bg-slate-950 p-2 shadow-sm ${
+              meta.shape === 'round' ? 'rounded-full' : 'rounded-lg'
+            }`}
+          >
             <canvas
               ref={canvasRef}
               aria-label={`Embedded ${activeBind} framebuffer preview for ${meta.label}`}
-              className={`block rounded-xs ${
+              className={`block ${meta.shape === 'round' ? 'rounded-full' : 'rounded-xs'} ${
                 config.profile === 'ssd1306_128'
                   ? 'h-auto w-[256px] max-w-full sm:w-[300px] [image-rendering:pixelated]'
                   : compact
@@ -485,3 +579,5 @@ export function Esp32Fb0Preview({
     </section>
   );
 }
+
+
