@@ -1245,11 +1245,23 @@ export function Mc5dFlowStudio({
               open={toolboxOpen}
               onClose={() => setToolboxOpen(false)}
               activeBrush={activeHolonBrush}
-              onSelectBrush={setActiveHolonBrush}
+              onSelectBrush={(item) => {
+                setActiveHolonBrush(item);
+                if (item) {
+                  // Arming a toolbox holon must enter build mode or clicks never place.
+                  setSelectedTool(item.voxelBlockId);
+                  setInteractionMode('build');
+                }
+              }}
               selectedCoord={selectedHolonCoord}
               selectedHolon={selectedHolon}
               onTriggerOnChange={handleTriggerHolonOnChange}
-              onQuickPlace={handleQuickPlaceHolon}
+              onQuickPlace={(item) => {
+                setActiveHolonBrush(item);
+                setSelectedTool(item.voxelBlockId);
+                setInteractionMode('build');
+                handleQuickPlaceHolon(item);
+              }}
             />
 
             {/* Minimal Floating Stage HUD (solid/rgba — no backdrop-blur over WebGL) */}

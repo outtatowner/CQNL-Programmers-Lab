@@ -1271,8 +1271,8 @@ export function VoxelMinecraftStage({
           selFn(ud.t);
         }
 
-        // SELECT mode: never place or break blocks on left-click
-        if (mode === 'select' && button === 0 && !shiftKey) {
+        // SELECT mode: inspect only — UNLESS a holon brush is armed (toolbox click-to-place).
+        if (mode === 'select' && button === 0 && !shiftKey && !brush) {
           if (ud.kind === 'block' && ud.blockId && ud.blockId > 0) {
             selectBlockFn?.({ t: ud.t, x: ud.x, y: ud.y, z: ud.z, blockId: ud.blockId });
             if (getHolonAt(curWorld, ud.t, ud.x, ud.y, ud.z)) {
