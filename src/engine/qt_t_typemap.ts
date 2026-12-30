@@ -356,3 +356,20 @@ export const QT_T_TYPEMAP_LISP = `; Qt<T> → nf6 → quadbit
 (define self student)
 (emit self)
 `;
+
+
+// Re-export end-to-end spine (Lisp emit + ASM PRINT kinds)
+export {
+  makeTypedPrint,
+  parsePrintKindTag,
+  parseEmitHead,
+  compileTypedEmitToAsm,
+  compileEmitSpineLisp,
+  projectSpine,
+  lowerWidgetsToEmitSpine,
+  SPINE_EQUATION_LISP,
+  type AsmPrintKind,
+  type TypedPrintOp,
+  type EmitTagForm,
+  type SpineProjection,
+} from './emit_t_spine';

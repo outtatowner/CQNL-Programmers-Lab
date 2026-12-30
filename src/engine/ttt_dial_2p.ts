@@ -14,19 +14,21 @@ export const TTT_DIAL_2P_IDEA_PROMPT =
   'Build a two-player human tic-tac-toe game controlled by a rotary potentiometer dial that selects cell 0-8, a Place button to commit the mark, and a Reset button. X starts; players alternate; show turn, selected cell, and board.';
 
 /** VM-legal Lisp seed used by Studio + flash export. */
-export const TTT_DIAL_2P_LISP = `; Tic-Tac-Toe Dial — 2 human players · VM-safe
+export const TTT_DIAL_2P_LISP = `; Tic-Tac-Toe Dial — 2 human players · Qt<T> emit spine
+; (. asm (. Qt<T> (. lisp ()))) · T shared with PRINT/nf6/quadbit
 ; Rotary pot → cell 0..8 · Place commits · turns alternate X=0 O=1
+(define self student)
 (define turn 0)
 (define cell 4)
 (define placed 0)
 (define winner 0)
 (define adc 2048)
 (define cell (if (< (/ (* adc 9) 4096) 9) (/ (* adc 9) 4096) 8))
-(emit turn)
-(emit cell)
-(emit placed)
-(emit winner)
-(emit (if (< cell 9) cell 8))
+(emit-int turn)
+(emit-int cell)
+(emit-event placed)
+(emit-int winner)
+(emit-ratio cell)
 `;
 
 export const TTT_DIAL_2P_ASM = `LOADI R0, 0
