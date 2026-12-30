@@ -1,3 +1,4 @@
+import { cornerstoneStageStatus, type Studio5dCornerstoneState } from './cqnl_vm_cornerstone';
 /**
  * Pure-logic Progression, Context Hints & Clean Project State for Minecraft 5D Flow Studio
  *
@@ -244,4 +245,14 @@ export function getContextualHints(source: string, lang: CodeLang): ReadonlyArra
     ];
   }
   return LISP_HINTS;
+}
+
+
+/** Append VM mesh cornerstone stage when studio state is available. */
+export function withCornerstoneStage<T extends { id: string; label: string; ok: boolean; detail: string }>(
+  stages: T[],
+  cornerstone: Studio5dCornerstoneState
+): T[] {
+  const c = cornerstoneStageStatus(cornerstone);
+  return [...stages, c as unknown as T];
 }

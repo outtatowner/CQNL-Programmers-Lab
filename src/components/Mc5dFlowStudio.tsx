@@ -127,6 +127,13 @@ import type { ActiveTab } from './TopBar';
 import { BlockInternalsModal } from './BlockInternalsModal';
 import { HolonToolboxDrawer } from './HolonToolboxDrawer';
 import { StudentSelfBadge } from './StudentSelfBadge';
+import { CqnlCornerstonePanel } from './CqnlCornerstonePanel';
+import {
+  buildCornerstoneImage,
+  createCornerstoneState,
+  formatVmImageAsCpp,
+  type Studio5dCornerstoneState,
+} from '../engine/cqnl_vm_cornerstone';
 import {
   getStudentSelf,
   initStudentSelfFromStorage,
