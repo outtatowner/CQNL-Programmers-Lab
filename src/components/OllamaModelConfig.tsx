@@ -25,6 +25,9 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_OLLAMA_CONFIG,
+  DEFAULT_STAGE_STEPS,
+  STAGE_RECURSION_KEYS,
+  clampStageStep,
   deleteOllamaModel,
   detectServerHardware,
   fetchOllamaHealth,
@@ -32,12 +35,14 @@ import {
   listOllamaModels,
   listRunningOllamaModels,
   loadOllamaConfig,
+  normalizeStageSteps,
   pullOllamaModel,
   saveOllamaConfig,
   type OllamaModelInfo,
   type OllamaPullProgress,
   type OllamaRunningModel,
   type OllamaStudioConfig,
+  type StageRecursionConfig,
 } from '../engine/ollama_config';
 import {
   DEFAULT_HARDWARE_PROFILE,
@@ -56,6 +61,17 @@ interface OllamaModelConfigProps {
   onSaved?: (cfg: OllamaStudioConfig) => void;
   onClose?: () => void;
 }
+
+const STAGE_STEP_LABELS: Record<keyof StageRecursionConfig, { label: string; hint: string }> = {
+  uml_draft: { label: 'UML Draft', hint: 'Classes & stories' },
+  uml_critique: { label: 'Spec Critique', hint: 'Audit & ratify' },
+  ui_synthesize: { label: 'UI & Sensors', hint: 'Qt<T> & partIds' },
+  logic_synthesize: { label: 'Lisp & Handlers', hint: 'VM loop & events' },
+  data_synthesize: { label: '6NF Data', hint: 'Atomic tuples' },
+  visual_verify: { label: 'Visual Verify', hint: '/dev/fb LLM pass' },
+};
+
+const VISION_SUGGESTIONS = ['qwen2.5vl:7b', 'llava:7b', 'gemma3:12b'];
 
 const TIER_ORDER: ReadonlyArray<OllamaTierId> = ['default', 'plan', 'max'];
 
@@ -380,11 +396,34 @@ export function OllamaModelConfig({
     }
   };
 
+  const stageSteps: StageRecursionConfig = useMemo(
+    () => normalizeStageSteps(cfg.stageSteps),
+    [cfg.stageSteps]
+  );
+
+  const setStageStep = (key: keyof StageRecursionConfig, val: number) => {
+    setCfg((prev) => ({
+      ...prev,
+      stageSteps: {
+        ...normalizeStageSteps(prev.stageSteps),
+        [key]: clampStageStep(val),
+      },
+    }));
+  };
+
+  const applyStepPreset = (steps: StageRecursionConfig, label: string) => {
+    setCfg((prev) => ({ ...prev, stageSteps: { ...steps } }));
+    setMsg({ kind: 'ok', text: `Applied ${label} recursive step preset.` });
+  };
+
   const handleSave = () => {
     const normalizedBase = normalizeOllamaBaseUrl(cfg.baseUrl);
     const nextCfg: OllamaStudioConfig = {
       ...cfg,
       baseUrl: normalizedBase,
+      visualModel: (cfg.visualModel ?? '').trim(),
+      enableThinkingStream: cfg.enableThinkingStream !== false,
+      stageSteps,
       activeTier,
       tierModels,
       model: tierModels[activeTier] || cfg.model,
@@ -394,7 +433,7 @@ export function OllamaModelConfig({
     saveOllamaConfig(nextCfg);
     setMsg({
       kind: 'ok',
-      text: `Saved · active ${TIER_META[activeTier].label}: ${nextCfg.model}`,
+      text: `Saved · ${nextCfg.model} · steps ${stageSteps.uml_draft}/${stageSteps.uml_critique}/${stageSteps.ui_synthesize}/${stageSteps.logic_synthesize}/${stageSteps.data_synthesize}/${stageSteps.visual_verify}`,
     });
     onSaved?.(nextCfg);
   };
@@ -898,6 +937,128 @@ export function OllamaModelConfig({
             })}
           </div>
         )}
+      </div>
+
+      {/* Recursive Steps per Stage & Visual Verifier */}
+      <div className="mb-4 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#0B0F17]">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-mono text-[11px] font-bold uppercase tracking-wide text-slate-800 dark:text-slate-200">
+              Recursive Steps per Stage &amp; Visual Verifier
+            </div>
+            <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+              Set how many recursive LLM refinement passes run per stage (1–5).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+            <button
+              type="button"
+              onClick={() =>
+                applyStepPreset(
+                  { uml_draft: 1, uml_critique: 1, ui_synthesize: 1, logic_synthesize: 1, data_synthesize: 1, visual_verify: 1 },
+                  'Fast 1×'
+                )
+              }
+              className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-300"
+            >
+              Fast 1×
+            </button>
+            <button
+              type="button"
+              onClick={() => applyStepPreset(DEFAULT_STAGE_STEPS, 'Balanced')}
+              className="rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300"
+            >
+              Balanced
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                applyStepPreset(
+                  { uml_draft: 2, uml_critique: 3, ui_synthesize: 2, logic_synthesize: 2, data_synthesize: 2, visual_verify: 2 },
+                  'Deep'
+                )
+              }
+              className="rounded border border-violet-300 bg-violet-50 px-2 py-0.5 text-violet-800 hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300"
+            >
+              Deep
+            </button>
+          </div>
+        </div>
+
+        <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {STAGE_RECURSION_KEYS.map((key) => {
+            const meta = STAGE_STEP_LABELS[key];
+            return (
+              <label
+                key={key}
+                className="flex flex-col gap-1 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-2 dark:border-slate-800 dark:bg-[#0E131D]"
+              >
+                <span className="truncate font-mono text-[10px] font-bold text-slate-800 dark:text-slate-200">
+                  {meta.label}
+                </span>
+                <span className="truncate text-[9.5px] text-slate-500 dark:text-slate-400">
+                  {meta.hint}
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  step={1}
+                  aria-label={`${meta.label} recursive steps`}
+                  value={stageSteps[key]}
+                  onChange={(e) => setStageStep(key, Number(e.target.value))}
+                  className="mt-0.5 w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs font-semibold text-slate-900 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                />
+              </label>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col gap-2 border-t border-slate-200 pt-2.5 dark:border-slate-800 sm:flex-row sm:items-end sm:justify-between">
+          <label className="flex flex-1 flex-col gap-1">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Visual Verifier Model (/dev/fb PNG — optional vision override)
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                list="cqnl-vision-models"
+                value={cfg.visualModel ?? ''}
+                onChange={(e) => setCfg((c) => ({ ...c, visualModel: e.target.value }))}
+                placeholder={`Leave blank to reuse active (${tierModels[activeTier]})`}
+                className="min-w-[210px] flex-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-100"
+              />
+              <datalist id="cqnl-vision-models">
+                {VISION_SUGGESTIONS.map((v) => (
+                  <option key={v} value={v} />
+                ))}
+                {installedNames.map((n) => (
+                  <option key={`inst_${n}`} value={n} />
+                ))}
+              </datalist>
+              {VISION_SUGGESTIONS.slice(0, 2).map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setCfg((c) => ({ ...c, visualModel: tag }))}
+                  className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-300"
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          </label>
+
+          <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={cfg.enableThinkingStream !== false}
+              onChange={(e) => setCfg((c) => ({ ...c, enableThinkingStream: e.target.checked }))}
+              className="h-3.5 w-3.5 accent-violet-600"
+            />
+            Stream Thinking Buffer
+          </label>
+        </div>
       </div>
 
       {/* Runtime Options & Save */}

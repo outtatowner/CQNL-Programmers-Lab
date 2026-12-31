@@ -3,19 +3,34 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Eye,
+  Globe,
+  Loader2,
   Monitor,
   RefreshCw,
+  Wrench,
   X,
   XCircle,
 } from 'lucide-react';
 import { getEsp32Profile, type Esp32BoardConfig } from '../engine/esp32s3';
 import type { Fb0FrameData, LiveLogicSummary } from '../engine/esp32_ide';
+import { requestMc5dAiStream } from '../engine/mc5d_ai_client';
+import { loadOllamaConfig } from '../engine/ollama_config';
 import {
   validateFramebufferSurface,
   type Fb1FrameData,
   type FbBindTarget,
 } from '../engine/qt_fb1';
 import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
+import {
+  applyLlmVisualVerification,
+  applyVisualWidgetFixes,
+  buildDevFbHttpPayload,
+  buildDeterministicVisualReport,
+  publishDevFbFrame,
+  renderFb1SnapshotDataUrl,
+  type VisualVerificationResult,
+} from '../engine/visual_fb_verifier';
 import { Esp32Fb0Preview } from './Esp32Fb0Preview';
 
 export interface DevFbPreviewModalProps {
@@ -30,9 +45,10 @@ export interface DevFbPreviewModalProps {
   onStepEpoch: () => void;
   onClose: () => void;
   onJumpToTab?: (tab: 'wysiwyg' | 'http' | 'logic') => void;
+  onApplyWidgets?: (next: QtCanvasWidget[]) => void;
 }
 
-type ModalPreviewMode = 'side_by_side' | 'fb1' | 'fb0' | 'mix';
+type ModalPreviewMode = 'side_by_side' | 'fb1' | 'fb0' | 'mix' | 'http';
 
 export function DevFbPreviewModal({
   config,
@@ -46,15 +62,81 @@ export function DevFbPreviewModal({
   onStepEpoch,
   onClose,
   onJumpToTab,
+  onApplyWidgets,
 }: DevFbPreviewModalProps) {
   const [mode, setMode] = useState<ModalPreviewMode>('side_by_side');
   const [showHex, setShowHex] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [visualReport, setVisualReport] = useState<VisualVerificationResult | null>(null);
+  const [verifyThinking, setVerifyThinking] = useState('');
 
   const meta = getEsp32Profile(config.profile);
   const report = useMemo(
     () => validateFramebufferSurface(config, widgets, fb1Frame),
     [config, widgets, fb1Frame]
   );
+
+  const handleRunVisualVerify = async () => {
+    if (verifying) return;
+    setVerifying(true);
+    setVerifyThinking('');
+    try {
+      const snap = renderFb1SnapshotDataUrl(config, widgets, summary.appName, displayValue);
+      const payload = buildDevFbHttpPayload(
+        config,
+        widgets,
+        fb1Frame,
+        summary.appName,
+        displayValue,
+        snap?.dataUrl
+      );
+      const httpUrl = (await publishDevFbFrame(payload)) ?? '/api/devfb';
+      const baseline = buildDeterministicVisualReport(config, widgets, fb1Frame, {
+        pngDataUrl: snap?.dataUrl,
+        httpUrl,
+      });
+      const ollamaCfg = loadOllamaConfig();
+      const visualModel = ollamaCfg.visualModel?.trim() || undefined;
+      try {
+        const resp = await requestMc5dAiStream(
+          'visual_verify',
+          `Validate /dev/fb1 layout (${payload.width}x${payload.height} ${payload.shape}) exposed at ${httpUrl}. Flag clipping, overlaps, contrast, and touch target issues.`,
+          {
+            appName: summary.appName,
+            chip: config.chip,
+            profile: config.profile,
+            widgets,
+            fbHttpUrl: httpUrl,
+            fbImageBase64: visualModel ? snap?.base64 : undefined,
+            fbReportJson: JSON.stringify({
+              verdict: baseline.verdict,
+              score: baseline.score,
+              issues: baseline.issues,
+              widgets: payload.widgets,
+            }).slice(0, 1500),
+          },
+          {
+            modelOverride: visualModel,
+            onEvent: (evt) => {
+              if (evt.type === 'thinking') setVerifyThinking((p) => (p + evt.text).slice(-1600));
+            },
+          }
+        );
+        setVisualReport(
+          applyLlmVisualVerification(
+            resp.data,
+            baseline,
+            resp.model,
+            Boolean(visualModel && snap?.base64)
+          )
+        );
+      } catch {
+        setVisualReport(baseline);
+      }
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -114,14 +196,21 @@ export function DevFbPreviewModal({
                   { id: 'fb1', label: 'fb1 UI' },
                   { id: 'fb0', label: 'fb0 Beat' },
                   { id: 'mix', label: 'Mix' },
+                  { id: 'http', label: 'HTTP I/O' },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => {
+                    if (tab.id === 'http') {
+                      const snap = renderFb1SnapshotDataUrl(config, widgets, summary.appName, displayValue);
+                      void publishDevFbFrame(
+                        buildDevFbHttpPayload(config, widgets, fb1Frame, summary.appName, displayValue, snap?.dataUrl)
+                      );
+                    }
                     setMode(tab.id);
-                    if (tab.id !== 'side_by_side') onChangeBindTarget(tab.id);
+                    if (tab.id !== 'side_by_side' && tab.id !== 'http') onChangeBindTarget(tab.id);
                   }}
                   className={`whitespace-nowrap rounded px-2 py-1 font-semibold transition-colors ${
                     mode === tab.id
@@ -133,6 +222,16 @@ export function DevFbPreviewModal({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              disabled={verifying}
+              onClick={() => void handleRunVisualVerify()}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-emerald-600 px-2.5 py-1 font-mono text-[10.5px] font-bold text-white hover:bg-emerald-500 disabled:opacity-60"
+            >
+              {verifying ? <Loader2 className="h-3 w-3 animate-spin" /> : <Eye className="h-3 w-3" />}
+              <span>{verifying ? 'Verifying…' : 'Verify LLM'}</span>
+            </button>
 
             <button
               type="button"
@@ -194,6 +293,28 @@ export function DevFbPreviewModal({
                     />
                   </div>
                 </div>
+              ) : mode === 'http' ? (
+                <div className="overflow-hidden rounded-lg border border-slate-700 bg-[#050a14]">
+                  <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-1.5 font-mono text-[10.5px] text-sky-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5" />
+                      GET /api/devfb · Live Mouse &amp; Keyboard Wrapper
+                    </span>
+                    <a
+                      href="/api/devfb"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-emerald-300 hover:underline"
+                    >
+                      Open standalone ↗
+                    </a>
+                  </div>
+                  <iframe
+                    title="/dev/fb HTTP Interactive Wrapper"
+                    src="/api/devfb"
+                    className="h-[440px] w-full border-0 bg-[#050a14]"
+                  />
+                </div>
               ) : (
                 <Esp32Fb0Preview
                   config={config}
@@ -233,6 +354,43 @@ export function DevFbPreviewModal({
 
             {/* Right: Validation Checks + Jump Actions */}
             <aside className="flex flex-col gap-2.5">
+              {(visualReport || verifyThinking) && (
+                <div className="rounded-md border border-emerald-500/40 bg-emerald-50/60 p-3 dark:bg-emerald-500/10">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-emerald-900 dark:text-emerald-200">
+                      <Eye className="h-3.5 w-3.5" />
+                      Visual Verifier {visualReport ? `· ${visualReport.verdict.toUpperCase()} (${visualReport.score}%)` : '…'}
+                    </span>
+                    {visualReport && visualReport.fixes.length > 0 && onApplyWidgets && (
+                      <button
+                        type="button"
+                        onClick={() => onApplyWidgets(applyVisualWidgetFixes(widgets, visualReport.fixes, config))}
+                        className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white hover:bg-emerald-500"
+                      >
+                        <Wrench className="h-3 w-3" />
+                        Apply {visualReport.fixes.length} Fix
+                      </button>
+                    )}
+                  </div>
+                  {visualReport && (
+                    <>
+                      <p className="text-[11px] text-slate-800 dark:text-slate-200">
+                        {visualReport.summary}
+                      </p>
+                      <div className="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        source={visualReport.source}
+                        {visualReport.model ? ` (${visualReport.model})` : ''}
+                      </div>
+                    </>
+                  )}
+                  {verifyThinking && (
+                    <pre className="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap rounded bg-slate-950 p-2 font-mono text-[10px] text-sky-200">
+                      {verifyThinking}
+                    </pre>
+                  )}
+                </div>
+              )}
+
               <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0F141F]">
                 <h3 className="mb-2 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
                   UI Validation Checks ({report.checks.length})

@@ -23,6 +23,7 @@ import { SelfLandingView } from './components/SelfLandingView';
 import { SourcePane } from './components/SourcePane';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import type { RecursivePipelineResult } from './engine/recursive_pipeline';
 
 type RunSpeed = 'instant' | 'fast' | 'slow';
 
@@ -51,6 +52,7 @@ export default function App() {
   });
   const [ideMountKey, setIdeMountKey] = useState<number>(0);
   const [ideCqnlNetRole, setIdeCqnlNetRole] = useState<'node_a' | 'node_b' | undefined>(undefined);
+  const [pendingGeneratedApp, setPendingGeneratedApp] = useState<RecursivePipelineResult | null>(null);
   const [bookChapterId, setBookChapterId] = useState<string | undefined>(undefined);
   const [activeExampleId, setActiveExampleId] = useState<string>(saved.activeExampleId ?? DEFAULT_EXAMPLE.id);
   const [mode, setMode] = useState<'lisp' | 'asm'>(saved.mode === 'asm' ? 'asm' : DEFAULT_EXAMPLE.mode);
@@ -147,6 +149,14 @@ export default function App() {
       setIdeCqnlNetRole(mode);
       setIdeInitialTab('studio');
     }
+    setIdeMountKey((k) => k + 1);
+    setActiveTab('esp32ide');
+  }, []);
+
+  const handleLaunchGeneratedApp = useCallback((result: RecursivePipelineResult) => {
+    setIdeCqnlNetRole(undefined);
+    setPendingGeneratedApp(result);
+    setIdeInitialTab('studio');
     setIdeMountKey((k) => k + 1);
     setActiveTab('esp32ide');
   }, []);
@@ -390,6 +400,7 @@ export default function App() {
       <SelfLandingView
         onNavigate={(tab) => setActiveTab(tab)}
         onLoadInWorkbench={handleLoadInWorkbench}
+        onLaunchGeneratedApp={handleLaunchGeneratedApp}
       />
     );
   }
@@ -403,6 +414,8 @@ export default function App() {
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           initialIdeTab={ideInitialTab}
           initialCqnlNetRole={ideCqnlNetRole}
+          initialGeneratedApp={pendingGeneratedApp}
+          onConsumeGeneratedApp={() => setPendingGeneratedApp(null)}
           onNavigate={(tab) => setActiveTab(tab)}
           onOpenBookChapter={handleOpenBookChapter}
           completedGuideLabIds={completedGuideLabIds}

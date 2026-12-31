@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeftToLine,
@@ -71,10 +71,26 @@ import { compileLispToAsm, formatValue } from '../engine/lisp';
 import type { QtLispHandler, HandlerEventType } from '../engine/lisp_handlers';
 import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
 import {
+  DEFAULT_STAGE_STEPS,
   fetchOllamaHealth,
   loadOllamaConfig,
+  normalizeStageSteps,
   type OllamaStudioConfig,
+  type StageRecursionConfig,
 } from '../engine/ollama_config';
+import {
+  buildSpecGroundingDigest,
+  formatBlockContextPrompt,
+  type SelectedBlockAiContext,
+  type SpecificationDocument,
+} from '../engine/uml_spec_doc';
+import {
+  runRecursiveAppPipeline,
+  type PipelineStageStatus,
+  type RecursivePipelineResult,
+} from '../engine/recursive_pipeline';
+import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
+import { PipelineProgressModal } from './PipelineProgressModal';
 import {
   classifyVoxelBlock,
   normalizeAiAppBundle,
@@ -244,6 +260,9 @@ export interface Mc5dFlowStudioProps {
     source: string
   ) => import('../engine/cpp_reverse_engineer').ReverseEngineeredResult;
   cppIntellisenseSymbols?: string[];
+  specDoc?: SpecificationDocument | null;
+  onOpenSpecPanel?: () => void;
+  onApplyPipelineResult?: (result: RecursivePipelineResult) => void;
 }
 
 type StudioPanelTarget = IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope';
@@ -387,6 +406,9 @@ export function Mc5dFlowStudio({
   onSyncToQuadbit,
   onReverseEngineerCpp,
   cppIntellisenseSymbols,
+  specDoc,
+  onOpenSpecPanel,
+  onApplyPipelineResult,
 }: Mc5dFlowStudioProps) {
   const [studioMode, setStudioMode] = useState<StudioMode>('idea');
   const [dockTab, setDockTab] = useState<'block' | StudioDockTab>('code');
@@ -451,8 +473,18 @@ export function Mc5dFlowStudio({
   }, []);
 
   const [ideaInput, setIdeaInput] = useState('');
-  const [aiBusy, setAiBusy] = useState<'idea' | 'handler' | 'lisp_loop' | '6nf' | null>(null);
+  const [aiBusy, setAiBusy] = useState<'idea' | 'handler' | 'lisp_loop' | '6nf' | 'pipeline' | null>(null);
   const [aiNotice, setAiNotice] = useState<{ ok: boolean; label: string } | null>(null);
+  const [pipelineStages, setPipelineStages] = useState<PipelineStageStatus[]>([]);
+  const [pipelineModalOpen, setPipelineModalOpen] = useState(false);
+  const [pipelineThinkingLog, setPipelineThinkingLog] = useState('');
+  const [pipelineTokenLog, setPipelineTokenLog] = useState('');
+  const [pipelineVisualReport, setPipelineVisualReport] = useState<VisualVerificationResult | null>(null);
+  const [pipelineStartedAt, setPipelineStartedAt] = useState(0);
+  const [pipelineSteps, setPipelineSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
+  const [pipelineModelLabel, setPipelineModelLabel] = useState('local-ollama');
+  const [pipelineError, setPipelineError] = useState<string | null>(null);
+  const pipelineAbortRef = useRef<AbortController | null>(null);
 
   // Live VM compiling continuously alongside user edits
   const compiled = useMemo(() => {
@@ -991,9 +1023,48 @@ export function Mc5dFlowStudio({
     [disk6nf.atoms]
   );
 
+  const specDigest = useMemo(() => buildSpecGroundingDigest(specDoc), [specDoc]);
+
+  const selectedBlockContext = useMemo<SelectedBlockAiContext | undefined>(() => {
+    if (!selectedBlock) return undefined;
+    const meta = getHolonAt(displayWorld, selectedBlock.t, selectedBlock.x, selectedBlock.y, selectedBlock.z);
+    const cls = selectedBlock.blockId > 0 ? classifyVoxelBlock(selectedBlock.blockId) : null;
+    const pal = VOXEL_PALETTE[selectedBlock.blockId];
+    const neighbors: string[] = [];
+    const offsets: Array<[number, number, number]> = [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    for (const [dx, dy, dz] of offsets) {
+      const nb = getVoxel(displayWorld, selectedBlock.t, selectedBlock.x + dx, selectedBlock.y + dy, selectedBlock.z + dz);
+      if (nb > 0) {
+        neighbors.push(VOXEL_PALETTE[nb]?.short || `B${nb}`);
+      }
+    }
+    return {
+      coord: `[t=${selectedBlock.t},x=${selectedBlock.x},y=${selectedBlock.y},z=${selectedBlock.z}]`,
+      blockId: selectedBlock.blockId,
+      role: cls?.modalKind || pal?.short || 'block',
+      label: meta?.holonName || pal?.name || `Block ${selectedBlock.blockId}`,
+      layer: pal?.short || 'HWA',
+      linkedWidgetId: meta?.linkedWidgetId,
+      linkedPartId: meta?.linkedPartId,
+      linkedQtClass: meta?.linkedQtClass,
+      neighbors: Array.from(new Set(neighbors)).slice(0, 6),
+      summary: meta?.purpose,
+    };
+  }, [displayWorld, selectedBlock]);
+
   const handleRunAi = useCallback(
     async (mode: 'idea' | 'handler' | 'lisp_loop' | '6nf') => {
-      const prompt = ideaInput.trim() || appName || 'ESP32 sensor node';
+      const basePrompt = ideaInput.trim() || appName || 'ESP32 sensor node';
+      const prompt = selectedBlockContext
+        ? `${basePrompt} (${formatBlockContextPrompt(selectedBlockContext)})`
+        : basePrompt;
       setAiBusy(mode);
       setAiNotice(null);
       try {
@@ -1002,6 +1073,9 @@ export function Mc5dFlowStudio({
           profile: config.profile,
           appName,
           widgets,
+          activeBlock: selectedBlockContext?.layer,
+          selectedBlock: selectedBlockContext,
+          specDigest,
           currentLisp: lispCode,
           atomCount: disk6nf.atoms.length,
         });
@@ -1058,9 +1132,93 @@ export function Mc5dFlowStudio({
       onApplyAiApp,
       onChangeLispCode,
       onPutAtom,
+      selectedBlockContext,
+      specDigest,
       widgets,
     ]
   );
+
+  const handleRunFullPipeline = useCallback(async () => {
+    const prompt = ideaInput.trim() || specDoc?.ideaPrompt || appName || 'ESP32 sensor node';
+    const ollamaCfg = loadOllamaConfig();
+    const steps = normalizeStageSteps(ollamaCfg.stageSteps);
+    pipelineAbortRef.current?.abort();
+    const controller = new AbortController();
+    pipelineAbortRef.current = controller;
+    setAiBusy('pipeline');
+    setAiNotice(null);
+    setPipelineError(null);
+    setPipelineStages([]);
+    setPipelineThinkingLog('');
+    setPipelineTokenLog('');
+    setPipelineVisualReport(null);
+    setPipelineSteps(steps);
+    setPipelineModelLabel(ollamaCfg.model || 'local-ollama');
+    setPipelineStartedAt(Date.now());
+    setPipelineModalOpen(true);
+    try {
+      const result = await runRecursiveAppPipeline({
+        idea: prompt,
+        config,
+        epocPlanet,
+        stageSteps: steps,
+        visualModel: ollamaCfg.visualModel,
+        useLlm: true,
+        streamThinking: true,
+        signal: controller.signal,
+        onProgress: (st) => {
+          if (st.model) setPipelineModelLabel(st.model);
+          setPipelineStages((prev) => {
+            const idx = prev.findIndex((p) => p.stage === st.stage && p.step === st.step && p.round === st.round);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = st;
+              return copy;
+            }
+            return [...prev, st];
+          });
+        },
+        onStreamEvent: (stage, step, evt) => {
+          if (evt.type === 'start') {
+            setPipelineModelLabel(evt.model);
+            setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}── [${stage} #${step}] ${evt.model} ──\n`);
+          } else if (evt.type === 'thinking') {
+            setPipelineThinkingLog((prev) => (prev + evt.text).slice(-16000));
+          } else if (evt.type === 'token') {
+            setPipelineTokenLog((prev) => (prev + evt.text).slice(-16000));
+          }
+        },
+        onThinkingNote: (stage, step, text) => {
+          setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
+        },
+      });
+      setPipelineVisualReport(result.visualReport ?? null);
+      setPipelineModelLabel(result.modelLabel);
+      setFlowPath([]);
+      if (onApplyPipelineResult) {
+        onApplyPipelineResult(result);
+      } else {
+        onApplyAiApp({
+          appName: result.bundle.appName,
+          summary: result.spec.executiveSummary,
+          lispLoop: result.bundle.lispCode,
+          widgets: result.bundle.widgets,
+          handlers: result.bundle.handlers ?? [],
+          atoms6nf: result.bundle.atoms6nf ?? [],
+        });
+      }
+      setAiNotice({
+        ok: true,
+        label: `Spec ${result.spec.ratificationScore}% · ${result.usedLlmStages} LLM`,
+      });
+      setCodeSubTab('lisp');
+      setDockTab('fb1');
+    } catch (err) {
+      setAiNotice({ ok: false, label: err instanceof Error ? err.message : 'Pipeline error' });
+    } finally {
+      setAiBusy(null);
+    }
+  }, [appName, config, epocPlanet, ideaInput, onApplyAiApp, onApplyPipelineResult, specDoc?.ideaPrompt]);
 
   const handleInsert6nfSnippet = useCallback(
     (rawJson: string) => {
@@ -1259,6 +1417,24 @@ export function Mc5dFlowStudio({
               </button>
             )}
 
+            {onOpenSpecPanel && (
+              <button
+                type="button"
+                onClick={onOpenSpecPanel}
+                title="Open Specification Document"
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded border px-2 py-1 text-[11px] font-semibold ${
+                  specDoc?.ratified
+                    ? 'border-emerald-300 bg-emerald-50/90 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200'
+                    : 'border-sky-300 bg-sky-50/90 text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200'
+                }`}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span className="hidden lg:inline">
+                  {specDoc ? `Spec ${specDoc.ratificationScore}%` : 'Spec'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setOllamaModalOpen(true)}
@@ -1321,9 +1497,9 @@ export function Mc5dFlowStudio({
         <main className="flex min-h-0 flex-1 flex-col gap-2 p-2 lg:flex-row lg:items-stretch lg:gap-0">
           {/* LEFT RAIL: AI Input + Collapsible Drag-Drop Component Drawers + Live Counts */}
           <aside className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto rounded-lg border border-slate-200/80 bg-white/88 p-2.5 backdrop-blur-md lg:mr-2 lg:w-[248px] dark:border-slate-800/80 dark:bg-[#0D121C]/88">
-            {/* AI / Idea */}
+            {/* AI / Idea (Context-Aware for Selected Block + Spec Document) */}
             <section className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-1">
                 <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Idea · AI
                 </span>
@@ -1337,14 +1513,53 @@ export function Mc5dFlowStudio({
                   </span>
                 )}
               </div>
+              <div className="flex flex-wrap items-center gap-1 font-mono text-[9px]">
+                <span
+                  className={`rounded px-1.5 py-0.5 font-semibold ${
+                    selectedBlockContext
+                      ? 'bg-sky-500/15 text-sky-800 dark:text-sky-300'
+                      : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  {selectedBlockContext
+                    ? `${selectedBlockContext.coord} ${selectedBlockContext.label.slice(0, 14)}`
+                    : 'Scope: whole app'}
+                </span>
+                {specDoc && (
+                  <button
+                    type="button"
+                    onClick={onOpenSpecPanel}
+                    className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
+                  >
+                    Spec {specDoc.ratificationScore}%
+                  </button>
+                )}
+              </div>
               <textarea
                 aria-label="App idea prompt"
                 value={ideaInput}
                 onChange={(e) => setIdeaInput(e.target.value)}
                 rows={2}
-                placeholder="Idea..."
+                placeholder={
+                  selectedBlockContext
+                    ? `Refine ${selectedBlockContext.label}…`
+                    : 'Idea for () → Spec → 5D…'
+                }
                 className="w-full resize-none rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
               />
+              <button
+                type="button"
+                disabled={aiBusy !== null}
+                onClick={() => void handleRunFullPipeline()}
+                className="inline-flex items-center justify-center gap-1 rounded bg-violet-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-violet-500 disabled:opacity-50"
+              >
+                {aiBusy === 'pipeline' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Workflow className="h-3 w-3" />
+                )}
+                <span>() → UML Spec → 5D Pipeline</span>
+              </button>
               <div className="grid grid-cols-2 gap-1">
                 {(
                   [
@@ -1370,6 +1585,25 @@ export function Mc5dFlowStudio({
                   </button>
                 ))}
               </div>
+              {pipelineStages.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5 font-mono text-[9px]">
+                  {pipelineStages.map((s) => (
+                    <span
+                      key={`${s.stage}_${s.round ?? 0}`}
+                      title={s.detail}
+                      className={`rounded px-1 py-0.5 ${
+                        s.state === 'running'
+                          ? 'bg-sky-500/20 text-sky-700 dark:text-sky-300'
+                          : s.state === 'done'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {s.label}
+                    </span>
+                  ))}
+                </div>
+              )}
             </section>
 
             <hr className="border-slate-200/80 dark:border-slate-800/80" />
@@ -2465,6 +2699,18 @@ export function Mc5dFlowStudio({
               setExplodedBlock(null);
               onOpenIdeTab(tab);
             }}
+            specDigest={specDigest}
+            selectedBlockContext={{
+              coord: `[t=${explodedBlock.t},x=${explodedBlock.x},y=${explodedBlock.y},z=${explodedBlock.z}]`,
+              blockId: explodedBlock.blockId,
+              role: classifyVoxelBlock(explodedBlock.blockId).modalKind,
+              label: holonMeta?.holonName || VOXEL_PALETTE[explodedBlock.blockId]?.name || `Block ${explodedBlock.blockId}`,
+              layer: VOXEL_PALETTE[explodedBlock.blockId]?.short || 'HWA',
+              linkedWidgetId: modalWidget?.id,
+              linkedPartId: modalWidget?.partId ?? holonMeta?.linkedPartId,
+              linkedQtClass: modalWidget?.qtClass ?? holonMeta?.linkedQtClass,
+              summary: holonMeta?.purpose,
+            }}
           />
         );
       })()}
@@ -2670,6 +2916,22 @@ export function Mc5dFlowStudio({
           </div>
         </div>
       )}
+
+      <PipelineProgressModal
+        open={pipelineModalOpen}
+        running={aiBusy === 'pipeline'}
+        idea={ideaInput.trim() || specDoc?.ideaPrompt || appName || 'ESP32 sensor node'}
+        modelLabel={pipelineModelLabel}
+        stageSteps={pipelineSteps}
+        stages={pipelineStages}
+        thinkingLog={pipelineThinkingLog}
+        tokenLog={pipelineTokenLog}
+        visualReport={pipelineVisualReport}
+        startedAtMs={pipelineStartedAt}
+        error={pipelineError}
+        onStop={() => pipelineAbortRef.current?.abort()}
+        onClose={() => setPipelineModalOpen(false)}
+      />
     </div>
   );
 }

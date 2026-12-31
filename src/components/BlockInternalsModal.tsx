@@ -35,6 +35,7 @@ import { assemble, createInitialVMState, runVM } from '../engine/vm';
 import type { QtLispHandler } from '../engine/lisp_handlers';
 import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
 import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import type { SelectedBlockAiContext } from '../engine/uml_spec_doc';
 import {
   classifyVoxelBlock,
   normalizeAiAtoms,
@@ -106,6 +107,8 @@ export interface BlockInternalsModalProps {
   atomSummary?: string;
   isNewPlacement?: boolean;
   onUpdateBlockSpec?: (input: { name: string; purpose: string; expr?: string }) => void;
+  specDigest?: string;
+  selectedBlockContext?: SelectedBlockAiContext;
 }
 
 export function BlockInternalsModal({
@@ -143,6 +146,8 @@ export function BlockInternalsModal({
   atomSummary,
   isNewPlacement = false,
   onUpdateBlockSpec,
+  specDigest,
+  selectedBlockContext,
 }: BlockInternalsModalProps) {
   const cls = classifyVoxelBlock(exploded.blockId);
   const meta = VOXEL_PALETTE[exploded.blockId] ?? VOXEL_PALETTE[1];
@@ -318,6 +323,8 @@ export function BlockInternalsModal({
         profile: config.profile,
         widgets,
         activeBlock: meta.short,
+        selectedBlock: selectedBlockContext,
+        specDigest,
         currentLisp: lispDraft,
         atomCount: disk6nf?.atoms.length ?? 0,
       });
@@ -345,6 +352,8 @@ export function BlockInternalsModal({
         profile: config.profile,
         widgets,
         activeBlock: meta.short,
+        selectedBlock: selectedBlockContext,
+        specDigest,
         currentLisp: lispDraft,
       });
       const handler = normalizeAiSingleHandler(resp.data, widgets);
@@ -373,6 +382,8 @@ export function BlockInternalsModal({
         profile: config.profile,
         widgets,
         activeBlock: meta.short,
+        selectedBlock: selectedBlockContext,
+        specDigest,
         atomCount: disk6nf?.atoms.length ?? 0,
       });
       const data = resp.data as { atoms?: unknown; explanation?: string };

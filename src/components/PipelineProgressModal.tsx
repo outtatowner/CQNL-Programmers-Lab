@@ -1,0 +1,516 @@
+/**
+ * PipelineProgressModal — Live recursive generation progress & 'thinking' buffer.
+ *
+ * Shows:
+ *   - Overall stage progress & per-stage recursive step counts (e.g. 2/3)
+ *   - Live ticking elapsed timer so slow local Ollama runs always show activity
+ *   - Real-time streamed Ollama `thinking` reasoning buffer + raw JSON output stream
+ *   - `/dev/fb` Visual Verifier result preview (PNG snapshot, issues, HTTP wrapper link)
+ *   - Clean Stop / Cancel abort control
+ */
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  CheckCircle2,
+  Code2,
+  Copy,
+  Eye,
+  Loader2,
+  Monitor,
+  Square,
+  X,
+  XCircle,
+} from 'lucide-react';
+import type { PipelineStageId, PipelineStageStatus } from '../engine/recursive_pipeline';
+import type { StageRecursionConfig } from '../engine/ollama_config';
+import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
+
+export interface ThinkingBufferEntry {
+  id: number;
+  stage: PipelineStageId;
+  step: number;
+  kind: 'thinking' | 'token' | 'note';
+  text: string;
+}
+
+export interface PipelineProgressModalProps {
+  open: boolean;
+  running: boolean;
+  idea: string;
+  modelLabel: string;
+  stageSteps: StageRecursionConfig;
+  stages: PipelineStageStatus[];
+  thinkingLog: string;
+  tokenLog: string;
+  visualReport?: VisualVerificationResult | null;
+  startedAtMs: number;
+  error?: string | null;
+  onStop?: () => void;
+  onClose: () => void;
+  onOpenResult?: () => void;
+  openResultLabel?: string;
+}
+
+const ORDERED_STAGES: ReadonlyArray<{ id: PipelineStageId; title: string }> = [
+  { id: 'init', title: '() Preset' },
+  { id: 'uml_draft', title: 'UML Draft' },
+  { id: 'uml_critique', title: 'Spec Critique' },
+  { id: 'ui_synthesize', title: 'UI & Sensors' },
+  { id: 'logic_synthesize', title: 'Lisp & Handlers' },
+  { id: 'data_synthesize', title: '6NF Data' },
+  { id: 'visual_verify', title: 'Visual Verify (/dev/fb)' },
+  { id: 'materialize', title: 'Studio 5D' },
+];
+
+function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function PipelineProgressModal({
+  open,
+  running,
+  idea,
+  modelLabel,
+  stageSteps,
+  stages,
+  thinkingLog,
+  tokenLog,
+  visualReport,
+  startedAtMs,
+  error,
+  onStop,
+  onClose,
+  onOpenResult,
+  openResultLabel = 'Open in Studio 5D',
+}: PipelineProgressModalProps) {
+  const [tab, setTab] = useState<'thinking' | 'tokens' | 'visual'>('thinking');
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const bufRef = useRef<HTMLPreElement | null>(null);
+
+  useEffect(() => {
+    if (!open || !running) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [open, running]);
+
+  useEffect(() => {
+    if (!autoScroll || !bufRef.current) return;
+    bufRef.current.scrollTop = bufRef.current.scrollHeight;
+  }, [thinkingLog, tokenLog, tab, autoScroll]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !running) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, running, onClose]);
+
+  const stageSummary = useMemo(() => {
+    return ORDERED_STAGES.map((meta) => {
+      const matches = stages.filter((s) => s.stage === meta.id);
+      const latest = matches[matches.length - 1];
+      const totalPlanned =
+        meta.id === 'init' || meta.id === 'materialize'
+          ? 1
+          : (stageSteps[meta.id as keyof StageRecursionConfig] ?? 1);
+      return {
+        ...meta,
+        latest,
+        totalPlanned,
+        stepDone: latest?.step ?? 0,
+      };
+    });
+  }, [stages, stageSteps]);
+
+  const completedStages = stageSummary.filter(
+    (s) =>
+      s.latest?.state === 'done' ||
+      s.latest?.state === 'fallback' ||
+      s.latest?.state === 'aborted'
+  ).length;
+  const activeStage = stageSummary.find(
+    (s) => s.latest?.state === 'running' || s.latest?.state === 'streaming'
+  );
+  const progressPct = Math.min(
+    100,
+    Math.round(
+      ((completedStages + (activeStage ? 0.5 : 0)) / ORDERED_STAGES.length) * 100
+    )
+  );
+
+  const elapsedMs = Math.max(0, (running ? nowMs : Math.max(nowMs, startedAtMs)) - startedAtMs);
+
+  const activeBuffer = tab === 'thinking' ? thinkingLog : tokenLog;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(activeBuffer || '');
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      /* clipboard blocked */
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Recursive LLM generation progress"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 p-2 backdrop-blur-xs sm:p-4"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-[#0B0F17] text-slate-100 shadow-2xl">
+        {/* Header */}
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F141F] px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              {running ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-400" />
+              ) : error ? (
+                <XCircle className="h-4 w-4 shrink-0 text-rose-400" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              )}
+              <h2 className="truncate font-mono text-sm font-bold text-slate-100">
+                {running
+                  ? `Computing: ${activeStage?.title ?? 'Starting pipeline…'}`
+                  : error
+                    ? 'Pipeline interrupted'
+                    : 'Recursive Generation Complete'}
+              </h2>
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300 tabular-nums">
+                {formatElapsed(elapsedMs)}
+              </span>
+              <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-violet-300">
+                {modelLabel}
+              </span>
+            </div>
+            <p className="mt-0.5 truncate text-[11px] text-slate-400">
+              {idea || 'Interactive ESP32 Studio App'} · Steps: {stageSteps.uml_draft}/
+              {stageSteps.uml_critique}/{stageSteps.ui_synthesize}/
+              {stageSteps.logic_synthesize}/{stageSteps.data_synthesize}/
+              {stageSteps.visual_verify}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {running && onStop && (
+              <button
+                type="button"
+                onClick={onStop}
+                className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/50 bg-rose-500/15 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                Stop
+              </button>
+            )}
+            {!running && onOpenResult && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenResult();
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 font-mono text-[11px] font-bold text-slate-950 hover:bg-emerald-400"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {openResultLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close progress modal"
+              className="rounded-md border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Overall progress bar */}
+        <div className="border-b border-slate-800 bg-[#0E131D] px-4 py-2">
+          <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-slate-400">
+            <span>
+              {completedStages}/{ORDERED_STAGES.length} stages completed
+              {activeStage?.latest?.detail ? ` · ${activeStage.latest.detail}` : ''}
+            </span>
+            <span className="font-semibold text-sky-300 tabular-nums">{progressPct}%</span>
+          </div>
+          <progress
+            value={progressPct}
+            max={100}
+            aria-label="Pipeline progress"
+            className="h-1.5 w-full overflow-hidden rounded-full [&::-moz-progress-bar]:bg-sky-400 [&::-webkit-progress-bar]:bg-slate-800 [&::-webkit-progress-value]:bg-sky-400"
+          />
+        </div>
+
+        {/* Body */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[290px_minmax(0,1fr)]">
+          {/* Left: Stage stepper */}
+          <aside className="overflow-y-auto border-b border-slate-800 bg-[#0D121B] p-3 md:border-b-0 md:border-r">
+            <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Staged Execution
+            </div>
+            <div className="space-y-1.5">
+              {stageSummary.map((st) => {
+                const state = st.latest?.state;
+                const isActive = state === 'running' || state === 'streaming';
+                return (
+                  <div
+                    key={st.id}
+                    className={`rounded-lg border px-2.5 py-2 transition-colors ${
+                      isActive
+                        ? 'border-sky-500/60 bg-sky-500/10'
+                        : state === 'done'
+                          ? 'border-emerald-500/30 bg-emerald-500/5'
+                          : state === 'fallback'
+                            ? 'border-amber-500/30 bg-amber-500/5'
+                            : state === 'aborted'
+                              ? 'border-rose-500/30 bg-rose-500/5'
+                              : 'border-slate-800 bg-[#0B0F17]/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        {isActive ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+                        ) : state === 'done' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        ) : state === 'fallback' ? (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        ) : state === 'aborted' ? (
+                          <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                        ) : (
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-slate-600" />
+                        )}
+                        <span className="truncate font-mono text-[11px] font-semibold text-slate-100">
+                          {st.title}
+                        </span>
+                      </div>
+                      <span className="shrink-0 rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[9.5px] text-slate-300 tabular-nums">
+                        {st.stepDone}/{st.totalPlanned}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
+                      <span className="truncate">
+                        {st.latest?.detail || 'Queued'}
+                      </span>
+                      {st.latest?.durationMs !== undefined && (
+                        <span className="shrink-0 tabular-nums text-slate-500">
+                          {(st.latest.durationMs / 1000).toFixed(1)}s
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+
+          {/* Right: Live thinking buffer / output stream / visual verifier */}
+          <section className="flex min-h-0 flex-col overflow-hidden bg-[#06090F]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F141F] px-3 py-2">
+              <div className="flex items-center gap-1 font-mono text-[10.5px]">
+                <button
+                  type="button"
+                  onClick={() => setTab('thinking')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold ${
+                    tab === 'thinking'
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <Brain className="h-3 w-3" />
+                  Thinking Buffer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('tokens')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold ${
+                    tab === 'tokens'
+                      ? 'bg-violet-500/20 text-violet-300'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <Code2 className="h-3 w-3" />
+                  Output Stream
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('visual')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold ${
+                    tab === 'visual'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  /dev/fb Verify
+                  {visualReport && (
+                    <span className="ml-0.5 rounded bg-slate-800 px-1 text-[9.5px] tabular-nums">
+                      {visualReport.score}%
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {tab !== 'visual' && (
+                <div className="flex items-center gap-2 font-mono text-[10px]">
+                  <label className="inline-flex cursor-pointer items-center gap-1 text-slate-400">
+                    <input
+                      type="checkbox"
+                      checked={autoScroll}
+                      onChange={(e) => setAutoScroll(e.target.checked)}
+                      className="h-3 w-3 accent-sky-400"
+                    />
+                    Auto-scroll
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
+                  >
+                    {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    {copied ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {tab !== 'visual' ? (
+              <div className="relative min-h-0 flex-1 overflow-hidden">
+                <pre
+                  ref={bufRef}
+                  className="h-full max-h-[55vh] overflow-y-auto whitespace-pre-wrap break-words p-3.5 font-mono text-[11.5px] leading-relaxed text-slate-200"
+                >
+                  {activeBuffer
+                    ? activeBuffer
+                    : running
+                      ? tab === 'thinking'
+                        ? 'Waiting for local LLM thinking tokens…\n(Slow CPU/hybrid inference may pause while loading model weights into VRAM/RAM.)'
+                        : 'Waiting for streamed JSON output tokens from Ollama…'
+                      : tab === 'thinking'
+                        ? 'No thinking tokens emitted (model does not emit separate reasoning trace or ran deterministic fallback).'
+                        : 'No raw LLM token stream captured for this run.'}
+                  {running && <span className="ml-1 inline-block h-3 w-1.5 animate-pulse bg-sky-400 align-middle" />}
+                </pre>
+                {error && (
+                  <div className="border-t border-rose-500/40 bg-rose-500/10 px-3.5 py-2 font-mono text-[11px] text-rose-200">
+                    {error}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="max-h-[55vh] flex-1 overflow-y-auto p-3.5">
+                {!visualReport ? (
+                  <div className="rounded-lg border border-dashed border-slate-700 p-6 text-center font-mono text-xs text-slate-400">
+                    {running
+                      ? 'Visual verifier will inspect /dev/fb1 right after 6NF synthesis completes…'
+                      : 'No /dev/fb1 visual verification report available yet.'}
+                  </div>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-[200px_minmax(0,1fr)]">
+                    <div className="flex flex-col items-center gap-2 rounded-lg border border-slate-800 bg-[#0B0F17] p-2.5">
+                      {visualReport.pngDataUrl ? (
+                        <img
+                          src={visualReport.pngDataUrl}
+                          alt="/dev/fb1 snapshot"
+                          className="max-h-48 w-full rounded border border-slate-700 object-contain [image-rendering:pixelated]"
+                        />
+                      ) : (
+                        <div className="flex h-32 w-full items-center justify-center rounded border border-slate-800 text-slate-500">
+                          <Monitor className="h-8 w-8" />
+                        </div>
+                      )}
+                      <a
+                        href={visualReport.httpUrl || '/api/devfb'}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex w-full items-center justify-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 font-mono text-[10.5px] font-semibold text-sky-300 hover:bg-sky-500/20"
+                      >
+                        <Monitor className="h-3 w-3" />
+                        HTTP /api/devfb
+                      </a>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${
+                            visualReport.verdict === 'pass'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : visualReport.verdict === 'warn'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {visualReport.verdict} · {visualReport.score}%
+                        </span>
+                        <span className="font-mono text-[10.5px] text-slate-400">
+                          source={visualReport.source}
+                          {visualReport.model ? ` (${visualReport.model})` : ''}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-200">{visualReport.summary}</p>
+                      {visualReport.reasoning && (
+                        <p className="rounded border border-slate-800 bg-[#0B0F17] p-2 font-mono text-[11px] text-slate-300">
+                          {visualReport.reasoning}
+                        </p>
+                      )}
+                      <div className="space-y-1">
+                        {visualReport.issues.length === 0 ? (
+                          <div className="rounded border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
+                            No visual, clipping, or overlap issues detected.
+                          </div>
+                        ) : (
+                          visualReport.issues.map((iss, idx) => (
+                            <div
+                              key={`${idx}-${iss.message.slice(0, 16)}`}
+                              className="rounded border border-slate-800 bg-[#0B0F17] px-2.5 py-1.5 font-mono text-[11px]"
+                            >
+                              <span
+                                className={`mr-1.5 font-bold uppercase ${
+                                  iss.severity === 'error'
+                                    ? 'text-rose-400'
+                                    : iss.severity === 'warn'
+                                      ? 'text-amber-400'
+                                      : 'text-sky-400'
+                                }`}
+                              >
+                                {iss.severity}
+                              </span>
+                              <span className="text-slate-200">{iss.message}</span>
+                              {iss.fixHint && (
+                                <div className="mt-0.5 text-[10px] text-emerald-300">
+                                  Fix: {iss.fixHint}
+                                </div>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

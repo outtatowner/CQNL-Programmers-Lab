@@ -364,15 +364,58 @@ static uint8_t cqnl_fb0_buf[${Math.max(64, fbBytes)}] = {};
 static uint8_t cqnl_fb1_buf[${Math.max(64, fbBytes)}] = {};
 static const char* cqnl_fb_bind = "fb1"; // "fb1" | "fb0" | "mix"
 
+static volatile int cqnl_last_input_x = -1;
+static volatile int cqnl_last_input_y = -1;
+static volatile int cqnl_last_input_btn = 0;
+static char cqnl_last_input_key[24] = "";
+
 static const char CQNL_FB0_INDEX_HTML[] PROGMEM = R"HTML(
 <!doctype html><html><head><meta charset="utf-8"><title>${escapeCppString(summary.appName)} /dev/fb0 + /dev/fb1</title></head>
-<body style="background:#050b14;color:#e2e8f0;font-family:monospace;text-align:center;padding:24px">
+<body style="background:#050b14;color:#e2e8f0;font-family:monospace;text-align:center;padding:24px" tabindex="0">
   <h3>${escapeCppString(summary.appName)} · ${meta.driver} (${w}x${h})</h3>
-  <canvas id="fb" width="${w}" height="${h}" style="border:2px solid #334155;border-radius:8px;image-rendering:pixelated"></canvas>
+  <canvas id="fb" width="${w}" height="${h}" tabindex="0" style="border:2px solid #334155;border-radius:8px;image-rendering:pixelated;cursor:crosshair;outline:none;max-width:92vw"></canvas>
   <pre id="meta" style="color:#7dd3fc"></pre>
+  <pre id="inp" style="color:#86efac;font-size:11px">Input: click/drag/wheel canvas or press keys (Arrows, Enter, Space, 0/1 bind, R refresh)</pre>
   <script>
     const cv = document.getElementById('fb'), ctx = cv.getContext('2d');
-    const urlBind = new URLSearchParams(location.search).get('fb') || 'fb1';
+    const inpEl = document.getElementById('inp');
+    let urlBind = new URLSearchParams(location.search).get('fb') || 'fb1';
+    function fbCoord(ev) {
+      const r = cv.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(${w - 1}, Math.round((ev.clientX - r.left) * (${w} / r.width)))),
+        y: Math.max(0, Math.min(${h - 1}, Math.round((ev.clientY - r.top) * (${h} / r.height))))
+      };
+    }
+    function sendInput(payload) {
+      inpEl.textContent = 'Input: ' + payload.type + (payload.x != null ? ' (' + payload.x + ',' + payload.y + ')' : '') + (payload.key ? ' key=' + payload.key : '');
+      fetch('/input', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).catch(() => {});
+    }
+    let lastMove = 0;
+    cv.addEventListener('mousemove', (e) => {
+      const now = Date.now();
+      if (now - lastMove < 60) return;
+      lastMove = now;
+      const p = fbCoord(e);
+      sendInput({ type: 'mousemove', x: p.x, y: p.y, buttons: e.buttons });
+    });
+    cv.addEventListener('mousedown', (e) => { cv.focus(); const p = fbCoord(e); sendInput({ type: 'mousedown', x: p.x, y: p.y, button: e.button }); });
+    cv.addEventListener('mouseup', (e) => { const p = fbCoord(e); sendInput({ type: 'mouseup', x: p.x, y: p.y, button: e.button }); });
+    cv.addEventListener('click', (e) => { const p = fbCoord(e); sendInput({ type: 'click', x: p.x, y: p.y, button: e.button }); });
+    cv.addEventListener('wheel', (e) => { e.preventDefault(); const p = fbCoord(e); sendInput({ type: 'wheel', x: p.x, y: p.y, dy: Math.round(e.deltaY) }); }, { passive: false });
+    window.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === '0') { urlBind = 'fb0'; tick(); }
+      else if (e.key === '1') { urlBind = 'fb1'; tick(); }
+      else if (e.key === 'r' || e.key === 'R') { tick(); }
+      sendInput({ type: 'keydown', key: e.key, code: e.code, ctrl: e.ctrlKey, shift: e.shiftKey });
+    });
+    window.addEventListener('keyup', (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      sendInput({ type: 'keyup', key: e.key, code: e.code });
+    });
     async function tick() {
       const m = await (await fetch(urlBind === 'fb0' ? '/fb0.json' : '/fb1.json')).json();
       document.getElementById('meta').textContent = 'BIND=' + m.bind + ' | OPS ' + m.ops + ' | OUT ' + m.vm_out + ' | CRC ' + m.crc;
@@ -440,7 +483,35 @@ inline void cqnl_http_fb0_begin() {
                   "\\",\\"last_handler\\":\\"" + cqnl_last_handler_id +
                   "\\",\\"last_out\\":\\"" + cqnl_last_handler_out +
                   "\\",\\"fires\\":" + String(cqnl_handler_fire_count) +
-                  ",\\"bind\\":\\"" + cqnl_fb_bind + "\\"}";
+                  ",\\"last_x\\":" + String(cqnl_last_input_x) +
+                  ",\\"last_y\\":" + String(cqnl_last_input_y) +
+                  ",\\"last_key\\":\\"" + cqnl_last_input_key +
+                  "\\",\\"bind\\":\\"" + cqnl_fb_bind + "\\"}";
+    cqnl_http.send(200, "application/json", json);
+  });
+
+  cqnl_http.on("/input", HTTP_POST, []() {
+    String body = cqnl_http.arg("plain");
+    int xi = body.indexOf("\\"x\\":");
+    if (xi >= 0) cqnl_last_input_x = body.substring(xi + 4).toInt();
+    int yi = body.indexOf("\\"y\\":");
+    if (yi >= 0) cqnl_last_input_y = body.substring(yi + 4).toInt();
+    int bi = body.indexOf("\\"button\\":");
+    if (bi >= 0) cqnl_last_input_btn = body.substring(bi + 9).toInt();
+    int ki = body.indexOf("\\"key\\":\\"");
+    if (ki >= 0) {
+      int ke = body.indexOf('"', ki + 7);
+      if (ke > ki + 7) {
+        String k = body.substring(ki + 7, ke);
+        strncpy(cqnl_last_input_key, k.c_str(), sizeof(cqnl_last_input_key) - 1);
+        cqnl_last_input_key[sizeof(cqnl_last_input_key) - 1] = '\\0';
+      }
+    }
+    uint16_t fired = cqnl_dispatch_handler("fb_input", body.indexOf("key") >= 0 ? "onKey" : "onClick");
+    String json = String("{\\"ok\\":true,\\"fired\\":") + String(fired) +
+                  ",\\"x\\":" + String(cqnl_last_input_x) +
+                  ",\\"y\\":" + String(cqnl_last_input_y) +
+                  ",\\"key\\":\\"" + cqnl_last_input_key + "\\"}";
     cqnl_http.send(200, "application/json", json);
   });
 

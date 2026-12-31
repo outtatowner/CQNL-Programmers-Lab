@@ -130,7 +130,17 @@ import { SensorSimPanel } from './SensorSimPanel';
 import { Tensor5dView } from './Tensor5dView';
 import { UmlSchemeStudio } from './UmlSchemeStudio';
 import { OllamaModelConfig } from './OllamaModelConfig';
+import { SpecDocumentPanel } from './SpecDocumentPanel';
 import { CqnlNetProofPanel } from './CqnlNetProofPanel';
+import {
+  buildSpecificationDocument,
+  type SpecificationDocument,
+} from '../engine/uml_spec_doc';
+import {
+  runSpecRefinementRound,
+  type RecursivePipelineResult,
+} from '../engine/recursive_pipeline';
+import { compileUmlToScheme } from '../engine/uml_to_scheme';
 import {
   buildCqnlNetProjectBundle,
   generateCqnlNetCppHeader,
@@ -265,6 +275,8 @@ interface Esp32IdeViewProps {
   onToggleTheme: () => void;
   initialIdeTab?: IdeTab;
   initialCqnlNetRole?: 'node_a' | 'node_b';
+  initialGeneratedApp?: RecursivePipelineResult | null;
+  onConsumeGeneratedApp?: () => void;
   onNavigate: (tab: Exclude<ActiveTab, 'esp32ide'>) => void;
   onOpenBookChapter?: (chapterId?: string) => void;
   completedGuideLabIds: string[];
@@ -346,6 +358,8 @@ export function Esp32IdeView({
   onToggleTheme,
   initialIdeTab = 'studio',
   initialCqnlNetRole,
+  initialGeneratedApp,
+  onConsumeGeneratedApp,
   onNavigate,
   onOpenBookChapter,
   completedGuideLabIds,
@@ -426,6 +440,9 @@ export function Esp32IdeView({
   const [projectModalTab, setProjectModalTab] = useState<'projects' | 'serial' | null>(null);
   const [fbModalOpen, setFbModalOpen] = useState(false);
   const [ollamaModalOpen, setOllamaModalOpen] = useState(false);
+  const [specDoc, setSpecDoc] = useState<SpecificationDocument | null>(null);
+  const [specModalOpen, setSpecModalOpen] = useState(false);
+  const [specRefining, setSpecRefining] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const virtualStepRef = useRef<Record<string, number>>({});
   const widgetsRef = useRef<QtCanvasWidget[]>(wysiwygWidgets);
@@ -895,7 +912,8 @@ export function Esp32IdeView({
   );
 
   const handleMaterializeUml = useCallback(
-    (bundle: MaterializedUmlBundle, targetView: 'studio' | 'epoc' | 'wysiwyg') => {
+    (bundle: MaterializedUmlBundle, targetView: 'studio' | 'epoc' | 'wysiwyg', spec?: SpecificationDocument) => {
+      if (spec) setSpecDoc(spec);
       handleChangeEpocPlanet(bundle.epocPlanet, true);
       setProjectScope('planet');
       setActiveKitProjectId(null);
@@ -944,6 +962,62 @@ export function Esp32IdeView({
     },
     [handleChangeEpocPlanet, updateDisk]
   );
+
+  const handleApplyPipelineResult = useCallback(
+    (result: RecursivePipelineResult) => {
+      setUmlModel(result.model);
+      setSpecDoc(result.spec);
+      handleMaterializeUml(result.bundle, 'studio', result.spec);
+    },
+    [handleMaterializeUml]
+  );
+
+  const handleRefineActiveSpec = useCallback(async () => {
+    if (specRefining) return;
+    setSpecRefining(true);
+    try {
+      const refined = await runSpecRefinementRound({
+        model: umlModel,
+        config,
+        epocPlanet,
+        existingSpec: specDoc,
+        useLlm: true,
+      });
+      setUmlModel(refined.model);
+      setSpecDoc(refined.spec);
+    } finally {
+      setSpecRefining(false);
+    }
+  }, [config, epocPlanet, specDoc, specRefining, umlModel]);
+
+  const handleRatifyActiveSpec = useCallback(() => {
+    if (!specDoc) return;
+    const compiled = compileUmlToScheme(umlModel, config);
+    const sealed = buildSpecificationDocument(umlModel, compiled, config, {
+      ideaPrompt: specDoc.ideaPrompt,
+      epocPlanet,
+      rounds: [
+        ...specDoc.rounds,
+        {
+          round: specDoc.rounds.length + 1,
+          source: 'student',
+          score: Math.max(specDoc.ratificationScore, specDoc.ratificationThreshold),
+          ratified: true,
+          summary: 'Ratified & sealed by student (self := student).',
+          addedInvariants: 0,
+          addedStories: 0,
+          addedStates: 0,
+          resolvedIssues: ['Student sealed specification'],
+          openQuestions: [],
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      ratifiedOverride: true,
+      version: specDoc.version + 1,
+      previousId: specDoc.id,
+    });
+    setSpecDoc(sealed);
+  }, [config, epocPlanet, specDoc, umlModel]);
 
   const handleLoadCqnlNetBundle = useCallback(
     (bundle: CqnlNetProjectBundle, targetView: 'studio' | 'wysiwyg' | 'trace') => {
@@ -995,6 +1069,18 @@ export function Esp32IdeView({
     initialCqnlAppliedRef.current = true;
     handleLoadCqnlNetBundle(buildCqnlNetProjectBundle(initialCqnlNetRole), 'studio');
   }, [initialCqnlNetRole, handleLoadCqnlNetBundle]);
+
+  const initialGenAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!initialGeneratedApp || initialGenAppliedRef.current) return;
+    initialGenAppliedRef.current = true;
+    const chip = initialGeneratedApp.spec.hardware.chip as Esp32ChipVariantId;
+    const profile = initialGeneratedApp.spec.hardware.profile as Esp32DisplayProfile;
+    setConfig((prev) => ({ ...prev, chip, profile }));
+    handleApplyPipelineResult(initialGeneratedApp);
+    setSpecModalOpen(true);
+    onConsumeGeneratedApp?.();
+  }, [handleApplyPipelineResult, initialGeneratedApp, onConsumeGeneratedApp]);
 
   const handleLiveWidgetsMirror = useCallback(
     (next: QtCanvasWidget[]) => {
@@ -2041,6 +2127,9 @@ export function Esp32IdeView({
             setFb0Epoch((e) => e + 1);
           }}
           onApplyAiApp={handleApplyAiApp}
+          specDoc={specDoc}
+          onOpenSpecPanel={() => setSpecModalOpen(true)}
+          onApplyPipelineResult={handleApplyPipelineResult}
           onResetCleanProject={handleResetCleanProject}
           onResetFsm={handleResetFsm}
           onCalcDigit={handleDigit}
@@ -2089,6 +2178,32 @@ export function Esp32IdeView({
           onDismiss={handleDismissToast}
           onJumpToTab={(t) => setIdeTab(t)}
         />
+      {specModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Specification Document"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => setSpecModalOpen(false)}
+        >
+          <div
+            className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <SpecDocumentPanel
+              spec={specDoc}
+              refining={specRefining}
+              onRefineRound={() => void handleRefineActiveSpec()}
+              onRatify={handleRatifyActiveSpec}
+              onSendToStudio={() => {
+                setSpecModalOpen(false);
+                setIdeTab('studio');
+              }}
+              onClose={() => setSpecModalOpen(false)}
+            />
+          </div>
+        </div>
+      )}
       </>
     );
   }
@@ -2273,6 +2388,15 @@ export function Esp32IdeView({
             >
               <Monitor className="h-3 w-3" />
               <span className="hidden md:inline">/dev/fb*</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSpecModalOpen(true)}
+              aria-label="Open specification document"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-300 bg-emerald-50/90 px-2 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
+            >
+              <FileCode2 className="h-3 w-3" />
+              <span className="hidden lg:inline">{specDoc ? `Spec ${specDoc.ratificationScore}%` : 'Spec'}</span>
             </button>
             <button
               type="button"
@@ -3190,6 +3314,8 @@ export function Esp32IdeView({
             config={config}
             model={umlModel}
             onChangeModel={setUmlModel}
+            specDoc={specDoc}
+            onChangeSpecDoc={setSpecDoc}
             onMaterializeToStudio={handleMaterializeUml}
             onBackToStudio={() => setIdeTab('studio')}
           />
@@ -3597,6 +3723,10 @@ export function Esp32IdeView({
           onStepEpoch={handleStepEpoch}
           onClose={() => setFbModalOpen(false)}
           onJumpToTab={(t) => setIdeTab(t)}
+          onApplyWidgets={(next) => {
+            setWysiwygWidgets(next);
+            setAppliedWidgets(next);
+          }}
         />
       )}
       {ollamaModalOpen && (
@@ -3612,6 +3742,32 @@ export function Esp32IdeView({
             onClick={(e) => e.stopPropagation()}
           >
             <OllamaModelConfig onClose={() => setOllamaModalOpen(false)} />
+          </div>
+        </div>
+      )}
+      {specModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Specification Document"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => setSpecModalOpen(false)}
+        >
+          <div
+            className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <SpecDocumentPanel
+              spec={specDoc}
+              refining={specRefining}
+              onRefineRound={() => void handleRefineActiveSpec()}
+              onRatify={handleRatifyActiveSpec}
+              onSendToStudio={() => {
+                setSpecModalOpen(false);
+                setIdeTab('studio');
+              }}
+              onClose={() => setSpecModalOpen(false)}
+            />
           </div>
         </div>
       )}

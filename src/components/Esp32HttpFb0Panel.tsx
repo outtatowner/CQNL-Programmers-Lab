@@ -9,6 +9,11 @@ import {
 } from '../engine/esp32_ide';
 import type { FbBindTarget, Fb1FrameData } from '../engine/qt_fb1';
 import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
+import {
+  buildDevFbHttpPayload,
+  publishDevFbFrame,
+  renderFb1SnapshotDataUrl,
+} from '../engine/visual_fb_verifier';
 import { CodeHighlight } from './CodeHighlight';
 import { Esp32Fb0Preview } from './Esp32Fb0Preview';
 
@@ -24,7 +29,7 @@ interface Esp32HttpFb0PanelProps {
   onStepEpoch: () => void;
 }
 
-type HttpEndpoint = '/' | '/fb1.bin' | '/fb0.bin' | '/fb1.json' | '/fb0.json' | '/status';
+type HttpEndpoint = '/' | '/fb1.bin' | '/fb0.bin' | '/fb1.json' | '/fb0.json' | '/input' | '/status';
 
 export function Esp32HttpFb0Panel({
   config,
@@ -184,11 +189,19 @@ export function Esp32HttpFb0Panel({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1">
-              {(['/', '/fb1.bin', '/fb0.bin', '/fb1.json', '/fb0.json', '/status'] as const).map((ep) => (
+              {(['/', '/fb1.bin', '/fb0.bin', '/fb1.json', '/fb0.json', '/input', '/status'] as const).map((ep) => (
                 <button
                   key={ep}
                   type="button"
-                  onClick={() => setEndpoint(ep)}
+                  onClick={() => {
+                    setEndpoint(ep);
+                    if (ep === '/input') {
+                      const snap = renderFb1SnapshotDataUrl(config, widgets, summary.appName, displayValue);
+                      void publishDevFbFrame(
+                        buildDevFbHttpPayload(config, widgets, fb1Frame, summary.appName, displayValue, snap?.dataUrl)
+                      );
+                    }
+                  }}
                   className={`rounded px-2 py-1 font-mono text-[11px] font-medium transition-colors ${
                     endpoint === ep
                       ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
@@ -264,6 +277,22 @@ export function Esp32HttpFb0Panel({
               <CodeHighlight code={fb0Json} lang="json" className="rounded-lg border border-slate-800 p-4" />
             )}
 
+            {endpoint === '/input' && (
+              <div className="overflow-hidden rounded-lg border border-slate-700 bg-[#050a14]">
+                <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-emerald-300">
+                  <span>Live Host /api/devfb · Keyboard &amp; Mouse → POST /api/devfb/input</span>
+                  <a href="/api/devfb" target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
+                    Open standalone ↗
+                  </a>
+                </div>
+                <iframe
+                  title="Live HTTP /dev/fb interactive surface"
+                  src="/api/devfb"
+                  className="h-[380px] w-full border-0 bg-[#050a14]"
+                />
+              </div>
+            )}
+
             {endpoint === '/status' && (
               <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-emerald-300">
                 <div>HTTP/1.1 200 OK · Content-Type: text/plain</div>
@@ -322,6 +351,7 @@ export function Esp32HttpFb0Panel({
               { path: 'GET /fb0.bin', desc: `Heartbeat · ${frame.bufferBytes} B` },
               { path: 'GET /fb1.json', desc: `${fb1Frame.widgetCount} widgets & CRC` },
               { path: 'GET /fb0.json', desc: 'Ops, cycles, DMA, CRC' },
+              { path: 'POST /input', desc: 'Mouse + keyboard events' },
               { path: 'GET /rebind', desc: '?target=fb1|fb0|mix' },
             ].map((row) => (
               <div key={row.path} className="flex items-center justify-between gap-2 px-2.5 py-1.5">

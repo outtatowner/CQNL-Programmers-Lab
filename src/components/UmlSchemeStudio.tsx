@@ -46,13 +46,37 @@ import {
   synthesizeFallbackFromStories,
   type UmlUserStoryAnnotation,
 } from '../engine/uml_user_stories';
+import {
+  buildSpecificationDocument,
+  type SpecificationDocument,
+} from '../engine/uml_spec_doc';
+import {
+  DEFAULT_STAGE_STEPS,
+  loadOllamaConfig,
+  normalizeStageSteps,
+  type StageRecursionConfig,
+} from '../engine/ollama_config';
+import {
+  runRecursiveAppPipeline,
+  runSpecRefinementRound,
+  type PipelineStageStatus,
+} from '../engine/recursive_pipeline';
+import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
+import { PipelineProgressModal } from './PipelineProgressModal';
+import { SpecDocumentPanel } from './SpecDocumentPanel';
 
 interface UmlSchemeStudioProps {
   config: Esp32BoardConfig;
   model: UmlModel;
   onChangeModel: (next: UmlModel) => void;
-  onMaterializeToStudio: (bundle: MaterializedUmlBundle, targetView: 'studio' | 'epoc' | 'wysiwyg') => void;
+  specDoc?: SpecificationDocument | null;
+  onChangeSpecDoc?: (next: SpecificationDocument) => void;
+  onMaterializeToStudio: (
+    bundle: MaterializedUmlBundle,
+    targetView: 'studio' | 'epoc' | 'wysiwyg',
+    spec?: SpecificationDocument
+  ) => void;
   onBackToStudio?: () => void;
 }
 
@@ -99,6 +123,8 @@ export function UmlSchemeStudio({
   config,
   model,
   onChangeModel,
+  specDoc,
+  onChangeSpecDoc,
   onMaterializeToStudio,
   onBackToStudio,
 }: UmlSchemeStudioProps) {
@@ -123,6 +149,20 @@ export function UmlSchemeStudio({
   const [newStoryText, setNewStoryText] = useState('');
   const [newStoryActor, setNewStoryActor] = useState('');
   const [newStoryTarget, setNewStoryTarget] = useState('');
+  const [specIdeaInput, setSpecIdeaInput] = useState('');
+  const [specBusy, setSpecBusy] = useState<'draft' | 'refine' | 'pipeline' | null>(null);
+  const [pipeModalOpen, setPipeModalOpen] = useState(false);
+  const [pipeStages, setPipeStages] = useState<PipelineStageStatus[]>([]);
+  const [pipeThinking, setPipeThinking] = useState('');
+  const [pipeTokens, setPipeTokens] = useState('');
+  const [pipeVisual, setPipeVisual] = useState<VisualVerificationResult | null>(null);
+  const [pipeStartedAt, setPipeStartedAt] = useState(0);
+  const [pipeSteps, setPipeSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
+  const [pipeModel, setPipeModel] = useState('local-ollama');
+  const [pipeErr, setPipeErr] = useState<string | null>(null);
+  const pipeAbortRef = useRef<AbortController | null>(null);
+  const [showSpecPanel, setShowSpecPanel] = useState(false);
+  const [localSpec, setLocalSpec] = useState<SpecificationDocument | null>(null);
 
   const dragRef = useRef<{
     id: string;
@@ -362,6 +402,153 @@ export function UmlSchemeStudio({
     dragRef.current = null;
   };
 
+  const liveSpec = useMemo(() => {
+    const baseSpec = specDoc ?? localSpec;
+    return buildSpecificationDocument(model, compiled, config, {
+      ideaPrompt: specIdeaInput.trim() || baseSpec?.ideaPrompt || model.description || model.name,
+      rounds: baseSpec?.rounds ?? [],
+      ratifiedOverride: baseSpec?.ratified,
+      version: baseSpec?.version ?? 1,
+      previousId: baseSpec?.id,
+    });
+  }, [compiled, config, localSpec, model, specDoc, specIdeaInput]);
+
+  const commitSpec = (next: SpecificationDocument) => {
+    setLocalSpec(next);
+    onChangeSpecDoc?.(next);
+  };
+
+  const handleRunRecursivePipelineHere = async (targetView: 'studio' | 'spec') => {
+    if (specBusy) return;
+    const idea = specIdeaInput.trim() || model.description || model.name || 'Interactive ESP32 Sensor App';
+    const ollamaCfg = loadOllamaConfig();
+    const steps = normalizeStageSteps(ollamaCfg.stageSteps);
+    pipeAbortRef.current?.abort();
+    const controller = new AbortController();
+    pipeAbortRef.current = controller;
+    setSpecBusy(targetView === 'studio' ? 'pipeline' : 'draft');
+    setPipeErr(null);
+    setPipeStages([]);
+    setPipeThinking('');
+    setPipeTokens('');
+    setPipeVisual(null);
+    setPipeSteps(steps);
+    setPipeModel(ollamaCfg.model || 'local-ollama');
+    setPipeStartedAt(Date.now());
+    setPipeModalOpen(true);
+    try {
+      const result = await runRecursiveAppPipeline({
+        idea,
+        config,
+        existingModel: model.classes.length > 0 && !specIdeaInput.trim() ? model : undefined,
+        stageSteps: steps,
+        visualModel: ollamaCfg.visualModel,
+        useLlm: useLlmEnrichment,
+        streamThinking: true,
+        signal: controller.signal,
+        onProgress: (st) => {
+          if (st.model) setPipeModel(st.model);
+          setPipeStages((prev) => {
+            const idx = prev.findIndex((p) => p.stage === st.stage && p.step === st.step && p.round === st.round);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = st;
+              return copy;
+            }
+            return [...prev, st];
+          });
+        },
+        onStreamEvent: (stage, step, evt) => {
+          if (evt.type === 'start') {
+            setPipeModel(evt.model);
+            setPipeThinking((prev) => `${prev}${prev ? '\n' : ''}── [${stage} #${step}] ${evt.model} ──\n`);
+          } else if (evt.type === 'thinking') {
+            setPipeThinking((prev) => (prev + evt.text).slice(-16000));
+          } else if (evt.type === 'token') {
+            setPipeTokens((prev) => (prev + evt.text).slice(-16000));
+          }
+        },
+        onThinkingNote: (stage, step, text) => {
+          setPipeThinking((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
+        },
+      });
+      setPipeVisual(result.visualReport ?? null);
+      setPipeModel(result.modelLabel);
+      onChangeModel(result.model);
+      setDslDraft(exportUmlToTextDsl(result.model));
+      commitSpec(result.spec);
+      if (targetView === 'studio') {
+        onMaterializeToStudio(result.bundle, 'studio', result.spec);
+      } else {
+        setShowSpecPanel(true);
+      }
+      setMaterializedNotice({
+        tone: result.usedLlmStages > 0 ? 'ok' : 'fallback',
+        text: `Pipeline complete (${result.usedLlmStages} LLM stages · ${result.spec.ratified ? 'RATIFIED' : `DRAFT ${result.spec.ratificationScore}%`})`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Pipeline failed';
+      setPipeErr(msg);
+      setMaterializedNotice({
+        tone: 'fallback',
+        text: msg,
+      });
+    } finally {
+      setSpecBusy(null);
+    }
+  };
+
+  const handleRefineSpecRound = async () => {
+    if (specBusy) return;
+    setSpecBusy('refine');
+    try {
+      const res = await runSpecRefinementRound({
+        model,
+        config,
+        existingSpec: liveSpec,
+        ideaPrompt: specIdeaInput.trim() || liveSpec.ideaPrompt,
+        useLlm: useLlmEnrichment,
+      });
+      onChangeModel(res.model);
+      setDslDraft(exportUmlToTextDsl(res.model));
+      commitSpec(res.spec);
+      setShowSpecPanel(true);
+      setMaterializedNotice({
+        tone: res.roundLog.source === 'llm' ? 'ok' : 'fallback',
+        text: res.roundLog.summary,
+      });
+    } finally {
+      setSpecBusy(null);
+    }
+  };
+
+  const handleRatifySpec = () => {
+    const sealed = buildSpecificationDocument(model, compiled, config, {
+      ideaPrompt: liveSpec.ideaPrompt,
+      rounds: [
+        ...liveSpec.rounds,
+        {
+          round: liveSpec.rounds.length + 1,
+          source: 'student',
+          score: Math.max(liveSpec.ratificationScore, liveSpec.ratificationThreshold),
+          ratified: true,
+          summary: 'Ratified & sealed by student (self := student).',
+          addedInvariants: 0,
+          addedStories: 0,
+          addedStates: 0,
+          resolvedIssues: ['Student sealed specification for Studio 5D'],
+          openQuestions: [],
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      ratifiedOverride: true,
+      version: liveSpec.version + 1,
+      previousId: liveSpec.id,
+    });
+    commitSpec(sealed);
+    setMaterializedNotice({ tone: 'ok', text: `Specification "${sealed.title}" ratified & sealed.` });
+  };
+
   const handleMaterialize = async (targetView: 'studio' | 'epoc' | 'wysiwyg') => {
     if (isMaterializing) return;
     const base = materializeUmlToStudio5d(model, config);
@@ -377,7 +564,9 @@ export function UmlSchemeStudio({
         userStories.length > 0
           ? synthesizeFallbackFromStories(model, base, aggregatedStories, config)
           : base;
-      onMaterializeToStudio(finalBundle, targetView);
+      commitSpec(liveSpec);
+      onMaterializeToStudio(finalBundle, targetView, liveSpec);
+      setShowSpecPanel(true);
       setMaterializedNotice({
         tone: userStories.length > 0 ? 'fallback' : 'ok',
         text:
@@ -395,6 +584,7 @@ export function UmlSchemeStudio({
         appName: model.name,
         chip: config.chip,
         profile: config.profile,
+        specDigest: liveSpec.markdown.slice(0, 1200),
         currentLisp: base.lispCode,
       });
       const normalized = normalizeAiAppBundle(resp.data, config.profile);
@@ -405,7 +595,9 @@ export function UmlSchemeStudio({
         'llm',
         resp.model
       );
-      onMaterializeToStudio(enriched, targetView);
+      commitSpec(liveSpec);
+      onMaterializeToStudio(enriched, targetView, liveSpec);
+      setShowSpecPanel(true);
       setMaterializedNotice({
         tone: 'ok',
         text: `LLM-enriched via ${resp.model} using ${userStories.length} stor${userStories.length === 1 ? 'y' : 'ies'} (${aggregatedStories.datum.length} datum · ${aggregatedStories.factum.length} factum · ${aggregatedStories.qualia.length} qualia) → ${viewLabel}`,
@@ -413,7 +605,9 @@ export function UmlSchemeStudio({
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'LLM unreachable';
       const fallbackBundle = synthesizeFallbackFromStories(model, base, aggregatedStories, config);
-      onMaterializeToStudio(fallbackBundle, targetView);
+      commitSpec(liveSpec);
+      onMaterializeToStudio(fallbackBundle, targetView, liveSpec);
+      setShowSpecPanel(true);
       setMaterializedNotice({
         tone: 'fallback',
         text: `Deterministic fallback used (LLM offline: ${reason.slice(0, 72)}) — materialized ${fallbackBundle.widgets.length} widgets, ${fallbackBundle.handlers?.length ?? 0} handlers, ${fallbackBundle.atoms6nf?.length ?? 0} 6NF atoms → ${viewLabel}`,
@@ -575,6 +769,19 @@ export function UmlSchemeStudio({
 
           <button
             type="button"
+            onClick={() => setShowSpecPanel((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold ${
+              showSpecPanel || liveSpec.ratified
+                ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200'
+                : 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200'
+            }`}
+          >
+            <CheckCircle2 className="h-3 w-3" />
+            <span>Spec {liveSpec.ratificationScore}%</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleMaterialize('epoc')}
             disabled={model.classes.length === 0 || isMaterializing}
             className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
@@ -599,6 +806,59 @@ export function UmlSchemeStudio({
           </button>
         </div>
       </div>
+
+      {/* Recursive Idea -> UML Spec -> Critique Bar */}
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-violet-200/80 bg-violet-50/50 px-3 py-2 dark:border-violet-500/30 dark:bg-violet-950/20">
+        <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-violet-700 dark:text-violet-300">
+          () → Spec Loop
+        </span>
+        <input
+          type="text"
+          value={specIdeaInput}
+          onChange={(e) => setSpecIdeaInput(e.target.value)}
+          placeholder="Type app idea to draft UML + User Stories & recurse until ratified…"
+          className="min-w-[220px] flex-1 rounded border border-violet-200 bg-white px-2.5 py-1 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none dark:border-violet-700/60 dark:bg-[#0B0F17] dark:text-slate-100"
+        />
+        <button
+          type="button"
+          disabled={Boolean(specBusy)}
+          onClick={() => void handleRunRecursivePipelineHere('spec')}
+          className="inline-flex items-center gap-1 rounded border border-violet-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50 dark:bg-[#0B0F17] dark:text-violet-200"
+        >
+          {specBusy === 'draft' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+          <span>Draft &amp; Recurse Spec</span>
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(specBusy)}
+          onClick={() => void handleRefineSpecRound()}
+          className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-50 dark:bg-[#0B0F17] dark:text-sky-200"
+        >
+          {specBusy === 'refine' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+          <span>Refine Round</span>
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(specBusy)}
+          onClick={() => void handleRunRecursivePipelineHere('studio')}
+          className="inline-flex items-center gap-1 rounded bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+        >
+          {specBusy === 'pipeline' ? <Loader2 className="h-3 w-3 animate-spin" /> : <ArrowRight className="h-3 w-3" />}
+          <span>Full Pipeline → 5D</span>
+        </button>
+      </div>
+
+      {showSpecPanel && (
+        <SpecDocumentPanel
+          compact
+          spec={liveSpec}
+          refining={specBusy === 'refine'}
+          onRefineRound={() => void handleRefineSpecRound()}
+          onRatify={handleRatifySpec}
+          onSendToStudio={() => void handleMaterialize('studio')}
+          onClose={() => setShowSpecPanel(false)}
+        />
+      )}
 
       {materializedNotice && (
         <div
@@ -1672,6 +1932,22 @@ export function UmlSchemeStudio({
           </div>
         )}
       </section>
+
+      <PipelineProgressModal
+        open={pipeModalOpen}
+        running={specBusy === 'pipeline' || specBusy === 'draft'}
+        idea={specIdeaInput.trim() || model.description || model.name}
+        modelLabel={pipeModel}
+        stageSteps={pipeSteps}
+        stages={pipeStages}
+        thinkingLog={pipeThinking}
+        tokenLog={pipeTokens}
+        visualReport={pipeVisual}
+        startedAtMs={pipeStartedAt}
+        error={pipeErr}
+        onStop={() => pipeAbortRef.current?.abort()}
+        onClose={() => setPipeModalOpen(false)}
+      />
     </div>
   );
 }

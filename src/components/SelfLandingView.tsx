@@ -9,11 +9,34 @@ import {
   Download,
   Layers,
   Link2,
+  Loader2,
   RefreshCw,
   Repeat,
+  Sparkles,
   Unlink2,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_ESP32_CONFIG,
+  ESP32_CHIP_VARIANTS,
+  ESP32_PROFILES,
+  type Esp32ChipVariantId,
+  type Esp32DisplayProfile,
+} from '../engine/esp32s3';
+import { createEpocPlanet } from '../engine/epoc_planet';
+import {
+  DEFAULT_STAGE_STEPS,
+  loadOllamaConfig,
+  normalizeStageSteps,
+  type StageRecursionConfig,
+} from '../engine/ollama_config';
+import {
+  runRecursiveAppPipeline,
+  type PipelineStageStatus,
+  type RecursivePipelineResult,
+} from '../engine/recursive_pipeline';
+import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
+import { PipelineProgressModal } from './PipelineProgressModal';
 import { hex16, hex32, type EmitTargetLang } from '../engine/cqnl';
 import {
   LAYER_N_KEYS,
@@ -47,6 +70,7 @@ import type { ActiveTab } from './TopBar';
 interface SelfLandingViewProps {
   onNavigate: (tab: Exclude<ActiveTab, 'landing'>) => void;
   onLoadInWorkbench: (code: string, mode: 'lisp' | 'asm') => void;
+  onLaunchGeneratedApp?: (result: RecursivePipelineResult) => void;
 }
 
 type LandingDim = ManifoldDim | 'quadbit';
@@ -669,7 +693,11 @@ function renderManifold(
   ctx.restore();
 }
 
-export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingViewProps) {
+export function SelfLandingView({
+  onNavigate,
+  onLoadInWorkbench,
+  onLaunchGeneratedApp,
+}: SelfLandingViewProps) {
   const [queryInput, setQueryInput] = useState('klein');
   const [activeQuery, setActiveQuery] = useState('klein');
   const [container, setContainer] = useState<SelfContainer>(() => buildSelfContainer('klein'));
@@ -696,6 +724,21 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
     quickStart:
       'tar -xzf cqnl-programmers-lab-source.tar.gz && cd cqnl-programmers-lab && npm install && npm run dev',
   });
+  const [genChip, setGenChip] = useState<Esp32ChipVariantId>(DEFAULT_ESP32_CONFIG.chip ?? 'esp32_s3');
+  const [genProfile, setGenProfile] = useState<Esp32DisplayProfile>(DEFAULT_ESP32_CONFIG.profile);
+  const [genEpoc, setGenEpoc] = useState<'single' | 'planet'>('planet');
+  const [genBusy, setGenBusy] = useState(false);
+  const [genStages, setGenStages] = useState<PipelineStageStatus[]>([]);
+  const [genErr, setGenErr] = useState<string | null>(null);
+  const [genModalOpen, setGenModalOpen] = useState(false);
+  const [genThinkingLog, setGenThinkingLog] = useState('');
+  const [genTokenLog, setGenTokenLog] = useState('');
+  const [genVisualReport, setGenVisualReport] = useState<VisualVerificationResult | null>(null);
+  const [genStartedAt, setGenStartedAt] = useState(0);
+  const [genSteps, setGenSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
+  const [genModelLabel, setGenModelLabel] = useState('local-ollama');
+  const [genResult, setGenResult] = useState<RecursivePipelineResult | null>(null);
+  const genAbortRef = useRef<AbortController | null>(null);
   const anyDrawerOpen = showHwaDrawer || showQtDrawer;
 
   useEffect(() => {
@@ -964,33 +1007,183 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
           self&amp;&amp;self[256] · 56 Qt&lt;T&gt; · 33 CQNL · Virtual Handlers · 6NF · Stand-alone ESP32 IDE
         </p>
 
-        {/* Interactive user query bar: () := user query */}
+        {/* Interactive user query / idea bar: () -> UML Spec -> Recursive Pipeline -> Studio 5D */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             handleProjectQuery();
           }}
-          className="pointer-events-auto mt-6 flex w-full max-w-md items-center gap-1.5 rounded-lg border border-white/18 bg-[#05070E]/70 px-3 py-1.5 backdrop-blur-md transition-colors focus-within:border-sky-400/55"
+          className="pointer-events-auto mt-6 flex w-full max-w-xl flex-col gap-2 rounded-xl border border-white/18 bg-[#05070E]/75 p-2.5 backdrop-blur-md transition-colors focus-within:border-sky-400/60"
         >
-          <span className="shrink-0 font-mono text-sm font-medium text-sky-300/90">(</span>
-          <label htmlFor="self-query-input" className="sr-only">
-            User query for self[] manifold
-          </label>
-          <input
-            id="self-query-input"
-            type="text"
-            value={queryInput}
-            onChange={(e) => setQueryInput(e.target.value)}
-            placeholder="enter query ()"
-            className="min-w-0 flex-1 bg-transparent font-mono text-sm text-white placeholder:text-slate-500 focus:outline-none select-text"
-          />
-          <span className="shrink-0 font-mono text-sm font-medium text-sky-300/90">)</span>
-          <button
-            type="submit"
-            className="ml-1 whitespace-nowrap shrink-0 rounded-md bg-sky-400/90 px-3 py-1 font-mono text-xs font-semibold text-slate-950 transition-colors hover:bg-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-          >
-            Project
-          </button>
+          <div className="flex items-center gap-1.5 px-1">
+            <span className="shrink-0 font-mono text-sm font-medium text-sky-300/90">(</span>
+            <label htmlFor="self-query-input" className="sr-only">
+              Enter app idea for UML Spec &amp; Studio 5D generation
+            </label>
+            <input
+              id="self-query-input"
+              type="text"
+              value={queryInput}
+              onChange={(e) => setQueryInput(e.target.value)}
+              placeholder="describe app idea () — e.g. rotary dial thermostat with warm RGB alert"
+              className="min-w-0 flex-1 bg-transparent font-mono text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none select-text"
+            />
+            <span className="shrink-0 font-mono text-sm font-medium text-sky-300/90">)</span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+            {/* Pre-() Hardware & EPOC Presets */}
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+              <select
+                aria-label="Target MCU preset"
+                value={genChip}
+                onChange={(e) => setGenChip(e.target.value as Esp32ChipVariantId)}
+                className="rounded border border-white/15 bg-slate-900/90 px-2 py-1 text-slate-200 focus:border-sky-400 focus:outline-none"
+              >
+                {ESP32_CHIP_VARIANTS.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.short}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Target display preset"
+                value={genProfile}
+                onChange={(e) => setGenProfile(e.target.value as Esp32DisplayProfile)}
+                className="rounded border border-white/15 bg-slate-900/90 px-2 py-1 text-slate-200 focus:border-sky-400 focus:outline-none"
+              >
+                {ESP32_PROFILES.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="EPOC scope preset"
+                value={genEpoc}
+                onChange={(e) => setGenEpoc(e.target.value as 'single' | 'planet')}
+                className="rounded border border-white/15 bg-slate-900/90 px-2 py-1 text-slate-200 focus:border-sky-400 focus:outline-none"
+              >
+                <option value="planet">EPOC 4-Lane</option>
+                <option value="single">Single ()</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="submit"
+                className="whitespace-nowrap shrink-0 rounded-md border border-white/20 bg-white/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-100 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                Project
+              </button>
+              <button
+                type="button"
+                disabled={genBusy}
+                onClick={async () => {
+                  const idea = queryInput.trim() || 'Rotary dial ambient status controller with tactile button and warm RGB glow';
+                  const ollamaCfg = loadOllamaConfig();
+                  const steps = normalizeStageSteps(ollamaCfg.stageSteps);
+                  genAbortRef.current?.abort();
+                  const controller = new AbortController();
+                  genAbortRef.current = controller;
+                  setGenBusy(true);
+                  setGenErr(null);
+                  setGenStages([]);
+                  setGenThinkingLog('');
+                  setGenTokenLog('');
+                  setGenVisualReport(null);
+                  setGenResult(null);
+                  setGenSteps(steps);
+                  setGenModelLabel(ollamaCfg.model || 'local-ollama');
+                  setGenStartedAt(Date.now());
+                  setGenModalOpen(true);
+                  try {
+                    const presetCfg = {
+                      ...DEFAULT_ESP32_CONFIG,
+                      chip: genChip,
+                      profile: genProfile,
+                    };
+                    const planet = createEpocPlanet(genEpoc === 'planet' ? 'quad_planet' : 'empty', 'DraftApp');
+                    const result = await runRecursiveAppPipeline({
+                      idea,
+                      config: presetCfg,
+                      epocPlanet: planet,
+                      stageSteps: steps,
+                      visualModel: ollamaCfg.visualModel,
+                      useLlm: true,
+                      streamThinking: true,
+                      signal: controller.signal,
+                      onProgress: (st) => {
+                        if (st.model) setGenModelLabel(st.model);
+                        setGenStages((prev) => {
+                          const idx = prev.findIndex(
+                            (p) => p.stage === st.stage && p.step === st.step && p.round === st.round
+                          );
+                          if (idx >= 0) {
+                            const copy = [...prev];
+                            copy[idx] = st;
+                            return copy;
+                          }
+                          return [...prev, st];
+                        });
+                      },
+                      onStreamEvent: (stage, step, evt) => {
+                        if (evt.type === 'start') {
+                          setGenModelLabel(evt.model);
+                          setGenThinkingLog((prev) => `${prev}${prev ? '\n' : ''}── [${stage} #${step}] ${evt.model} ──\n`);
+                        } else if (evt.type === 'thinking') {
+                          setGenThinkingLog((prev) => (prev + evt.text).slice(-16000));
+                        } else if (evt.type === 'token') {
+                          setGenTokenLog((prev) => (prev + evt.text).slice(-16000));
+                        }
+                      },
+                      onThinkingNote: (stage, step, text) => {
+                        setGenThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
+                      },
+                    });
+                    setGenVisualReport(result.visualReport ?? null);
+                    setGenResult(result);
+                    setGenModelLabel(result.modelLabel);
+                  } catch (err) {
+                    setGenErr(err instanceof Error ? err.message : 'Generation failed');
+                  } finally {
+                    setGenBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-gradient-to-r from-sky-400 to-emerald-400 px-3 py-1 font-mono text-[11px] font-bold text-slate-950 transition-opacity hover:opacity-95 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              >
+                {genBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>{genBusy ? 'Generating Spec…' : 'Generate → TOOL'}</span>
+              </button>
+            </div>
+          </div>
+
+          {(genStages.length > 0 || genErr) && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2 text-left font-mono text-[10px]">
+              {genStages.map((s) => (
+                <span
+                  key={`${s.stage}_${s.round ?? 0}`}
+                  title={s.detail}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
+                    s.state === 'running'
+                      ? 'bg-sky-500/25 text-sky-200'
+                      : s.state === 'done'
+                        ? 'bg-emerald-500/20 text-emerald-200'
+                        : 'bg-amber-500/20 text-amber-200'
+                  }`}
+                >
+                  {s.state === 'running' && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                  {s.state === 'done' && <Check className="h-2.5 w-2.5" />}
+                  <span>{s.label}</span>
+                </span>
+              ))}
+              {genErr && <span className="text-rose-300">{genErr}</span>}
+            </div>
+          )}
         </form>
 
         {/* 5D | 4D | 3D | 2D | 1D dimension switcher */}
@@ -1391,6 +1584,31 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
           />
         </div>
       )}
+
+      <PipelineProgressModal
+        open={genModalOpen}
+        running={genBusy}
+        idea={queryInput.trim() || 'Rotary dial ambient status controller'}
+        modelLabel={genModelLabel}
+        stageSteps={genSteps}
+        stages={genStages}
+        thinkingLog={genThinkingLog}
+        tokenLog={genTokenLog}
+        visualReport={genVisualReport}
+        startedAtMs={genStartedAt}
+        error={genErr}
+        onStop={() => genAbortRef.current?.abort()}
+        onClose={() => setGenModalOpen(false)}
+        onOpenResult={
+          genResult
+            ? () => {
+                if (onLaunchGeneratedApp) onLaunchGeneratedApp(genResult);
+                else onNavigate('esp32ide');
+              }
+            : undefined
+        }
+        openResultLabel="Open in Studio 5D"
+      />
     </div>
   );
 }
