@@ -253,6 +253,206 @@ export function scoreUxHealth(
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 
+const GRID_BOARD_RE =
+  /\b(?:tic[\s-]?tac[\s-]?toe|tictactoe|noughts|3\s*x\s*3|game\s*board|grid\s*x\s*\/\s*o|x\s*\/\s*o\s*(?:grid|board|screen)|connect\s*3)\b/i;
+
+/** Returns true when a prompt/model describes a 3×3 game board (e.g. Tic-Tac-Toe). */
+export function isGridBoardIdea(text: string): boolean {
+  return GRID_BOARD_RE.test(text || '');
+}
+
+/**
+ * Generates a clean, 4px-grid-snapped, zero-overlap 3×3 Tic-Tac-Toe / board UI
+ * with turn status header, 9 labeled cell buttons (X / O / ·), and physical
+ * dial / place / reset controls sized for the active ESP32 display geometry.
+ */
+export function buildGridBoardWidgets(
+  config: Esp32BoardConfig,
+  ideaOrAppName = 'Tic-Tac-Toe'
+): QtCanvasWidget[] {
+  const { width, height, isRound } = getScreenBounds(config);
+  const sampleMarks = ['X', 'O', '·', '·', 'X', '·', 'O', '·', '·'] as const;
+  const widgets: QtCanvasWidget[] = [];
+
+  if (height <= 80) {
+    // Compact 128×64 OLED: header + 3×3 compact button matrix + reset strip
+    const header: QtCanvasWidget = {
+      id: 'qt_board_hdr',
+      qtClass: 'QLabel',
+      label: 'X/O P1:X',
+      value: 'P1',
+      x: 4,
+      y: 0,
+      w: Math.max(48, width - 8),
+      h: 12,
+      action: '(emit 1)',
+      color: 'sky',
+      fontSize: 8,
+    };
+    widgets.push(header);
+    const cellW = 28;
+    const cellH = 14;
+    const gap = 4;
+    const startX = 4;
+    const startY = 14;
+    for (let r = 0; r < 3; r += 1) {
+      for (let c = 0; c < 3; c += 1) {
+        const idx = r * 3 + c;
+        const mark = sampleMarks[idx];
+        widgets.push({
+          id: `qt_cell_${r}_${c}`,
+          qtClass: 'QPushButton',
+          label: mark,
+          value: String(idx + 1),
+          x: startX + c * (cellW + gap),
+          y: startY + r * (cellH + 2),
+          w: cellW,
+          h: cellH,
+          action: `(emit ${idx + 1})`,
+          color: mark === 'X' ? 'sky' : mark === 'O' ? 'emerald' : 'slate',
+          fontSize: 8,
+        });
+      }
+    }
+    widgets.push({
+      id: 'qt_board_reset',
+      qtClass: 'QPushButton',
+      label: 'CLR',
+      value: '0',
+      x: Math.max(100, width - 28),
+      y: 44,
+      w: 24,
+      h: 16,
+      action: '(emit 0)',
+      color: 'rose',
+      fontSize: 8,
+    });
+    return widgets;
+  }
+
+  // Standard 240×240 ST7789, 320×240 ILI9341, or round GC9A01/SH8601
+  const usableW = isRound ? Math.floor(width * 0.64) : width - 24;
+  const usableH = isRound ? Math.floor(height * 0.64) : height - 8;
+  const gap = width >= 320 ? 8 : 4;
+  const cellGapX = width === 240 && !isRound ? 8 : gap;
+  const cellW = snapTo(Math.max(40, Math.floor((usableW - cellGapX * 2) / 3)), 4);
+  const gridTotalW = cellW * 3 + cellGapX * 2;
+  const startX = snapTo(Math.max(8, Math.floor((width - gridTotalW) / 2)), 4);
+
+  const headerH = isRound ? 20 : 24;
+  const footerH = isRound ? 28 : Math.min(40, Math.max(28, snapTo(Math.floor(usableH * 0.17), 4)));
+  const topY = isRound ? snapTo(Math.floor((height - usableH) / 2), 4) : 4;
+  const gridStartY = topY + headerH + 4;
+  const availGridH = Math.max(92, topY + usableH - footerH - 8 - gridStartY);
+  const cellH = snapTo(Math.max(28, Math.floor((availGridH - gap * 2) / 3)), 4);
+  const footerY = gridStartY + cellH * 3 + gap * 2 + 8;
+
+  const isTwoPlayer = /two|2[\s-]?player|p1|p2/i.test(ideaOrAppName);
+  const header: QtCanvasWidget = {
+    id: 'qt_board_hdr',
+    qtClass: 'QLabel',
+    label: isTwoPlayer ? 'X/O · P1:X Turn' : 'X/O Grid · P1:X',
+    value: 'P1:X',
+    x: startX,
+    y: topY,
+    w: gridTotalW,
+    h: headerH,
+    action: '(emit 1)',
+    color: 'sky',
+    fontSize: width >= 320 ? 11 : 10,
+  };
+  widgets.push(clampForPanel(header, width, height, isRound));
+
+  for (let r = 0; r < 3; r += 1) {
+    for (let c = 0; c < 3; c += 1) {
+      const idx = r * 3 + c;
+      const mark = sampleMarks[idx];
+      const cell: QtCanvasWidget = {
+        id: `qt_cell_${r}_${c}`,
+        qtClass: 'QPushButton',
+        label: mark,
+        value: String(idx + 1),
+        x: startX + c * (cellW + cellGapX),
+        y: gridStartY + r * (cellH + gap),
+        w: cellW,
+        h: cellH,
+        action: `(emit ${idx + 1})`,
+        color: mark === 'X' ? 'sky' : mark === 'O' ? 'emerald' : 'slate',
+        fontSize: Math.min(18, Math.max(12, Math.floor(cellH * 0.36))),
+      };
+      widgets.push(clampForPanel(cell, width, height, isRound));
+    }
+  }
+
+  const hasDial = /dial|pot|knob|rotary/i.test(ideaOrAppName) || !/touch[\s-]?only/i.test(ideaOrAppName);
+  const controlDefs: Array<{
+    id: string;
+    qtClass: QtElementClass;
+    label: string;
+    value: string;
+    action: string;
+    color: QtAccentColor;
+    partId?: string;
+    hwInterface?: 'GPIO' | 'ADC' | 'I2C' | 'SPI' | 'UART';
+    pins?: number[];
+  }> = [
+    {
+      id: hasDial ? 'sns_board_dial' : 'qt_board_sel',
+      qtClass: hasDial ? 'QDial' : 'QPushButton',
+      label: 'Dial',
+      value: '1',
+      action: '(emit 1)',
+      color: 'amber',
+      ...(hasDial ? { partId: 'potentiometer', hwInterface: 'ADC' as const, pins: [1] } : {}),
+    },
+    {
+      id: 'hw_board_place',
+      qtClass: 'QPushButton',
+      label: 'Place',
+      value: 'GO',
+      action: '(emit 5)',
+      color: 'emerald',
+      partId: 'push_button',
+      hwInterface: 'GPIO' as const,
+      pins: [4],
+    },
+    {
+      id: 'qt_board_reset',
+      qtClass: 'QPushButton',
+      label: 'Reset',
+      value: 'CLR',
+      action: '(emit 0)',
+      color: 'rose',
+    },
+  ];
+
+  controlDefs.forEach((ctrl, idx) => {
+    const w: QtCanvasWidget = {
+      id: ctrl.id,
+      qtClass: ctrl.qtClass,
+      label: ctrl.label,
+      value: ctrl.value,
+      x: startX + idx * (cellW + cellGapX),
+      y: Math.min(footerY, height - footerH - (isRound ? 8 : 4)),
+      w: cellW,
+      h: footerH,
+      action: ctrl.action,
+      color: ctrl.color,
+      fontSize: width >= 320 ? 11 : 10,
+      ...(ctrl.partId
+        ? {
+            partId: ctrl.partId,
+            hwInterface: ctrl.hwInterface,
+            pins: ctrl.pins,
+          }
+        : {}),
+    };
+    widgets.push(clampForPanel(w, width, height, isRound));
+  });
+
+  return widgets;
+}
+
 /**
  * Deterministic Pre-UI & Sensors Designer/UX Expert plan.
  * Analyses screen geometry, idea prompt, and any existing widgets to emit
@@ -265,9 +465,11 @@ export function buildDeterministicUxPrePlan(
 ): UxLayoutPlan {
   const { width, height, isRound, safeMargin, minTouchH, baseFont } = getScreenBounds(config);
   const lower = ideaOrAppName.toLowerCase();
+  const isBoardGame = isGridBoardIdea(lower);
   const hasManyControls =
-    existingWidgets.length > 5 ||
-    /dashboard|console|network|monitor|settings|multi|tabs|config|telemetry/.test(lower);
+    !isBoardGame &&
+    (existingWidgets.length > 5 ||
+      /dashboard|console|network|monitor|settings|multi|tabs|config|telemetry/.test(lower));
   const isOled = height <= 80;
 
   const theme: UxThemeKind = isRound
@@ -278,26 +480,35 @@ export function buildDeterministicUxPrePlan(
         ? 'multipage_console'
         : 'instrument';
 
-  const density: UxDensityKind = isOled ? 'dense' : width >= 320 ? 'airy' : 'balanced';
-  const useTabs = !isOled && !isRound && hasManyControls;
+  const density: UxDensityKind = isOled ? 'dense' : isBoardGame ? 'balanced' : width >= 320 ? 'airy' : 'balanced';
+  const useTabs = !isOled && !isRound && !isBoardGame && hasManyControls;
   const recommendedTabs = useTabs ? ['Live', 'Controls', 'Data'] : ['Main'];
 
-  const zones: UxLayoutZone[] = isOled
+  const zones: UxLayoutZone[] = isBoardGame
     ? [
-        { id: 'header', label: 'Top Strip', purpose: 'Title & live mode', yRatio: 0, heightRatio: 0.22 },
-        { id: 'primary', label: 'Value', purpose: 'Primary readout', yRatio: 0.22, heightRatio: 0.52 },
-        { id: 'status', label: 'Footer', purpose: 'Heartbeat / state', yRatio: 0.74, heightRatio: 0.26 },
+        { id: 'header', label: 'Turn HUD', purpose: 'Active player (X/O) & game status', yRatio: 0, heightRatio: 0.12 },
+        { id: 'primary', label: '3×3 Grid', purpose: '9 labeled interactive cell buttons (X/O/·)', yRatio: 0.12, heightRatio: 0.66 },
+        { id: 'controls', label: 'Action Deck', purpose: 'Dial cursor, Place button & Reset', yRatio: 0.78, heightRatio: 0.22 },
       ]
-    : [
-        { id: 'header', label: 'Header', purpose: 'App title, state badge & safe nav', yRatio: 0, heightRatio: 0.16 },
-        { id: 'primary', label: 'Primary Readout', purpose: 'High-contrast KPI / LCD / dial', yRatio: 0.16, heightRatio: 0.42 },
-        { id: 'controls', label: 'Action Deck', purpose: 'Primary interactive buttons & sliders', yRatio: 0.58, heightRatio: 0.3 },
-        { id: 'status', label: 'Status Bar', purpose: 'Fault, quorum & link feedback', yRatio: 0.88, heightRatio: 0.12 },
-      ];
+    : isOled
+      ? [
+          { id: 'header', label: 'Top Strip', purpose: 'Title & live mode', yRatio: 0, heightRatio: 0.22 },
+          { id: 'primary', label: 'Value', purpose: 'Primary readout', yRatio: 0.22, heightRatio: 0.52 },
+          { id: 'status', label: 'Footer', purpose: 'Heartbeat / state', yRatio: 0.74, heightRatio: 0.26 },
+        ]
+      : [
+          { id: 'header', label: 'Header', purpose: 'App title, state badge & safe nav', yRatio: 0, heightRatio: 0.16 },
+          { id: 'primary', label: 'Primary Readout', purpose: 'High-contrast KPI / LCD / dial', yRatio: 0.16, heightRatio: 0.42 },
+          { id: 'controls', label: 'Action Deck', purpose: 'Primary interactive buttons & sliders', yRatio: 0.58, heightRatio: 0.3 },
+          { id: 'status', label: 'Status Bar', purpose: 'Fault, quorum & link feedback', yRatio: 0.88, heightRatio: 0.12 },
+        ];
+
+  const boardPreviewWidgets = isBoardGame ? buildGridBoardWidgets(config, ideaOrAppName) : [];
+  const sourceWidgets = isBoardGame && existingWidgets.length < 9 ? boardPreviewWidgets : existingWidgets;
 
   const elements: UxPlannedElement[] =
-    existingWidgets.length > 0
-      ? existingWidgets.slice(0, 10).map((w, idx) => ({
+    sourceWidgets.length > 0
+      ? sourceWidgets.slice(0, 14).map((w, idx) => ({
           qtClass: w.qtClass,
           label: trimLabel(w.label || w.value || w.qtClass, width <= 160 ? 12 : 18) || w.qtClass,
           role:
@@ -322,13 +533,15 @@ export function buildDeterministicUxPrePlan(
           { qtClass: 'QPushButton', label: 'Reset', role: 'action', priority: 5, partId: '', accent: 'rose' },
         ];
 
-  const rationale = isRound
-    ? `Round ${width}×${height} dial: inset ${safeMargin}px safe-circle, keep primary readout centered, and cap labels short.`
-    : isOled
-      ? `Compact ${width}×${height} OLED: dense 3-band layout with ${baseFont}px text and minimal chrome.`
-      : useTabs
-        ? `Multi-page console (${width}×${height}): group controls under ${recommendedTabs.join(' / ')} tabs with ${minTouchH}px touch targets.`
-        : `Balanced ${width}×${height} instrument: 4px grid, ${safeMargin}px margin, ${minTouchH}px min button height, clear semantic accents.`;
+  const rationale = isBoardGame
+    ? `3×3 game board (${width}×${height}): turn header, 9 labeled non-overlapping X/O/· QPushButton cells on 4px grid, and Dial/Place/Reset action deck.`
+    : isRound
+      ? `Round ${width}×${height} dial: inset ${safeMargin}px safe-circle, keep primary readout centered, and cap labels short.`
+      : isOled
+        ? `Compact ${width}×${height} OLED: dense 3-band layout with ${baseFont}px text and minimal chrome.`
+        : useTabs
+          ? `Multi-page console (${width}×${height}): group controls under ${recommendedTabs.join(' / ')} tabs with ${minTouchH}px touch targets.`
+          : `Balanced ${width}×${height} instrument: 4px grid, ${safeMargin}px margin, ${minTouchH}px min button height, clear semantic accents.`;
 
   return {
     theme,

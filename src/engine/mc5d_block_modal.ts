@@ -327,7 +327,7 @@ export function normalizeAiAppBundle(
   const rawWidgets = Array.isArray(obj.widgets) ? obj.widgets : [];
   const widgets: QtCanvasWidget[] = [];
 
-  for (let i = 0; i < Math.min(rawWidgets.length, 8); i += 1) {
+  for (let i = 0; i < Math.min(rawWidgets.length, 16); i += 1) {
     const rw = rawWidgets[i] as Record<string, unknown> | null;
     if (!rw || typeof rw !== 'object') continue;
     const rawClass = String(rw.qtClass ?? 'QPushButton');
@@ -385,7 +385,7 @@ export function normalizeAiAppBundle(
     (w) => w.qtClass === 'QLCDNumber' || w.qtClass === 'QLineEdit' || w.qtClass === 'QLabel'
   );
 
-  for (let i = 0; i < Math.min(rawHandlers.length, 6); i += 1) {
+  for (let i = 0; i < Math.min(rawHandlers.length, 14); i += 1) {
     const rh = rawHandlers[i] as Record<string, unknown> | null;
     if (!rh || typeof rh !== 'object') continue;
     const wIdx = typeof rh.widgetIndex === 'number' ? rh.widgetIndex : -1;

@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import type { Esp32BoardConfig } from '../engine/esp32s3';
 import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import type { PipelineDebugLogEntry } from '../engine/pipeline_debug_log';
+import type { SpecialistHandoff } from '../engine/specialist_bus';
 import { normalizeAiAppBundle } from '../engine/mc5d_block_modal';
 import {
   compileUmlToScheme,
@@ -55,9 +57,12 @@ import {
 } from '../engine/uml_spec_doc';
 import { buildPrintableSpecHtml } from '../engine/cqnl_project_bundle';
 import {
+  DEFAULT_PIPELINE_STEPS,
   DEFAULT_STAGE_STEPS,
+  deriveStageStepsFromPipeline,
   loadOllamaConfig,
-  normalizeStageSteps,
+  normalizePipelineSteps,
+  type PipelineStepSlot,
   type StageRecursionConfig,
 } from '../engine/ollama_config';
 import {
@@ -160,8 +165,14 @@ export function UmlSchemeStudio({
   const [pipeThinking, setPipeThinking] = useState('');
   const [pipeTokens, setPipeTokens] = useState('');
   const [pipeVisual, setPipeVisual] = useState<VisualVerificationResult | null>(null);
+  const [pipeHandoffs, setPipeHandoffs] = useState<SpecialistHandoff[]>([]);
+  const [pipeDebugEnabled, setPipeDebugEnabled] = useState(false);
+  const [pipeDebugEntries, setPipeDebugEntries] = useState<PipelineDebugLogEntry[]>([]);
   const [pipeStartedAt, setPipeStartedAt] = useState(0);
   const [pipeSteps, setPipeSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
+  const [pipeRoster, setPipeRoster] = useState<PipelineStepSlot[]>(() =>
+    DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s }))
+  );
   const [pipeModel, setPipeModel] = useState('local-ollama');
   const [pipeErr, setPipeErr] = useState<string | null>(null);
   const pipeAbortRef = useRef<AbortController | null>(null);
@@ -430,7 +441,8 @@ export function UmlSchemeStudio({
     if (specBusy) return;
     const idea = specIdeaInput.trim() || model.description || model.name || 'Interactive ESP32 Sensor App';
     const ollamaCfg = loadOllamaConfig();
-    const steps = normalizeStageSteps(ollamaCfg.stageSteps);
+    const roster = normalizePipelineSteps(ollamaCfg.pipelineSteps, ollamaCfg.stageSteps);
+    const steps = deriveStageStepsFromPipeline(roster);
     pipeAbortRef.current?.abort();
     const controller = new AbortController();
     pipeAbortRef.current = controller;
@@ -440,7 +452,11 @@ export function UmlSchemeStudio({
     setPipeThinking('');
     setPipeTokens('');
     setPipeVisual(null);
+    setPipeHandoffs([]);
+    setPipeDebugEnabled(ollamaCfg.enableDebugLog === true);
+    setPipeDebugEntries([]);
     setPipeSteps(steps);
+    setPipeRoster(roster);
     setPipeModel(ollamaCfg.model || 'local-ollama');
     setPipeStartedAt(Date.now());
     setPipeModalOpen(true);
@@ -450,14 +466,20 @@ export function UmlSchemeStudio({
         config,
         existingModel: model.classes.length > 0 && !specIdeaInput.trim() ? model : undefined,
         stageSteps: steps,
+        pipelineSteps: roster,
         visualModel: ollamaCfg.visualModel,
         useLlm: useLlmEnrichment,
         streamThinking: true,
+        debugLog: ollamaCfg.enableDebugLog === true,
         signal: controller.signal,
         onProgress: (st) => {
           if (st.model) setPipeModel(st.model);
           setPipeStages((prev) => {
-            const idx = prev.findIndex((p) => p.stage === st.stage && p.step === st.step && p.round === st.round);
+            const idx = prev.findIndex((p) =>
+              st.slotId && p.slotId
+                ? p.slotId === st.slotId
+                : p.stage === st.stage && p.step === st.step && p.round === st.round
+            );
             if (idx >= 0) {
               const copy = [...prev];
               copy[idx] = st;
@@ -479,8 +501,17 @@ export function UmlSchemeStudio({
         onThinkingNote: (stage, step, text) => {
           setPipeThinking((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
         },
+        onHandoff: (h) => {
+          setPipeHandoffs((prev) => [...prev, h]);
+        },
+        onDebugLog: (entry) => {
+          setPipeDebugEntries((prev) => [...prev, entry]);
+        },
       });
       setPipeVisual(result.visualReport ?? null);
+      setPipeHandoffs(result.handoffs);
+      setPipeDebugEnabled(result.debugLogEnabled);
+      setPipeDebugEntries(result.debugLogEntries);
       setPipeModel(result.modelLabel);
       onChangeModel(result.model);
       setDslDraft(exportUmlToTextDsl(result.model));
@@ -1970,12 +2001,18 @@ export function UmlSchemeStudio({
         open={pipeModalOpen}
         running={specBusy === 'pipeline' || specBusy === 'draft'}
         idea={specIdeaInput.trim() || model.description || model.name}
+        chip={config.chip}
+        profile={config.profile}
         modelLabel={pipeModel}
         stageSteps={pipeSteps}
+        pipelineSteps={pipeRoster}
         stages={pipeStages}
         thinkingLog={pipeThinking}
         tokenLog={pipeTokens}
         visualReport={pipeVisual}
+        handoffs={pipeHandoffs}
+        debugLogEnabled={pipeDebugEnabled}
+        debugLogEntries={pipeDebugEntries}
         startedAtMs={pipeStartedAt}
         error={pipeErr}
         onStop={() => pipeAbortRef.current?.abort()}

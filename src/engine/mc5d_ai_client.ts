@@ -35,6 +35,8 @@ export interface Mc5dAiContext {
   fbReportJson?: string;
   fbImageBase64?: string;
   fbHttpUrl?: string;
+  peerHandoffBlock?: string;
+  peerArtifacts?: Record<string, unknown>;
 }
 
 export interface Mc5dAiResponse {

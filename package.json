@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "pack:source": "node scripts/pack-source.mjs"
+    "pack:source": "node scripts/pack-source.mjs",
+    "release:verify": "node scripts/verify-release.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

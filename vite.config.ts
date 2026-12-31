@@ -46,6 +46,18 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/doc(\/|$)/,
+            /^\/downloads\//,
+            /^\/assets\/aistudio\//,
+            /^\/llms\.txt$/,
+            /^\/README\.md$/,
+            /^\/SHA256SUMS\.txt$/,
+            /^\/slice-manifest\.json$/,
+            /\.md$/i,
+            /\.txt$/i,
+          ],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           runtimeCaching: [
             {

@@ -71,12 +71,17 @@ import { StudioScopeNavBar } from './StudioScopeNavBar';
 import { compileLispToAsm, formatValue } from '../engine/lisp';
 import type { QtLispHandler, HandlerEventType } from '../engine/lisp_handlers';
 import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import type { PipelineDebugLogEntry } from '../engine/pipeline_debug_log';
+import type { SpecialistHandoff } from '../engine/specialist_bus';
 import {
+  DEFAULT_PIPELINE_STEPS,
   DEFAULT_STAGE_STEPS,
+  deriveStageStepsFromPipeline,
   fetchOllamaHealth,
   loadOllamaConfig,
-  normalizeStageSteps,
+  normalizePipelineSteps,
   type OllamaStudioConfig,
+  type PipelineStepSlot,
   type StageRecursionConfig,
 } from '../engine/ollama_config';
 import {
@@ -487,8 +492,14 @@ export function Mc5dFlowStudio({
   const [pipelineThinkingLog, setPipelineThinkingLog] = useState('');
   const [pipelineTokenLog, setPipelineTokenLog] = useState('');
   const [pipelineVisualReport, setPipelineVisualReport] = useState<VisualVerificationResult | null>(null);
+  const [pipelineHandoffs, setPipelineHandoffs] = useState<SpecialistHandoff[]>([]);
+  const [pipelineDebugLogEnabled, setPipelineDebugLogEnabled] = useState(false);
+  const [pipelineDebugLogEntries, setPipelineDebugLogEntries] = useState<PipelineDebugLogEntry[]>([]);
   const [pipelineStartedAt, setPipelineStartedAt] = useState(0);
   const [pipelineSteps, setPipelineSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
+  const [pipelineRoster, setPipelineRoster] = useState<PipelineStepSlot[]>(() =>
+    DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s }))
+  );
   const [pipelineModelLabel, setPipelineModelLabel] = useState('local-ollama');
   const [pipelineError, setPipelineError] = useState<string | null>(null);
   const pipelineAbortRef = useRef<AbortController | null>(null);
@@ -1148,7 +1159,8 @@ export function Mc5dFlowStudio({
   const handleRunFullPipeline = useCallback(async () => {
     const prompt = ideaInput.trim() || specDoc?.ideaPrompt || appName || 'ESP32 sensor node';
     const ollamaCfg = loadOllamaConfig();
-    const steps = normalizeStageSteps(ollamaCfg.stageSteps);
+    const roster = normalizePipelineSteps(ollamaCfg.pipelineSteps, ollamaCfg.stageSteps);
+    const steps = deriveStageStepsFromPipeline(roster);
     pipelineAbortRef.current?.abort();
     const controller = new AbortController();
     pipelineAbortRef.current = controller;
@@ -1159,7 +1171,11 @@ export function Mc5dFlowStudio({
     setPipelineThinkingLog('');
     setPipelineTokenLog('');
     setPipelineVisualReport(null);
+    setPipelineHandoffs([]);
+    setPipelineDebugLogEnabled(ollamaCfg.enableDebugLog === true);
+    setPipelineDebugLogEntries([]);
     setPipelineSteps(steps);
+    setPipelineRoster(roster);
     setPipelineModelLabel(ollamaCfg.model || 'local-ollama');
     setPipelineStartedAt(Date.now());
     setPipelineModalOpen(true);
@@ -1169,14 +1185,20 @@ export function Mc5dFlowStudio({
         config,
         epocPlanet,
         stageSteps: steps,
+        pipelineSteps: roster,
         visualModel: ollamaCfg.visualModel,
         useLlm: true,
         streamThinking: true,
+        debugLog: ollamaCfg.enableDebugLog === true,
         signal: controller.signal,
         onProgress: (st) => {
           if (st.model) setPipelineModelLabel(st.model);
           setPipelineStages((prev) => {
-            const idx = prev.findIndex((p) => p.stage === st.stage && p.step === st.step && p.round === st.round);
+            const idx = prev.findIndex((p) =>
+              st.slotId && p.slotId
+                ? p.slotId === st.slotId
+                : p.stage === st.stage && p.step === st.step && p.round === st.round
+            );
             if (idx >= 0) {
               const copy = [...prev];
               copy[idx] = st;
@@ -1198,8 +1220,17 @@ export function Mc5dFlowStudio({
         onThinkingNote: (stage, step, text) => {
           setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
         },
+        onHandoff: (h) => {
+          setPipelineHandoffs((prev) => [...prev, h]);
+        },
+        onDebugLog: (entry) => {
+          setPipelineDebugLogEntries((prev) => [...prev, entry]);
+        },
       });
       setPipelineVisualReport(result.visualReport ?? null);
+      setPipelineHandoffs(result.handoffs);
+      setPipelineDebugLogEnabled(result.debugLogEnabled);
+      setPipelineDebugLogEntries(result.debugLogEntries);
       setPipelineModelLabel(result.modelLabel);
       setFlowPath([]);
       if (onApplyPipelineResult) {
@@ -1579,7 +1610,7 @@ export function Mc5dFlowStudio({
                 <div className="flex flex-wrap gap-1 pt-0.5 font-mono text-[9px]">
                   {pipelineStages.map((s) => (
                     <span
-                      key={`${s.stage}_${s.round ?? 0}`}
+                      key={s.slotId ?? `${s.stage}_${s.step ?? 0}_${s.round ?? 0}`}
                       title={s.detail}
                       className={`rounded px-1 py-0.5 ${
                         s.state === 'running'
@@ -2911,12 +2942,18 @@ export function Mc5dFlowStudio({
         open={pipelineModalOpen}
         running={aiBusy === 'pipeline'}
         idea={ideaInput.trim() || specDoc?.ideaPrompt || appName || 'ESP32 sensor node'}
+        chip={config.chip}
+        profile={config.profile}
         modelLabel={pipelineModelLabel}
         stageSteps={pipelineSteps}
+        pipelineSteps={pipelineRoster}
         stages={pipelineStages}
         thinkingLog={pipelineThinkingLog}
         tokenLog={pipelineTokenLog}
         visualReport={pipelineVisualReport}
+        handoffs={pipelineHandoffs}
+        debugLogEnabled={pipelineDebugLogEnabled}
+        debugLogEntries={pipelineDebugLogEntries}
         startedAtMs={pipelineStartedAt}
         error={pipelineError}
         onStop={() => pipelineAbortRef.current?.abort()}

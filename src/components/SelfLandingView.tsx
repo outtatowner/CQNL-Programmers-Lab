@@ -25,9 +25,12 @@ import {
 } from '../engine/esp32s3';
 import { createEpocPlanet } from '../engine/epoc_planet';
 import {
+  DEFAULT_PIPELINE_STEPS,
   DEFAULT_STAGE_STEPS,
+  deriveStageStepsFromPipeline,
   loadOllamaConfig,
-  normalizeStageSteps,
+  normalizePipelineSteps,
+  type PipelineStepSlot,
   type StageRecursionConfig,
 } from '../engine/ollama_config';
 import {
@@ -36,6 +39,8 @@ import {
   type RecursivePipelineResult,
 } from '../engine/recursive_pipeline';
 import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
+import type { PipelineDebugLogEntry } from '../engine/pipeline_debug_log';
+import type { SpecialistHandoff } from '../engine/specialist_bus';
 import { PipelineProgressModal } from './PipelineProgressModal';
 import { hex16, hex32, type EmitTargetLang } from '../engine/cqnl';
 import {
@@ -734,8 +739,14 @@ export function SelfLandingView({
   const [genThinkingLog, setGenThinkingLog] = useState('');
   const [genTokenLog, setGenTokenLog] = useState('');
   const [genVisualReport, setGenVisualReport] = useState<VisualVerificationResult | null>(null);
+  const [genHandoffs, setGenHandoffs] = useState<SpecialistHandoff[]>([]);
+  const [genDebugLogEnabled, setGenDebugLogEnabled] = useState(false);
+  const [genDebugLogEntries, setGenDebugLogEntries] = useState<PipelineDebugLogEntry[]>([]);
   const [genStartedAt, setGenStartedAt] = useState(0);
   const [genSteps, setGenSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
+  const [genRoster, setGenRoster] = useState<PipelineStepSlot[]>(() =>
+    DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s }))
+  );
   const [genModelLabel, setGenModelLabel] = useState('local-ollama');
   const [genResult, setGenResult] = useState<RecursivePipelineResult | null>(null);
   const genAbortRef = useRef<AbortController | null>(null);
@@ -1082,7 +1093,8 @@ export function SelfLandingView({
                 onClick={async () => {
                   const idea = queryInput.trim() || 'Rotary dial ambient status controller with tactile button and warm RGB glow';
                   const ollamaCfg = loadOllamaConfig();
-                  const steps = normalizeStageSteps(ollamaCfg.stageSteps);
+                  const roster = normalizePipelineSteps(ollamaCfg.pipelineSteps, ollamaCfg.stageSteps);
+                  const steps = deriveStageStepsFromPipeline(roster);
                   genAbortRef.current?.abort();
                   const controller = new AbortController();
                   genAbortRef.current = controller;
@@ -1092,8 +1104,12 @@ export function SelfLandingView({
                   setGenThinkingLog('');
                   setGenTokenLog('');
                   setGenVisualReport(null);
+                  setGenHandoffs([]);
+                  setGenDebugLogEnabled(ollamaCfg.enableDebugLog === true);
+                  setGenDebugLogEntries([]);
                   setGenResult(null);
                   setGenSteps(steps);
+                  setGenRoster(roster);
                   setGenModelLabel(ollamaCfg.model || 'local-ollama');
                   setGenStartedAt(Date.now());
                   setGenModalOpen(true);
@@ -1109,15 +1125,19 @@ export function SelfLandingView({
                       config: presetCfg,
                       epocPlanet: planet,
                       stageSteps: steps,
+                      pipelineSteps: roster,
                       visualModel: ollamaCfg.visualModel,
                       useLlm: true,
                       streamThinking: true,
+                      debugLog: ollamaCfg.enableDebugLog === true,
                       signal: controller.signal,
                       onProgress: (st) => {
                         if (st.model) setGenModelLabel(st.model);
                         setGenStages((prev) => {
-                          const idx = prev.findIndex(
-                            (p) => p.stage === st.stage && p.step === st.step && p.round === st.round
+                          const idx = prev.findIndex((p) =>
+                            st.slotId && p.slotId
+                              ? p.slotId === st.slotId
+                              : p.stage === st.stage && p.step === st.step && p.round === st.round
                           );
                           if (idx >= 0) {
                             const copy = [...prev];
@@ -1140,8 +1160,17 @@ export function SelfLandingView({
                       onThinkingNote: (stage, step, text) => {
                         setGenThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
                       },
+                      onHandoff: (h) => {
+                        setGenHandoffs((prev) => [...prev, h]);
+                      },
+                      onDebugLog: (entry) => {
+                        setGenDebugLogEntries((prev) => [...prev, entry]);
+                      },
                     });
                     setGenVisualReport(result.visualReport ?? null);
+                    setGenHandoffs(result.handoffs);
+                    setGenDebugLogEnabled(result.debugLogEnabled);
+                    setGenDebugLogEntries(result.debugLogEntries);
                     setGenResult(result);
                     setGenModelLabel(result.modelLabel);
                   } catch (err) {
@@ -1166,7 +1195,7 @@ export function SelfLandingView({
             <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2 text-left font-mono text-[10px]">
               {genStages.map((s) => (
                 <span
-                  key={`${s.stage}_${s.round ?? 0}`}
+                  key={s.slotId ?? `${s.stage}_${s.step ?? 0}_${s.round ?? 0}`}
                   title={s.detail}
                   className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
                     s.state === 'running'
@@ -1589,12 +1618,18 @@ export function SelfLandingView({
         open={genModalOpen}
         running={genBusy}
         idea={queryInput.trim() || 'Rotary dial ambient status controller'}
+        chip={genChip}
+        profile={genProfile}
         modelLabel={genModelLabel}
         stageSteps={genSteps}
+        pipelineSteps={genRoster}
         stages={genStages}
         thinkingLog={genThinkingLog}
         tokenLog={genTokenLog}
         visualReport={genVisualReport}
+        handoffs={genHandoffs}
+        debugLogEnabled={genDebugLogEnabled}
+        debugLogEntries={genDebugLogEntries}
         startedAtMs={genStartedAt}
         error={genErr}
         onStop={() => genAbortRef.current?.abort()}

@@ -12,21 +12,38 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Brain,
   Check,
   CheckCircle2,
   Code2,
   Copy,
+  Download,
   Eye,
+  FileText,
   Loader2,
   Monitor,
+  Network,
   Square,
   X,
   XCircle,
 } from 'lucide-react';
 import type { PipelineStageId, PipelineStageStatus } from '../engine/recursive_pipeline';
-import type { StageRecursionConfig } from '../engine/ollama_config';
+import type {
+  ConfigurableStageKey,
+  PipelineStepSlot,
+  StageRecursionConfig,
+} from '../engine/ollama_config';
 import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
+import {
+  countDebugLogByLevel,
+  downloadDebugLogFile,
+  filterDebugLog,
+  formatDebugLogText,
+  type PipelineDebugLogEntry,
+  type PipelineDebugLogLevel,
+} from '../engine/pipeline_debug_log';
+import type { SpecialistHandoff } from '../engine/specialist_bus';
 
 export interface ThinkingBufferEntry {
   id: number;
@@ -40,12 +57,18 @@ export interface PipelineProgressModalProps {
   open: boolean;
   running: boolean;
   idea: string;
+  chip?: string;
+  profile?: string;
   modelLabel: string;
   stageSteps: StageRecursionConfig;
+  pipelineSteps?: PipelineStepSlot[];
   stages: PipelineStageStatus[];
   thinkingLog: string;
   tokenLog: string;
   visualReport?: VisualVerificationResult | null;
+  handoffs?: SpecialistHandoff[];
+  debugLogEnabled?: boolean;
+  debugLogEntries?: PipelineDebugLogEntry[];
   startedAtMs: number;
   error?: string | null;
   onStop?: () => void;
@@ -67,6 +90,17 @@ const ORDERED_STAGES: ReadonlyArray<{ id: PipelineStageId; title: string }> = [
   { id: 'materialize', title: 'Studio 5D' },
 ];
 
+const STAGE_TITLE_BY_KEY: Record<ConfigurableStageKey, string> = {
+  uml_draft: 'UML Draft',
+  uml_critique: 'Spec Critique',
+  ux_pre_layout: 'UX Pre Layout',
+  ui_synthesize: 'UI & Sensors',
+  logic_synthesize: 'Lisp & Handlers',
+  ux_post_tidy: 'UX Post Tidy',
+  data_synthesize: '6NF Data',
+  visual_verify: 'Visual Verify (/dev/fb)',
+};
+
 function formatElapsed(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const m = Math.floor(totalSec / 60);
@@ -78,12 +112,18 @@ export function PipelineProgressModal({
   open,
   running,
   idea,
+  chip,
+  profile,
   modelLabel,
   stageSteps,
+  pipelineSteps,
   stages,
   thinkingLog,
   tokenLog,
   visualReport,
+  handoffs = [],
+  debugLogEnabled = false,
+  debugLogEntries = [],
   startedAtMs,
   error,
   onStop,
@@ -91,9 +131,11 @@ export function PipelineProgressModal({
   onOpenResult,
   openResultLabel = 'Open in Studio 5D',
 }: PipelineProgressModalProps) {
-  const [tab, setTab] = useState<'thinking' | 'tokens' | 'visual'>('thinking');
+  const [tab, setTab] = useState<'thinking' | 'tokens' | 'visual' | 'handoffs' | 'debug'>('thinking');
+  const [debugFilter, setDebugFilter] = useState<PipelineDebugLogLevel | 'all'>('all');
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [savedLogName, setSavedLogName] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const bufRef = useRef<HTMLPreElement | null>(null);
 
@@ -107,7 +149,7 @@ export function PipelineProgressModal({
   useEffect(() => {
     if (!autoScroll || !bufRef.current) return;
     bufRef.current.scrollTop = bufRef.current.scrollHeight;
-  }, [thinkingLog, tokenLog, tab, autoScroll]);
+  }, [thinkingLog, tokenLog, debugLogEntries, debugFilter, tab, autoScroll]);
 
   useEffect(() => {
     if (!open) return;
@@ -119,6 +161,60 @@ export function PipelineProgressModal({
   }, [open, running, onClose]);
 
   const stageSummary = useMemo(() => {
+    const activeCustom = (pipelineSteps ?? []).filter((s) => s.enabled !== false);
+    if (activeCustom.length > 0) {
+      const items: Array<{
+        key: string;
+        id: PipelineStageId;
+        title: string;
+        latest?: PipelineStageStatus;
+        totalPlanned: number;
+        stepDone: number;
+        assignedModel?: string;
+      }> = [];
+
+      const initStatus = stages.find((s) => s.slotId === '__init__' || s.stage === 'init');
+      items.push({
+        key: '__init__',
+        id: 'init',
+        title: '() Preset',
+        latest: initStatus,
+        totalPlanned: 1,
+        stepDone: initStatus ? 1 : 0,
+      });
+
+      const totals: Partial<Record<ConfigurableStageKey, number>> = {};
+      for (const slot of activeCustom) {
+        totals[slot.stage] = (totals[slot.stage] ?? 0) + 1;
+      }
+      const seen: Partial<Record<ConfigurableStageKey, number>> = {};
+      activeCustom.forEach((slot) => {
+        const occ = (seen[slot.stage] ?? 0) + 1;
+        seen[slot.stage] = occ;
+        const matched = stages.find((s) => s.slotId === slot.id);
+        items.push({
+          key: slot.id,
+          id: slot.stage,
+          title: slot.label?.trim() || STAGE_TITLE_BY_KEY[slot.stage],
+          latest: matched,
+          totalPlanned: totals[slot.stage] ?? 1,
+          stepDone: matched ? occ : 0,
+          assignedModel: matched?.model || slot.model,
+        });
+      });
+
+      const matStatus = stages.find((s) => s.slotId === '__materialize__' || s.stage === 'materialize');
+      items.push({
+        key: '__materialize__',
+        id: 'materialize',
+        title: 'Studio 5D',
+        latest: matStatus,
+        totalPlanned: 1,
+        stepDone: matStatus ? 1 : 0,
+      });
+      return items;
+    }
+
     return ORDERED_STAGES.map((meta) => {
       const matches = stages.filter((s) => s.stage === meta.id);
       const latest = matches[matches.length - 1];
@@ -127,13 +223,16 @@ export function PipelineProgressModal({
           ? 1
           : (stageSteps[meta.id as keyof StageRecursionConfig] ?? 1);
       return {
-        ...meta,
+        key: meta.id,
+        id: meta.id,
+        title: meta.title,
         latest,
         totalPlanned,
         stepDone: latest?.step ?? 0,
+        assignedModel: latest?.model,
       };
     });
-  }, [stages, stageSteps]);
+  }, [stages, stageSteps, pipelineSteps]);
 
   const completedStages = stageSummary.filter(
     (s) =>
@@ -147,13 +246,51 @@ export function PipelineProgressModal({
   const progressPct = Math.min(
     100,
     Math.round(
-      ((completedStages + (activeStage ? 0.5 : 0)) / ORDERED_STAGES.length) * 100
+      ((completedStages + (activeStage ? 0.5 : 0)) / Math.max(1, stageSummary.length)) * 100
     )
   );
 
   const elapsedMs = Math.max(0, (running ? nowMs : Math.max(nowMs, startedAtMs)) - startedAtMs);
 
-  const activeBuffer = tab === 'thinking' ? thinkingLog : tokenLog;
+  const debugCounts = useMemo(() => countDebugLogByLevel(debugLogEntries), [debugLogEntries]);
+  const filteredDebugEntries = useMemo(
+    () => filterDebugLog(debugLogEntries, debugFilter),
+    [debugLogEntries, debugFilter]
+  );
+  const stepsSummary = useMemo(() => {
+    if (pipelineSteps && pipelineSteps.length > 0) {
+      return pipelineSteps
+        .filter((s) => s.enabled !== false)
+        .map((s) => (s.model ? `${s.stage}(${s.model})` : s.stage))
+        .join(' -> ');
+    }
+    return `uml_draft:${stageSteps.uml_draft} -> uml_critique:${stageSteps.uml_critique} -> ux_pre_layout:${stageSteps.ux_pre_layout} -> ui_synthesize:${stageSteps.ui_synthesize} -> logic_synthesize:${stageSteps.logic_synthesize} -> ux_post_tidy:${stageSteps.ux_post_tidy} -> data_synthesize:${stageSteps.data_synthesize} -> visual_verify:${stageSteps.visual_verify}`;
+  }, [pipelineSteps, stageSteps]);
+
+  const debugLogMeta = useMemo(
+    () => ({
+      idea: idea || 'Interactive ESP32 Studio App',
+      chip,
+      profile,
+      modelLabel,
+      stepsSummary,
+      startedAtIso: startedAtMs > 0 ? new Date(startedAtMs).toISOString() : undefined,
+    }),
+    [chip, idea, modelLabel, profile, startedAtMs, stepsSummary]
+  );
+
+  const activeBuffer =
+    tab === 'thinking'
+      ? thinkingLog
+      : tab === 'debug'
+        ? formatDebugLogText(filteredDebugEntries, debugLogMeta)
+        : tokenLog;
+
+  const handleSaveLog = () => {
+    const filename = downloadDebugLogFile(debugLogEntries, debugLogMeta);
+    setSavedLogName(filename);
+    window.setTimeout(() => setSavedLogName(null), 2500);
+  };
 
   const handleCopy = async () => {
     try {
@@ -201,14 +338,30 @@ export function PipelineProgressModal({
               </span>
             </div>
             <p className="mt-0.5 truncate text-[11px] text-slate-400">
-              {idea || 'Interactive ESP32 Studio App'} · Steps: {stageSteps.uml_draft}/
-              {stageSteps.uml_critique}/{stageSteps.ux_pre_layout}/{stageSteps.ui_synthesize}/
-              {stageSteps.logic_synthesize}/{stageSteps.ux_post_tidy}/{stageSteps.data_synthesize}/
-              {stageSteps.visual_verify}
+              {idea || 'Interactive ESP32 Studio App'} ·{' '}
+              {pipelineSteps && pipelineSteps.length > 0
+                ? `${pipelineSteps.filter((s) => s.enabled !== false).length} custom team steps`
+                : `Steps: ${stageSteps.uml_draft}/${stageSteps.uml_critique}/${stageSteps.ux_pre_layout}/${stageSteps.ui_synthesize}/${stageSteps.logic_synthesize}/${stageSteps.ux_post_tidy}/${stageSteps.data_synthesize}/${stageSteps.visual_verify}`}
             </p>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {debugLogEnabled && (
+              <button
+                type="button"
+                onClick={handleSaveLog}
+                disabled={debugLogEntries.length === 0}
+                title={
+                  savedLogName
+                    ? `Saved ${savedLogName}`
+                    : 'Save append-only debug log (error/info/out) to a .log file'
+                }
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {savedLogName ? 'Saved .log' : 'Save Log'}
+              </button>
+            )}
             {running && onStop && (
               <button
                 type="button"
@@ -247,7 +400,7 @@ export function PipelineProgressModal({
         <div className="border-b border-slate-800 bg-[#0E131D] px-4 py-2">
           <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-slate-400">
             <span>
-              {completedStages}/{ORDERED_STAGES.length} stages completed
+              {completedStages}/{stageSummary.length} steps completed
               {activeStage?.latest?.detail ? ` · ${activeStage.latest.detail}` : ''}
             </span>
             <span className="font-semibold text-sky-300 tabular-nums">{progressPct}%</span>
@@ -273,7 +426,7 @@ export function PipelineProgressModal({
                 const isActive = state === 'running' || state === 'streaming';
                 return (
                   <div
-                    key={st.id}
+                    key={st.key}
                     className={`rounded-lg border px-2.5 py-2 transition-colors ${
                       isActive
                         ? 'border-sky-500/60 bg-sky-500/10'
@@ -307,6 +460,13 @@ export function PipelineProgressModal({
                         {st.stepDone}/{st.totalPlanned}
                       </span>
                     </div>
+                    {st.assignedModel && (
+                      <div className="mt-0.5 flex items-center gap-1">
+                        <span className="truncate rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-violet-300">
+                          {st.assignedModel}
+                        </span>
+                      </div>
+                    )}
                     <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
                       <span className="truncate">
                         {st.latest?.detail || 'Queued'}
@@ -326,7 +486,7 @@ export function PipelineProgressModal({
           {/* Right: Live thinking buffer / output stream / visual verifier */}
           <section className="flex min-h-0 flex-col overflow-hidden bg-[#06090F]">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F141F] px-3 py-2">
-              <div className="flex items-center gap-1 font-mono text-[10.5px]">
+              <div className="flex flex-wrap items-center gap-1 font-mono text-[10.5px]">
                 <button
                   type="button"
                   onClick={() => setTab('thinking')}
@@ -353,6 +513,23 @@ export function PipelineProgressModal({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setTab('handoffs')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold ${
+                    tab === 'handoffs'
+                      ? 'bg-cyan-500/20 text-cyan-300'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <Network className="h-3 w-3" />
+                  Handoffs
+                  {handoffs.length > 0 && (
+                    <span className="ml-0.5 rounded bg-slate-800 px-1 text-[9.5px] tabular-nums">
+                      {handoffs.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setTab('visual')}
                   className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold ${
                     tab === 'visual'
@@ -368,9 +545,26 @@ export function PipelineProgressModal({
                     </span>
                   )}
                 </button>
+                {(debugLogEnabled || debugLogEntries.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('debug')}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold ${
+                      tab === 'debug'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    <FileText className="h-3 w-3" />
+                    Debug Log
+                    <span className="ml-0.5 rounded bg-slate-800 px-1 text-[9.5px] tabular-nums">
+                      {debugCounts.all}
+                    </span>
+                  </button>
+                )}
               </div>
 
-              {tab !== 'visual' && (
+              {(tab === 'thinking' || tab === 'tokens' || tab === 'debug') && (
                 <div className="flex items-center gap-2 font-mono text-[10px]">
                   <label className="inline-flex cursor-pointer items-center gap-1 text-slate-400">
                     <input
@@ -393,7 +587,7 @@ export function PipelineProgressModal({
               )}
             </div>
 
-            {tab !== 'visual' ? (
+            {tab === 'thinking' || tab === 'tokens' ? (
               <div className="relative min-h-0 flex-1 overflow-hidden">
                 <pre
                   ref={bufRef}
@@ -415,6 +609,128 @@ export function PipelineProgressModal({
                     {error}
                   </div>
                 )}
+              </div>
+            ) : tab === 'handoffs' ? (
+              <div className="max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-3.5">
+                {handoffs.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-700 p-6 text-center font-mono text-xs text-slate-400">
+                    {running
+                      ? 'Specialist peer-to-peer handoffs will appear as each stage passes context & artifacts…'
+                      : 'No specialist handoffs recorded for this run.'}
+                  </div>
+                ) : (
+                  handoffs.map((h) => (
+                    <div
+                      key={`${h.seq}-${h.from}-${h.to}-${h.slotId ?? ''}`}
+                      className="rounded-lg border border-slate-800 bg-[#0B0F17] px-3 py-2 font-mono text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-400 tabular-nums">
+                            #{String(h.seq).padStart(2, '0')}
+                          </span>
+                          <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-semibold text-cyan-300">
+                            {h.from}
+                          </span>
+                          <ArrowRight className="h-3 w-3 text-slate-500" />
+                          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-semibold text-violet-300">
+                            {h.to}
+                          </span>
+                        </div>
+                        <span className="text-[9.5px] text-slate-500 tabular-nums">
+                          {h.timestamp.slice(11, 19)}
+                        </span>
+                      </div>
+                      {h.artifacts.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {h.artifacts.map((art) => (
+                            <span
+                              key={`${h.seq}-${art}`}
+                              className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[9.5px] text-slate-300"
+                            >
+                              {art}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <p className="mt-1.5 text-[11px] leading-snug text-slate-300">{h.summary}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            ) : tab === 'debug' ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0B0F17] px-3 py-2 font-mono text-[10px]">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(
+                      [
+                        { id: 'all', label: 'All', count: debugCounts.all, activeCls: 'bg-slate-200 text-slate-950' },
+                        { id: 'info', label: 'INFO', count: debugCounts.info, activeCls: 'bg-sky-500/30 text-sky-200' },
+                        { id: 'out', label: 'OUT', count: debugCounts.out, activeCls: 'bg-emerald-500/30 text-emerald-200' },
+                        { id: 'error', label: 'ERROR', count: debugCounts.error, activeCls: 'bg-rose-500/30 text-rose-200' },
+                      ] as const
+                    ).map((chipItem) => (
+                      <button
+                        key={chipItem.id}
+                        type="button"
+                        onClick={() => setDebugFilter(chipItem.id)}
+                        className={`rounded px-2 py-0.5 font-semibold tabular-nums ${
+                          debugFilter === chipItem.id
+                            ? chipItem.activeCls
+                            : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        {chipItem.label} ({chipItem.count})
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSaveLog}
+                    disabled={debugLogEntries.length === 0}
+                    className="inline-flex items-center gap-1 rounded border border-emerald-500/50 bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Download className="h-3 w-3" />
+                    {savedLogName ? 'Saved!' : 'Save Log'}
+                  </button>
+                </div>
+                <pre
+                  ref={bufRef}
+                  className="max-h-[50vh] flex-1 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed"
+                >
+                  {filteredDebugEntries.length === 0 ? (
+                    <span className="text-slate-500">
+                      {debugLogEntries.length === 0
+                        ? 'No append-only debug entries recorded yet.'
+                        : `No ${debugFilter.toUpperCase()} entries in this run.`}
+                    </span>
+                  ) : (
+                    filteredDebugEntries.map((e) => {
+                      const cls =
+                        e.level === 'error'
+                          ? 'text-rose-300'
+                          : e.level === 'out'
+                            ? 'text-emerald-300'
+                            : 'text-sky-300';
+                      return (
+                        <div key={e.seq} className="mb-1 border-b border-slate-900/80 pb-1">
+                          <span className="text-slate-500">
+                            [{e.timestamp.slice(11, 23)}] #{String(e.seq).padStart(4, '0')}{' '}
+                          </span>
+                          <span className={`font-bold ${cls}`}>[{e.level.toUpperCase().padEnd(5, ' ')}]</span>{' '}
+                          <span className="text-violet-300">
+                            [{e.slotId ? `${e.stage}#${e.slotId}` : e.stage}]
+                          </span>{' '}
+                          {e.model && <span className="text-slate-400">({e.model}) </span>}
+                          <span className="text-slate-100">{e.message}</span>
+                          {e.detail && (
+                            <div className="mt-0.5 pl-4 text-[10.5px] text-slate-400">{e.detail}</div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </pre>
               </div>
             ) : (
               <div className="max-h-[55vh] flex-1 overflow-y-auto p-3.5">

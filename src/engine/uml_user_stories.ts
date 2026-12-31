@@ -29,6 +29,7 @@ import {
   type QtElementClass,
 } from './qt_wysiwyg';
 import type { MaterializedUmlBundle, UmlModel } from './uml_to_scheme';
+import { buildGridBoardWidgets, isGridBoardIdea } from './qt_ux_expert';
 
 export interface UmlUserStoryAnnotation {
   id: string;
@@ -478,87 +479,98 @@ export function synthesizeFallbackFromStories(
 
   const widgets: QtCanvasWidget[] = [];
   const usedPartIds = new Set<string>();
+  const storyCorpus = [
+    model.name,
+    model.description ?? '',
+    ...aggregated.datum,
+    ...aggregated.factum,
+    ...aggregated.qualia,
+  ].join(' ');
 
-  // 1. Bind Datum-suggested native hardware parts
-  const candidates = aggregated.suggestedPartIds.slice(0, 4);
-  candidates.forEach((partId, idx) => {
-    const binding = CQNL_NATIVE_BINDINGS.find((b) => b.partId === partId);
-    if (!binding || usedPartIds.has(binding.partId)) return;
-    usedPartIds.add(binding.partId);
-    const meta = getCatalogItem(binding.qtClass);
-    const col = idx % 2;
-    const row = Math.floor(idx / 2);
-    const rawWidget: QtCanvasWidget = {
-      id: `${binding.hwKind === 'sensor' ? 'sns' : 'hw'}_story_${idx + 1}`,
-      qtClass: binding.qtClass,
-      label: binding.defaultLabel,
-      value: binding.defaultValue,
-      x: 10 + col * Math.max(96, Math.round(screenW * 0.48)),
-      y: 44 + row * 68,
-      w: Math.min(108, Math.max(68, Math.round(screenW * 0.42))),
-      h: binding.qtClass === 'QDial' ? 60 : 42,
-      action: binding.hwKind === 'sensor' ? '(emit 1)' : '(emit 42)',
-      color: meta.defaultColor,
-      partId: binding.partId,
-      hwInterface: binding.hwInterface,
-      pins: [...binding.defaultPins],
-      unit: binding.unit,
-    };
-    const fitted = metaScreen.hasScreen
-      ? metaScreen.shape === 'round'
-        ? clampWidgetToCircle(rawWidget, screenW)
-        : clampWidgetToScreen(rawWidget, screenW, screenH)
-      : rawWidget;
-    widgets.push(fitted);
-  });
+  if (isGridBoardIdea(storyCorpus)) {
+    widgets.push(...buildGridBoardWidgets(config, `${model.name} ${model.description ?? ''}`));
+  } else {
+    // 1. Bind Datum-suggested native hardware parts
+    const candidates = aggregated.suggestedPartIds.slice(0, 4);
+    candidates.forEach((partId, idx) => {
+      const binding = CQNL_NATIVE_BINDINGS.find((b) => b.partId === partId);
+      if (!binding || usedPartIds.has(binding.partId)) return;
+      usedPartIds.add(binding.partId);
+      const meta = getCatalogItem(binding.qtClass);
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const rawWidget: QtCanvasWidget = {
+        id: `${binding.hwKind === 'sensor' ? 'sns' : 'hw'}_story_${idx + 1}`,
+        qtClass: binding.qtClass,
+        label: binding.defaultLabel,
+        value: binding.defaultValue,
+        x: 10 + col * Math.max(96, Math.round(screenW * 0.48)),
+        y: 44 + row * 68,
+        w: Math.min(108, Math.max(68, Math.round(screenW * 0.42))),
+        h: binding.qtClass === 'QDial' ? 60 : 42,
+        action: binding.hwKind === 'sensor' ? '(emit 1)' : '(emit 42)',
+        color: meta.defaultColor,
+        partId: binding.partId,
+        hwInterface: binding.hwInterface,
+        pins: [...binding.defaultPins],
+        unit: binding.unit,
+      };
+      const fitted = metaScreen.hasScreen
+        ? metaScreen.shape === 'round'
+          ? clampWidgetToCircle(rawWidget, screenW)
+          : clampWidgetToScreen(rawWidget, screenW, screenH)
+        : rawWidget;
+      widgets.push(fitted);
+    });
 
-  // 2. Humanist Qualia header label
-  const qualiaBadgeText =
-    aggregated.qualia.length > 0
-      ? aggregated.qualia[0].slice(0, 22)
-      : model.name.slice(0, 20);
-  const headerWidget: QtCanvasWidget = {
-    id: 'qt_story_hdr',
-    qtClass: 'QLabel',
-    label: model.name.slice(0, 18),
-    value: qualiaBadgeText,
-    x: 10,
-    y: 8,
-    w: Math.min(220, screenW - 20),
-    h: 28,
-    action: '(emit 1)',
-    color: 'sky',
-  };
-  widgets.unshift(
-    metaScreen.hasScreen
-      ? metaScreen.shape === 'round'
-        ? clampWidgetToCircle(headerWidget, screenW)
-        : clampWidgetToScreen(headerWidget, screenW, screenH)
-      : headerWidget
-  );
-
-  // 3. Ensure at least one interactive control/readout if no native parts were matched
-  if (widgets.length < 2) {
-    const firstClass = model.classes[0];
-    const fallbackWidget: QtCanvasWidget = {
-      id: 'qt_story_readout',
-      qtClass: (aggregated.suggestedQtClasses[0] as QtElementClass) || 'QLCDNumber',
-      label: firstClass?.name.slice(0, 14) || 'Status',
-      value: base.compiled.vmOutput[0] ?? '1',
+    // 2. Humanist Qualia header label
+    const qualiaBadgeText =
+      aggregated.qualia.length > 0
+        ? aggregated.qualia[0].slice(0, 22)
+        : model.name.slice(0, 20);
+    const headerWidget: QtCanvasWidget = {
+      id: 'qt_story_hdr',
+      qtClass: 'QLabel',
+      label: model.name.slice(0, 18),
+      value: qualiaBadgeText,
       x: 10,
-      y: 48,
-      w: Math.min(116, screenW - 20),
-      h: 44,
+      y: 8,
+      w: Math.min(220, screenW - 20),
+      h: 28,
       action: '(emit 1)',
-      color: 'emerald',
+      color: 'sky',
     };
-    widgets.push(
+    widgets.unshift(
       metaScreen.hasScreen
         ? metaScreen.shape === 'round'
-          ? clampWidgetToCircle(fallbackWidget, screenW)
-          : clampWidgetToScreen(fallbackWidget, screenW, screenH)
-        : fallbackWidget
+          ? clampWidgetToCircle(headerWidget, screenW)
+          : clampWidgetToScreen(headerWidget, screenW, screenH)
+        : headerWidget
     );
+
+    // 3. Ensure at least one interactive control/readout if no native parts were matched
+    if (widgets.length < 2) {
+      const firstClass = model.classes[0];
+      const fallbackWidget: QtCanvasWidget = {
+        id: 'qt_story_readout',
+        qtClass: (aggregated.suggestedQtClasses[0] as QtElementClass) || 'QLCDNumber',
+        label: firstClass?.name.slice(0, 14) || 'Status',
+        value: base.compiled.vmOutput[0] ?? '1',
+        x: 10,
+        y: 48,
+        w: Math.min(116, screenW - 20),
+        h: 44,
+        action: '(emit 1)',
+        color: 'emerald',
+      };
+      widgets.push(
+        metaScreen.hasScreen
+          ? metaScreen.shape === 'round'
+            ? clampWidgetToCircle(fallbackWidget, screenW)
+            : clampWidgetToScreen(fallbackWidget, screenW, screenH)
+          : fallbackWidget
+      );
+    }
   }
 
   // 4. Factum-driven handlers (compiled & verified through compileAndTestHandler)

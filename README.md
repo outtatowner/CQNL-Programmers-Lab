@@ -61,3 +61,16 @@ Persistence: `loadCoAuthorState` / `saveCoAuthorState` in `src/engine/storage.ts
 ```bash
 npx tsx --test src/engine/boundary_gate.test.ts
 ```
+
+## Release Provenance, Nostr & Embedded Shim
+
+- **Machine-readable discovery**: `public/llms.txt` (`/llms.txt`) aids inference-time discovery (it does not force search or AI crawlers to index a route). Direct mirrors (`/README.md`, `/doc/`, `/assets/aistudio/*.txt`, `/slice-manifest.json`, `/SHA256SUMS.txt`, `/downloads/*`) return HTTP `200` with `X-Content-Type-Options: nosniff` (never SPA `index.html` soft-404 fallbacks) and advertise alternates via `<link rel="alternate">` and HTTP `Link` headers.
+- **Nostr NIP-94 (`kind:1063`)**: Unsigned metadata templates in `public/downloads/nostr-nip94.json` include exact `url`, lowercase `m` MIME type, byte `size`, matching `x`/`ox` SHA-256 digests, and aligned `imeta` tags. Sign events offline (BIP-340); never store `nsec` or signing secrets in git, CI logs, or client bundles.
+- **Embedded shim provenance**: Treat `cqnl_vm_esp32_shim/` (`platformio.ini`, `cqnl_vm_t.hpp`, `cqnl_mesh_t.hpp`, `app.asm`, `app.lisp`, `src/main.cpp`) as a non-silicon reference fixture unless separately verified on hardware. Deduplicate embedded copies against `slice-manifest.json` SHA-256 entries.
+- **Release scope**: `.aistudio/artifacts/**`, `dev-dist/`, `dist/`, `.verify/`, `.playwright-cli/`, and `.env*` (except `.env.example`) are excluded from git and clean source tarballs.
+
+```bash
+npm run pack:source
+npm run release:verify
+```
+

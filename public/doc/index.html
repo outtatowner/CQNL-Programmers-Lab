@@ -4,8 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CQNL Concept Lab — No-JS Documentation Index</title>
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="LLM Entry Map (llms.txt)" />
+    <link rel="alternate" type="text/markdown" href="/README.md" title="Repository README (Markdown)" />
     <style>
-      body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 780px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #0f172a; background: #f8fafc; }
+      body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 820px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #0f172a; background: #f8fafc; }
       h1, h2 { border-bottom: 1px solid #cbd5e1; padding-bottom: 0.25rem; }
       code, pre { background: #e2e8f0; padding: 0.1rem 0.3rem; border-radius: 4px; }
       pre { padding: 0.75rem; overflow-x: auto; }
@@ -13,6 +15,7 @@
       th, td { border: 1px solid #cbd5e1; padding: 0.4rem 0.6rem; text-align: left; }
       th { background: #e2e8f0; }
       .warn { background: #fef3c7; border: 1px solid #f59e0b; padding: 0.6rem 0.8rem; border-radius: 4px; }
+      .note { background: #e0f2fe; border: 1px solid #0284c7; padding: 0.6rem 0.8rem; border-radius: 4px; margin-top: 0.75rem; }
     </style>
   </head>
   <body>
@@ -22,13 +25,19 @@
     <div class="warn">
       <strong>Execution Domain: SIMULATED_HOST_MODEL</strong><br />
       Explicit non-claims: <strong>No sky130 GDS/DRC tapeout closure</strong> · <strong>No native Qt 6 binary parity</strong> · <strong>Lean/lake NOT RUN</strong>.
-      <code>cqnl_vm_esp32_shim</code> runs two peers in-process in RAM until wired to hardware transport.
+      <code>cqnl_vm_esp32_shim/</code> is a non-silicon embedded reference fixture running two peers in-process in RAM until separately verified on hardware.
     </div>
 
-    <h2>Verification Commands</h2>
+    <div class="note">
+      <strong>Crawler expectation:</strong> <code>/llms.txt</code> aids inference-time discovery; it does not force search or AI crawlers to index a route. Direct text/Markdown mirrors return HTTP 200 with <code>X-Content-Type-Options: nosniff</code> (never SPA <code>index.html</code> soft-404 fallbacks).
+    </div>
+
+    <h2>Verification &amp; Release Commands</h2>
     <pre>npm install
 npx tsx --test src/engine/*.test.ts
 npx tsx --test src/engine/boundary_gate.test.ts
+npm run pack:source
+npm run release:verify
 npm run build</pre>
 
     <h2>Boundary Contracts</h2>
@@ -42,13 +51,31 @@ npm run build</pre>
       </tbody>
     </table>
 
-    <h2>Static Artifacts &amp; Indexes</h2>
+    <h2>Nostr Publishing, NIP-94 (kind:1063) &amp; Provenance</h2>
+    <ul>
+      <li><strong>File metadata</strong>: Unsigned templates in <a href="/downloads/nostr-nip94.json"><code>/downloads/nostr-nip94.json</code></a> carry exact <code>url</code>, lowercase <code>m</code> MIME type, byte <code>size</code>, and SHA-256 digests.</li>
+      <li><strong>x / ox parity</strong>: <code>x</code> (served artifact SHA-256) and <code>ox</code> (original pre-upload artifact SHA-256) must match the frozen archive and <a href="/SHA256SUMS.txt"><code>SHA256SUMS.txt</code></a>.</li>
+      <li><strong>Inline media (<code>imeta</code>)</strong>: Aligned with the exact URLs, lowercase MIME types, sizes, and digests referenced in notes or long-form posts.</li>
+      <li><strong>Offline signing only</strong>: Sign events offline (BIP-340) with external key management. Never store <code>nsec</code> or signing secrets in git, CI logs, or client bundles.</li>
+    </ul>
+
+    <h2>Embedded Shim &amp; Release Bundle Scope</h2>
+    <ul>
+      <li><strong>Canonical shim files</strong>: <code>platformio.ini</code>, <code>include/cqnl_vm_t.hpp</code>, <code>include/cqnl_mesh_t.hpp</code>, <code>logic/app.asm</code>, <code>logic/app.lisp</code>, and <code>src/main.cpp</code>.</li>
+      <li><strong>Deduplication rule</strong>: Compare any embedded copy of <code>cqnl_vm_esp32_shim/</code> against its canonical SHA-256 in <a href="/slice-manifest.json"><code>slice-manifest.json</code></a> instead of treating duplicates as independent proofs.</li>
+      <li><strong>Excluded from git &amp; source tarballs</strong>: <code>.aistudio/artifacts/**</code>, <code>dev-dist/</code>, <code>dist/</code>, <code>.verify/</code>, <code>.playwright-cli/</code>, and <code>.env*</code> (except <code>.env.example</code>).</li>
+    </ul>
+
+    <h2>Static Artifacts &amp; Mirrors</h2>
     <ul>
       <li><a href="/"><code>/</code></a> — Studio 5D interactive workspace</li>
-      <li><a href="/llms.txt"><code>/llms.txt</code></a> — Concise agent/LLM index</li>
-      <li><code>slice-manifest.json</code> — Deduplicated SHA-256 manifest mapped to deterministic tests</li>
-      <li><code>SHA256SUMS.txt</code> — Locked checksums for fixtures, docs, and static indexes</li>
-      <li><code>README.md</code>, <code>COAUTHOR.md</code>, <code>CORNERSTONE_5D.md</code>, <code>STUDENT_SELF.md</code></li>
+      <li><a href="/llms.txt"><code>/llms.txt</code></a> — Structured agent/LLM entry map</li>
+      <li><a href="/README.md"><code>/README.md</code></a> — Direct Markdown repository overview</li>
+      <li><a href="/slice-manifest.json"><code>/slice-manifest.json</code></a> — Deduplicated SHA-256 manifest mapped to deterministic tests</li>
+      <li><a href="/SHA256SUMS.txt"><code>/SHA256SUMS.txt</code></a> — Locked checksums for fixtures, docs, release archive, and static assets</li>
+      <li><a href="/downloads/source-release.json"><code>/downloads/source-release.json</code></a> — Clean source tarball metadata</li>
+      <li><a href="/downloads/cqnl-programmers-lab-source.tar.gz"><code>/downloads/cqnl-programmers-lab-source.tar.gz</code></a> — Clean self-hostable source archive</li>
+      <li><a href="/downloads/nostr-nip94.json"><code>/downloads/nostr-nip94.json</code></a> — Unsigned NIP-94 <code>kind:1063</code> templates &amp; <code>imeta</code> tags</li>
     </ul>
   </body>
 </html>

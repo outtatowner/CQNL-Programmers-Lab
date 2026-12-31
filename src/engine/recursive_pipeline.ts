@@ -1,14 +1,16 @@
 /**
- * Recursive Staged Generative Pipeline:
+ * Recursive Staged Generative Pipeline (Custom Team Order & Per-Step Models):
  *
- *   () -> Idea -> UML Draft (1..N) -> UML Critique/Ratify (1..N)
- *      -> UI & Sensors (1..N) -> Lisp & Handlers (1..N) -> 6NF Data (1..N)
- *      -> Visual Verifier /dev/fb (1..N) -> Studio 5D
+ *   () -> Idea -> [User-Ordered Pipeline Step Slots...] -> Studio 5D
  *
- * Each stage executes its own dedicated local Ollama LLM call (optionally
- * repeated for its configured recursive step count), compounding previous
- * outputs and streaming live thinking/output tokens into the progress modal.
- * If Ollama is offline or a stage fails, that stage falls back cleanly to
+ * By default executes:
+ *   UML Draft -> Spec Critique (×2) -> UX Pre Layout -> UI & Sensors
+ *      -> Lisp & Handlers -> UX Post Tidy -> 6NF Data -> Visual Verify (/dev/fb)
+ *
+ * Users can drag-and-drop reorder, duplicate, disable, or add steps to create
+ * back-and-forth expert ratification loops (e.g. UX ↔ UI, Spec Draft ↔ Critique)
+ * and assign a distinct local Ollama model to any individual step.
+ * If Ollama is offline or a stage fails, that slot falls back cleanly to
  * deterministic synthesis so the pipeline always finishes.
  */
 
@@ -20,9 +22,15 @@ import {
   type AiStreamEvent,
 } from './mc5d_ai_client';
 import {
+  DEFAULT_PIPELINE_STEPS,
   DEFAULT_STAGE_STEPS,
+  buildPipelineStepsFromStageSteps,
+  deriveStageStepsFromPipeline,
   loadOllamaConfig,
+  normalizePipelineSteps,
   normalizeStageSteps,
+  type ConfigurableStageKey,
+  type PipelineStepSlot,
   type StageRecursionConfig,
 } from './ollama_config';
 import {
@@ -59,7 +67,9 @@ import {
   applyLlmUxPostTidy,
   applyLlmUxPrePlan,
   buildDeterministicUxPrePlan,
+  buildGridBoardWidgets,
   formatUxPlanSummary,
+  isGridBoardIdea,
   runDeterministicUxPostTidy,
   type UxLayoutPlan,
   type UxPostTidyResult,
@@ -73,6 +83,20 @@ import {
   renderFb1SnapshotDataUrl,
   type VisualVerificationResult,
 } from './visual_fb_verifier';
+import {
+  composePeerContext,
+  createSpecialistBlackboard,
+  markArtifactsProduced,
+  recordHandoff,
+  type SpecialistArtifactKind,
+  type SpecialistBlackboard,
+  type SpecialistHandoff,
+} from './specialist_bus';
+import {
+  appendDebugLog,
+  type PipelineDebugLogEntry,
+  type PipelineDebugLogLevel,
+} from './pipeline_debug_log';
 
 export type PipelineStageId =
   | 'init'
@@ -87,6 +111,10 @@ export type PipelineStageId =
   | 'materialize';
 
 export interface PipelineStageStatus {
+  /** Unique slot ID when executing a custom ordered team roster. */
+  slotId?: string;
+  /** Zero-based position in the executed slot list. */
+  slotIndex?: number;
   stage: PipelineStageId;
   label: string;
   state: 'running' | 'streaming' | 'done' | 'fallback' | 'aborted';
@@ -103,19 +131,25 @@ export interface RecursivePipelineOptions {
   config: Esp32BoardConfig;
   epocPlanet?: EpocPlanet;
   existingModel?: UmlModel;
-  /** Legacy shorthand for uml_critique steps when stageSteps is omitted. */
+  /** Legacy shorthand for uml_critique steps when stageSteps/pipelineSteps are omitted. */
   maxRounds?: number;
-  /** Per-stage recursive step counts (1–5 per stage). */
+  /** Per-stage recursive step counts (used when pipelineSteps is omitted). */
   stageSteps?: Partial<StageRecursionConfig>;
+  /** Custom ordered team roster supporting back-and-forth loops & per-step models. */
+  pipelineSteps?: PipelineStepSlot[];
   /** Optional vision-capable model override for /dev/fb visual verification. */
   visualModel?: string;
   useLlm?: boolean;
   /** Use streaming NDJSON route (/api/mc5d/ai-stream) for live thinking buffer. */
   streamThinking?: boolean;
+  /** Override Ollama settings enableDebugLog flag for this run. */
+  debugLog?: boolean;
   signal?: AbortSignal;
   onProgress?: (status: PipelineStageStatus) => void;
   onStreamEvent?: (stage: PipelineStageId, step: number, evt: AiStreamEvent) => void;
   onThinkingNote?: (stage: PipelineStageId, step: number, text: string) => void;
+  onHandoff?: (handoff: SpecialistHandoff) => void;
+  onDebugLog?: (entry: PipelineDebugLogEntry) => void;
 }
 
 export interface RecursivePipelineResult {
@@ -125,8 +159,12 @@ export interface RecursivePipelineResult {
   uxPlan?: UxLayoutPlan;
   uxTidyReport?: UxPostTidyResult;
   visualReport?: VisualVerificationResult;
+  handoffs: SpecialistHandoff[];
+  debugLogEnabled: boolean;
+  debugLogEntries: PipelineDebugLogEntry[];
   stages: PipelineStageStatus[];
   stageSteps: StageRecursionConfig;
+  pipelineSteps: PipelineStepSlot[];
   usedLlmStages: number;
   modelLabel: string;
   aborted?: boolean;
@@ -137,6 +175,17 @@ export interface SingleRefineResult {
   spec: SpecificationDocument;
   roundLog: SpecRefinementRound;
 }
+
+const DEFAULT_STAGE_DISPLAY: Record<ConfigurableStageKey, string> = {
+  uml_draft: 'UML Draft',
+  uml_critique: 'Spec Critique',
+  ux_pre_layout: 'UX Pre Layout',
+  ui_synthesize: 'UI & Sensors',
+  logic_synthesize: 'Lisp & Handlers',
+  ux_post_tidy: 'UX Post Tidy',
+  data_synthesize: '6NF Data',
+  visual_verify: 'Visual Verify (/dev/fb)',
+};
 
 function makeModelCompactJson(model: UmlModel): string {
   return JSON.stringify({
@@ -158,14 +207,48 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
-function resolveSteps(opts: RecursivePipelineOptions): StageRecursionConfig {
-  const saved = typeof window !== 'undefined' ? loadOllamaConfig().stageSteps : undefined;
-  return normalizeStageSteps({
-    ...DEFAULT_STAGE_STEPS,
-    ...saved,
-    ...(opts.maxRounds !== undefined ? { uml_critique: opts.maxRounds } : {}),
-    ...(opts.stageSteps ?? {}),
-  });
+function resolvePipelinePlan(opts: RecursivePipelineOptions): {
+  activeSlots: PipelineStepSlot[];
+  stageSteps: StageRecursionConfig;
+} {
+  if (opts.pipelineSteps && opts.pipelineSteps.length > 0) {
+    const normalized = normalizePipelineSteps(opts.pipelineSteps);
+    const active = normalized.filter((s) => s.enabled !== false);
+    const effective = active.length > 0 ? active : DEFAULT_PIPELINE_STEPS;
+    return {
+      activeSlots: effective,
+      stageSteps: deriveStageStepsFromPipeline(effective),
+    };
+  }
+
+  if (opts.stageSteps || opts.maxRounds !== undefined) {
+    const steps = normalizeStageSteps({
+      ...DEFAULT_STAGE_STEPS,
+      ...(opts.maxRounds !== undefined ? { uml_critique: opts.maxRounds } : {}),
+      ...(opts.stageSteps ?? {}),
+    });
+    return {
+      activeSlots: buildPipelineStepsFromStageSteps(steps),
+      stageSteps: steps,
+    };
+  }
+
+  const saved = typeof window !== 'undefined' ? loadOllamaConfig() : null;
+  if (saved?.pipelineSteps && saved.pipelineSteps.length > 0) {
+    const normalized = normalizePipelineSteps(saved.pipelineSteps, saved.stageSteps);
+    const active = normalized.filter((s) => s.enabled !== false);
+    const effective = active.length > 0 ? active : DEFAULT_PIPELINE_STEPS;
+    return {
+      activeSlots: effective,
+      stageSteps: deriveStageStepsFromPipeline(effective),
+    };
+  }
+
+  const fallbackSteps = normalizeStageSteps(saved?.stageSteps ?? DEFAULT_STAGE_STEPS);
+  return {
+    activeSlots: buildPipelineStepsFromStageSteps(fallbackSteps),
+    stageSteps: fallbackSteps,
+  };
 }
 
 /**
@@ -180,6 +263,9 @@ export async function runSpecRefinementRound(opts: {
   ideaPrompt?: string;
   roundNumber?: number;
   totalSteps?: number;
+  modelOverride?: string;
+  peerHandoffBlock?: string;
+  peerArtifacts?: Record<string, unknown>;
   useLlm?: boolean;
   streamThinking?: boolean;
   signal?: AbortSignal;
@@ -191,6 +277,9 @@ export async function runSpecRefinementRound(opts: {
     epocPlanet,
     existingSpec,
     ideaPrompt,
+    modelOverride,
+    peerHandoffBlock,
+    peerArtifacts,
     useLlm = true,
     streamThinking = false,
     signal,
@@ -219,10 +308,19 @@ export async function runSpecRefinementRound(opts: {
         totalSteps: opts.totalSteps,
         openQuestions,
         modelJson: makeModelCompactJson(model),
+        ...(peerHandoffBlock ? { peerHandoffBlock } : {}),
+        ...(peerArtifacts ? { peerArtifacts } : {}),
       };
       const resp = streamThinking
-        ? await requestMc5dAiStream('uml_critique', prompt, ctx, { signal, onEvent: onStreamEvent })
-        : await requestMc5dAiAssist('uml_critique', prompt, ctx, { signal });
+        ? await requestMc5dAiStream('uml_critique', prompt, ctx, {
+            signal,
+            modelOverride,
+            onEvent: onStreamEvent,
+          })
+        : await requestMc5dAiAssist('uml_critique', prompt, ctx, {
+            signal,
+            modelOverride,
+          });
       const applied = applyLlmUmlCritique(resp.data, model, compiledBefore, round, resp.model);
       nextModel = applied.model;
       roundLog = applied.roundLog;
@@ -274,8 +372,9 @@ export async function runSpecRefinementRound(opts: {
 }
 
 /**
- * Full end-to-end recursive pipeline with per-stage step counts, live thinking
- * buffer streaming, and a visual verifier LLM pass on HTTP-exposed /dev/fb1.
+ * Full end-to-end recursive pipeline executing the user's custom ordered step
+ * roster (supporting back-and-forth expert loops & per-step model assignment),
+ * live thinking buffer streaming, and a visual verifier LLM pass on HTTP /dev/fb1.
  */
 export async function runRecursiveAppPipeline(
   opts: RecursivePipelineOptions
@@ -291,868 +390,1183 @@ export async function runRecursiveAppPipeline(
     onProgress,
     onStreamEvent,
     onThinkingNote,
+    onHandoff,
+    onDebugLog,
   } = opts;
 
   const savedCfg = typeof window !== 'undefined' ? loadOllamaConfig() : null;
-  const stageSteps = resolveSteps(opts);
+  const debugLogEnabled = opts.debugLog ?? (savedCfg?.enableDebugLog === true);
+  const { activeSlots, stageSteps } = resolvePipelinePlan(opts);
   const visualModelOverride = (opts.visualModel ?? savedCfg?.visualModel ?? '').trim() || undefined;
-  const trimmedIdea = idea.trim() || existingModel?.description || existingModel?.name || 'Interactive ESP32 Sensor App';
+  const trimmedIdea =
+    idea.trim() || existingModel?.description || existingModel?.name || 'Interactive ESP32 Sensor App';
+  const boardGameMode = isGridBoardIdea(trimmedIdea) || isGridBoardIdea(existingModel?.name ?? '');
+
   const stages: PipelineStageStatus[] = [];
+  let debugLogEntries: PipelineDebugLogEntry[] = [];
   let usedLlmStages = 0;
   let lastModelLabel = 'deterministic-fallback';
   let aborted = false;
 
+  const logDebug = (
+    level: PipelineDebugLogLevel,
+    stage: string,
+    message: string,
+    meta?: { slotId?: string; model?: string; detail?: string }
+  ) => {
+    if (!debugLogEnabled) return;
+    debugLogEntries = appendDebugLog(debugLogEntries, level, stage, message, meta);
+    onDebugLog?.(debugLogEntries[debugLogEntries.length - 1]);
+  };
+
+  const formatErr = (err: unknown): string =>
+    err instanceof Error ? err.message : String(err);
+
   const emit = (s: PipelineStageStatus) => {
-    const idx = stages.findIndex((x) => x.stage === s.stage && x.step === s.step && x.round === s.round);
+    const idx = stages.findIndex((x) =>
+      s.slotId && x.slotId
+        ? x.slotId === s.slotId
+        : x.stage === s.stage && x.step === s.step && x.round === s.round
+    );
     if (idx >= 0) stages[idx] = s;
     else stages.push(s);
     onProgress?.(s);
   };
 
   const callStage = async (
-    stage: PipelineStageId,
+    slot: PipelineStepSlot,
+    slotIndex: number,
     step: number,
     totalSteps: number,
     label: string,
-    mode:
-      | 'uml_draft'
-      | 'uml_critique'
-      | 'ux_pre_layout'
-      | 'ui_synthesize'
-      | 'logic_synthesize'
-      | 'ux_post_tidy'
-      | 'data_synthesize'
-      | 'visual_verify',
     prompt: string,
     context: Parameters<typeof requestMc5dAiStream>[2],
     modelOverride?: string
   ) => {
     const t0 = Date.now();
+    const activeModel = modelOverride ?? savedCfg?.model;
+    logDebug('info', slot.stage, `Requesting LLM pass ${step}/${totalSteps}`, {
+      slotId: slot.id,
+      model: activeModel,
+      detail: prompt.slice(0, 200),
+    });
     if (streamThinking) {
-      return requestMc5dAiStream(mode, prompt, context, {
+      let tokenBuf = '';
+      const resp = await requestMc5dAiStream(slot.stage, prompt, context, {
         signal,
         modelOverride,
         enableThinking: savedCfg?.enableThinkingStream !== false,
         onEvent: (evt) => {
-          onStreamEvent?.(stage, step, evt);
+          onStreamEvent?.(slot.stage, step, evt);
+          if (evt.type === 'token') {
+            tokenBuf += evt.text;
+          }
           if (evt.type === 'thinking' || evt.type === 'token') {
             emit({
-              stage,
+              slotId: slot.id,
+              slotIndex,
+              stage: slot.stage,
               label,
               state: 'streaming',
               step,
               totalSteps,
-              round: stage === 'uml_critique' ? step : undefined,
-              model: modelOverride ?? savedCfg?.model,
+              round: slot.stage === 'uml_critique' ? step : undefined,
+              model: activeModel,
               detail:
                 evt.type === 'thinking'
-                  ? `Thinking locally on step ${step}/${totalSteps}…`
+                  ? `Thinking locally on pass ${step}/${totalSteps}…`
                   : `Streaming JSON output (${step}/${totalSteps})…`,
               durationMs: Date.now() - t0,
             });
           }
         },
       });
+      logDebug('out', slot.stage, `LLM stream completed in ${Date.now() - t0}ms`, {
+        slotId: slot.id,
+        model: resp.model,
+        detail: (tokenBuf || JSON.stringify(resp.data ?? {})).slice(0, 500),
+      });
+      return resp;
     }
-    return requestMc5dAiAssist(mode, prompt, context, { signal, modelOverride });
+    const resp = await requestMc5dAiAssist(slot.stage, prompt, context, { signal, modelOverride });
+    logDebug('out', slot.stage, `LLM response received in ${Date.now() - t0}ms`, {
+      slotId: slot.id,
+      model: resp.model,
+      detail: JSON.stringify(resp.data ?? {}).slice(0, 500),
+    });
+    return resp;
   };
 
+  // Pre-compute per-stage occurrence totals for clean (k/N) badges
+  const totalByStage: Partial<Record<ConfigurableStageKey, number>> = {};
+  for (const s of activeSlots) {
+    totalByStage[s.stage] = (totalByStage[s.stage] ?? 0) + 1;
+  }
+  const seenByStage: Partial<Record<ConfigurableStageKey, number>> = {};
+
   // Stage 0: () preset anchor
+  const initDetail = `Anchored to ${config.chip ?? 'esp32_s3'} · ${config.profile} · ${activeSlots.length} custom step(s)${boardGameMode ? ' · 3×3 board detected' : ''}`;
   emit({
+    slotId: '__init__',
+    slotIndex: -1,
     stage: 'init',
     label: '() Preset',
     state: 'done',
     step: 1,
     totalSteps: 1,
-    detail: `Anchored to ${config.chip ?? 'esp32_s3'} · ${config.profile} · steps ${stageSteps.uml_draft}/${stageSteps.uml_critique}/${stageSteps.ux_pre_layout}/${stageSteps.ui_synthesize}/${stageSteps.logic_synthesize}/${stageSteps.ux_post_tidy}/${stageSteps.data_synthesize}/${stageSteps.visual_verify}`,
+    detail: initDetail,
+  });
+  logDebug('info', 'init', initDetail, {
+    slotId: '__init__',
+    detail: `Team: ${activeSlots.map((s) => (s.model ? `${s.stage}(${s.model})` : s.stage)).join(' -> ')}`,
   });
 
-  // Stage 1: UML Draft (1..stageSteps.uml_draft)
-  const baselineModel =
+  // Shared mutable state carried across ANY custom ordered / looping specialist sequence
+  let currentModel: UmlModel =
     existingModel && existingModel.classes.length > 0
       ? existingModel
       : synthesizeUmlDraftFromIdea(trimmedIdea, config);
-  let currentModel = baselineModel;
   let draftSource: 'llm' | 'fallback' = 'fallback';
-
-  for (let step = 1; step <= stageSteps.uml_draft; step += 1) {
-    if (signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    const t0 = Date.now();
-    emit({
-      stage: 'uml_draft',
-      label: stageSteps.uml_draft > 1 ? `UML Draft (${step}/${stageSteps.uml_draft})` : 'UML Draft',
-      state: 'running',
-      step,
-      totalSteps: stageSteps.uml_draft,
-      detail:
-        step === 1
-          ? 'Drafting classes, states, invariants, and Datum/Factum/Qualia stories…'
-          : `Refining UML draft pass ${step}/${stageSteps.uml_draft} from previous structure…`,
-    });
-
-    if (useLlm) {
-      try {
-        const resp = await callStage(
-          'uml_draft',
-          step,
-          stageSteps.uml_draft,
-          stageSteps.uml_draft > 1 ? `UML Draft (${step}/${stageSteps.uml_draft})` : 'UML Draft',
-          'uml_draft',
-          step === 1
-            ? `Design an executable UML 2.x model with classes, relations, state transitions, Corriveau invariants, and humanist user stories (datum, factum, qualia) for: "${trimmedIdea}".`
-            : `Deepen and refine pass ${step}/${stageSteps.uml_draft} of the UML model for "${trimmedIdea}". Improve state completeness, class responsibilities, and datum/factum/qualia clarity.`,
-          {
-            appName: currentModel.name,
-            chip: config.chip,
-            profile: config.profile,
-            step,
-            totalSteps: stageSteps.uml_draft,
-            priorOutput: step > 1 ? makeModelCompactJson(currentModel) : undefined,
-            epocSummary: epocPlanet
-              ? `${epocPlanet.specialists.filter((s) => s.enabled).length} EPOC specialists active`
-              : 'default single-lane ()',
-          }
-        );
-        currentModel = applyLlmUmlDraft(resp.data, currentModel);
-        draftSource = 'llm';
-        usedLlmStages += 1;
-        lastModelLabel = resp.model;
-        emit({
-          stage: 'uml_draft',
-          label: stageSteps.uml_draft > 1 ? `UML Draft (${step}/${stageSteps.uml_draft})` : 'UML Draft',
-          state: 'done',
-          step,
-          totalSteps: stageSteps.uml_draft,
-          model: resp.model,
-          durationMs: Date.now() - t0,
-          detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories via ${resp.model}`,
-        });
-      } catch (err) {
-        if (isAbortError(err, signal)) {
-          aborted = true;
-          emit({
-            stage: 'uml_draft',
-            label: 'UML Draft',
-            state: 'aborted',
-            step,
-            totalSteps: stageSteps.uml_draft,
-            detail: 'Stopped by user; keeping current draft.',
-          });
-          break;
-        }
-        onThinkingNote?.(
-          'uml_draft',
-          step,
-          `[fallback] Ollama unavailable or returned invalid JSON — using deterministic qualia draft (${currentModel.classes.length} classes).`
-        );
-        emit({
-          stage: 'uml_draft',
-          label: stageSteps.uml_draft > 1 ? `UML Draft (${step}/${stageSteps.uml_draft})` : 'UML Draft',
-          state: 'fallback',
-          step,
-          totalSteps: stageSteps.uml_draft,
-          durationMs: Date.now() - t0,
-          detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (deterministic qualia draft)`,
-        });
-        break;
-      }
-    } else {
-      onThinkingNote?.('uml_draft', step, `[offline] Synthesized deterministic UML model "${currentModel.name}".`);
-      emit({
-        stage: 'uml_draft',
-        label: stageSteps.uml_draft > 1 ? `UML Draft (${step}/${stageSteps.uml_draft})` : 'UML Draft',
-        state: 'fallback',
-        step,
-        totalSteps: stageSteps.uml_draft,
-        durationMs: Date.now() - t0,
-        detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (offline draft)`,
-      });
-    }
-  }
-
   let compiled = compileUmlToScheme(currentModel, config);
   let spec = buildSpecificationDocument(currentModel, compiled, config, {
     ideaPrompt: trimmedIdea,
     epocPlanet,
     rounds: [],
   });
+  let baseBundle = materializeUmlToStudio5d(currentModel, config);
+  let aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
+  let fallbackBundle = synthesizeFallbackFromStories(currentModel, baseBundle, aggregated, config);
+  let specDigest = buildSpecGroundingDigest(spec);
 
-  // Stage 2: Recursive UML Critique / Refinement loop (1..stageSteps.uml_critique)
-  for (let round = 1; round <= stageSteps.uml_critique && !aborted; round += 1) {
-    if (signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    const t0 = Date.now();
-    const label = `Spec Critique (${round}/${stageSteps.uml_critique})`;
-    emit({
-      stage: 'uml_critique',
-      label,
-      state: 'running',
-      round,
-      step: round,
-      totalSteps: stageSteps.uml_critique,
-      detail: `Re-engaging ${draftSource === 'llm' ? 'LLM' : 'refiner'} to audit invariants, edge states, and qualia splits…`,
-    });
+  const ensureBoardWidgets = (widgets: QtCanvasWidget[]): QtCanvasWidget[] => {
+    if (!boardGameMode) return widgets;
+    const buttonCount = widgets.filter((w) => w.qtClass === 'QPushButton').length;
+    if (widgets.length >= 9 && buttonCount >= 9) return widgets;
+    return buildGridBoardWidgets(config, `${currentModel.name} ${trimmedIdea}`);
+  };
 
-    try {
-      const refined = await runSpecRefinementRound({
-        model: currentModel,
-        config,
-        epocPlanet,
-        existingSpec: spec,
-        ideaPrompt: trimmedIdea,
-        roundNumber: round,
-        totalSteps: stageSteps.uml_critique,
-        useLlm,
-        streamThinking,
-        signal,
-        onStreamEvent: (evt) => {
-          onStreamEvent?.('uml_critique', round, evt);
-          if (evt.type === 'thinking' || evt.type === 'token') {
-            emit({
-              stage: 'uml_critique',
-              label,
-              state: 'streaming',
-              round,
-              step: round,
-              totalSteps: stageSteps.uml_critique,
-              detail: evt.type === 'thinking' ? `Auditing invariants (round ${round})…` : `Streaming critique JSON…`,
-              durationMs: Date.now() - t0,
-            });
-          }
-        },
-      });
-      currentModel = refined.model;
-      spec = refined.spec;
-
-      if (refined.roundLog.source === 'llm') {
-        usedLlmStages += 1;
-        if (refined.roundLog.model) lastModelLabel = refined.roundLog.model;
-      } else {
-        onThinkingNote?.('uml_critique', round, `[fallback] ${refined.roundLog.summary}`);
-      }
-
-      emit({
-        stage: 'uml_critique',
-        label,
-        state: refined.roundLog.source === 'llm' ? 'done' : 'fallback',
-        round,
-        step: round,
-        totalSteps: stageSteps.uml_critique,
-        model: refined.roundLog.model,
-        durationMs: Date.now() - t0,
-        detail: `Score ${spec.ratificationScore}% ${spec.ratified ? '· RATIFIED' : '· refining'}`,
-      });
-
-      if (spec.ratified && stageSteps.uml_critique <= 2) break;
-    } catch (err) {
-      if (isAbortError(err, signal)) {
-        aborted = true;
-        emit({ stage: 'uml_critique', label, state: 'aborted', round, step: round, totalSteps: stageSteps.uml_critique, detail: 'Stopped by user.' });
-        break;
-      }
-    }
-  }
-
-  // Build deterministic base bundle from current UML model & stories
-  const baseBundle = materializeUmlToStudio5d(currentModel, config);
-  const aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
-  const fallbackBundle = synthesizeFallbackFromStories(currentModel, baseBundle, aggregated, config);
-  const specDigest = buildSpecGroundingDigest(spec);
-
-  // Stage 2.5: Designer/UX Expert Pre-Layout (runs BEFORE UI & Sensors)
   let uxPlan: UxLayoutPlan = buildDeterministicUxPrePlan(
     config,
     currentModel.name || trimmedIdea,
-    fallbackBundle.widgets
+    ensureBoardWidgets(fallbackBundle.widgets)
   );
-  for (let step = 1; step <= stageSteps.ux_pre_layout && !aborted; step += 1) {
+  let uxPlanSummary = formatUxPlanSummary(uxPlan);
+  let finalWidgets: QtCanvasWidget[] = ensureBoardWidgets(fallbackBundle.widgets);
+  let finalLispLoop = fallbackBundle.lispCode;
+  let finalHandlers: QtLispHandler[] = fallbackBundle.handlers ?? [];
+  let uxTidyReport: UxPostTidyResult | undefined;
+  let finalAtoms: NormalizedAtom6nf[] = fallbackBundle.atoms6nf ?? [];
+  let visualReport: VisualVerificationResult | undefined;
+
+  const refreshSpecGrounding = () => {
+    compiled = compileUmlToScheme(currentModel, config);
+    spec = buildSpecificationDocument(currentModel, compiled, config, {
+      ideaPrompt: trimmedIdea,
+      epocPlanet,
+      rounds: spec.rounds,
+      version: spec.version,
+      previousId: spec.id,
+    });
+    baseBundle = materializeUmlToStudio5d(currentModel, config);
+    aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
+    fallbackBundle = synthesizeFallbackFromStories(currentModel, baseBundle, aggregated, config);
+    specDigest = buildSpecGroundingDigest(spec);
+  };
+
+  // Track whether any downstream model edits already ran so refreshing UML keeps them
+  let uiCustomized = false;
+  let logicCustomized = false;
+  let dataCustomized = false;
+
+  // Dedicated 8×7 specialist blackboard & handoff tracker
+  const board: SpecialistBlackboard = createSpecialistBlackboard(trimmedIdea, config);
+  const syncBoard = () => {
+    board.umlModel = currentModel;
+    board.spec = spec;
+    board.specDigest = specDigest;
+    board.uxPlan = uxPlan;
+    board.widgets = finalWidgets;
+    board.lispLoop = finalLispLoop;
+    board.handlers = finalHandlers;
+    board.uxTidyReport = uxTidyReport;
+    board.atoms6nf = finalAtoms;
+    board.visualReport = visualReport;
+  };
+  syncBoard();
+
+  let lastProducer: ConfigurableStageKey | 'init' = 'init';
+  const emitHandoff = (
+    from: ConfigurableStageKey | 'init',
+    to: ConfigurableStageKey | 'materialize',
+    artifacts: SpecialistArtifactKind[],
+    summary: string,
+    slotId?: string
+  ) => {
+    const h = recordHandoff(board, from, to, artifacts, summary, slotId);
+    onHandoff?.(h);
+    logDebug('info', to, `Handoff #${h.seq}: ${from} -> ${to}`, {
+      slotId,
+      detail: `artifacts=[${artifacts.join(', ')}] · ${summary}`,
+    });
+  };
+
+  // Execute every enabled specialist slot in the user's exact custom order
+  for (let slotIndex = 0; slotIndex < activeSlots.length && !aborted; slotIndex += 1) {
     if (signal?.aborted) {
       aborted = true;
+      logDebug('error', 'pipeline', 'Pipeline aborted by caller signal before slot start.');
       break;
     }
-    const t0 = Date.now();
-    const label =
-      stageSteps.ux_pre_layout > 1 ? `UX Pre Layout (${step}/${stageSteps.ux_pre_layout})` : 'UX Pre Layout';
-    emit({
-      stage: 'ux_pre_layout',
-      label,
-      state: 'running',
-      step,
-      totalSteps: stageSteps.ux_pre_layout,
-      detail: 'Planning visual hierarchy, safe margins, touch targets & element zones…',
-    });
 
-    if (useLlm) {
-      try {
-        const preResp = await callStage(
-          'ux_pre_layout',
-          step,
-          stageSteps.ux_pre_layout,
-          label,
-          'ux_pre_layout',
-          step === 1
-            ? `Define the Designer/UX layout blueprint (theme, density, zones, safe margins, touch targets, and ordered Qt<T> elements) for "${currentModel.name}" before UI & Sensors synthesis.`
-            : `Refine UX layout plan pass ${step}/${stageSteps.ux_pre_layout} for "${currentModel.name}" to improve clarity, touch ergonomics, and sensor grouping.`,
-          {
-            appName: currentModel.name,
-            chip: config.chip,
-            profile: config.profile,
-            specDigest,
-            widgets: fallbackBundle.widgets,
-            uxPlanJson: formatUxPlanSummary(uxPlan),
-            step,
-            totalSteps: stageSteps.ux_pre_layout,
-          }
-        );
-        uxPlan = applyLlmUxPrePlan(preResp.data, uxPlan, preResp.model);
-        usedLlmStages += 1;
-        lastModelLabel = preResp.model;
-        emit({
-          stage: 'ux_pre_layout',
-          label,
-          state: 'done',
-          step,
-          totalSteps: stageSteps.ux_pre_layout,
-          model: preResp.model,
-          durationMs: Date.now() - t0,
-          detail: `${uxPlan.theme} · ${uxPlan.zones.length} zones · ${uxPlan.elements.length} elements via ${preResp.model}`,
-        });
-      } catch (err) {
-        if (isAbortError(err, signal)) {
-          aborted = true;
-          emit({ stage: 'ux_pre_layout', label, state: 'aborted', step, totalSteps: stageSteps.ux_pre_layout, detail: 'Stopped by user.' });
-          break;
-        }
-        onThinkingNote?.('ux_pre_layout', step, `[fallback] ${uxPlan.rationale}`);
-        emit({
-          stage: 'ux_pre_layout',
-          label,
-          state: 'fallback',
-          step,
-          totalSteps: stageSteps.ux_pre_layout,
-          durationMs: Date.now() - t0,
-          detail: `${uxPlan.theme} · ${uxPlan.density} · ${uxPlan.minTouchHeight}px touch (deterministic UX plan)`,
-        });
-        break;
-      }
-    } else {
-      onThinkingNote?.('ux_pre_layout', step, `[offline] ${uxPlan.rationale}`);
+    const slot = activeSlots[slotIndex];
+    const step = (seenByStage[slot.stage] ?? 0) + 1;
+    seenByStage[slot.stage] = step;
+    const totalSteps = totalByStage[slot.stage] ?? 1;
+    const baseLabel = slot.label?.trim() || DEFAULT_STAGE_DISPLAY[slot.stage];
+    const label = totalSteps > 1 && !slot.label?.trim() ? `${baseLabel} (${step}/${totalSteps})` : baseLabel;
+    const stepModel =
+      slot.model?.trim() ||
+      (slot.stage === 'visual_verify' ? visualModelOverride : undefined);
+    const activeDisplayModel = stepModel ?? savedCfg?.model;
+    const t0 = Date.now();
+
+    syncBoard();
+    const peerCtx = composePeerContext(slot.stage, board);
+    const incomingArtifacts = Array.from(
+      new Set(peerCtx.activePeers.flatMap((p) => p.artifacts))
+    );
+    emitHandoff(
+      lastProducer,
+      slot.stage,
+      incomingArtifacts,
+      peerCtx.activePeers.length > 0
+        ? `Received context from ${peerCtx.activePeers.map((p) => p.from).join(', ')}`
+        : 'Lead pass bootstrapping from user idea & board config',
+      slot.id
+    );
+
+    if (slot.stage === 'uml_draft') {
       emit({
-        stage: 'ux_pre_layout',
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
         label,
-        state: 'fallback',
+        state: 'running',
         step,
-        totalSteps: stageSteps.ux_pre_layout,
-        durationMs: Date.now() - t0,
-        detail: `${uxPlan.theme} · ${uxPlan.density} · ${uxPlan.zones.length} zones`,
-      });
-    }
-  }
-  const uxPlanSummary = formatUxPlanSummary(uxPlan);
-
-  // Stage 3: UI & Sensor synthesis (1..stageSteps.ui_synthesize)
-  let finalWidgets: QtCanvasWidget[] = fallbackBundle.widgets;
-  for (let step = 1; step <= stageSteps.ui_synthesize && !aborted; step += 1) {
-    if (signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    const t0 = Date.now();
-    const label = stageSteps.ui_synthesize > 1 ? `UI & Sensors (${step}/${stageSteps.ui_synthesize})` : 'UI & Sensors';
-    emit({
-      stage: 'ui_synthesize',
-      label,
-      state: 'running',
-      step,
-      totalSteps: stageSteps.ui_synthesize,
-      detail: 'Synthesizing Qt<T> layout and native sensor/actuator bindings from UX plan & Spec…',
-    });
-
-    if (useLlm) {
-      try {
-        const uiResp = await callStage(
-          'ui_synthesize',
-          step,
-          stageSteps.ui_synthesize,
-          label,
-          'ui_synthesize',
+        totalSteps,
+        model: activeDisplayModel,
+        detail:
           step === 1
-            ? `Generate Qt<T> widgets and valid CQNL native partId sensor/actuator bindings for "${currentModel.name}" following the Designer/UX Pre-Layout plan and Specification Document.`
-            : `Refine pass ${step}/${stageSteps.ui_synthesize}: improve spacing, avoid overlap, honor round/rect bezel bounds, and verify partId bindings for "${currentModel.name}".`,
-          {
-            appName: currentModel.name,
-            chip: config.chip,
-            profile: config.profile,
-            widgets: finalWidgets,
-            specDigest,
-            uxPlanJson: uxPlanSummary,
+            ? 'Drafting classes, states, invariants, and Datum/Factum/Qualia stories…'
+            : `Revising UML draft pass ${step}/${totalSteps} from current spec & feedback…`,
+      });
+
+      if (useLlm) {
+        try {
+          const resp = await callStage(
+            slot,
+            slotIndex,
             step,
-            totalSteps: stageSteps.ui_synthesize,
-            priorOutput: JSON.stringify(finalWidgets.map((w) => ({ id: w.id, qtClass: w.qtClass, label: w.label, x: w.x, y: w.y, w: w.w, h: w.h, partId: w.partId }))).slice(0, 1200),
+            totalSteps,
+            label,
+            step === 1
+              ? `Design an executable UML 2.x model with classes, relations, state transitions, Corriveau invariants, and humanist user stories (datum, factum, qualia) for: "${trimmedIdea}".`
+              : `Deepen and refine pass ${step}/${totalSteps} of the UML model for "${trimmedIdea}". Improve state completeness, class responsibilities, and datum/factum/qualia clarity based on prior critique.`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              step,
+              totalSteps,
+              specDigest: step > 1 || peerCtx.activePeers.length > 0 ? specDigest : undefined,
+              priorOutput: step > 1 ? makeModelCompactJson(currentModel) : undefined,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              epocSummary: epocPlanet
+                ? `${epocPlanet.specialists.filter((s) => s.enabled).length} EPOC specialists active`
+                : 'default single-lane ()',
+            },
+            stepModel
+          );
+          currentModel = applyLlmUmlDraft(resp.data, currentModel);
+          refreshSpecGrounding();
+          if (!uiCustomized) finalWidgets = ensureBoardWidgets(fallbackBundle.widgets);
+          if (!logicCustomized) {
+            finalLispLoop = fallbackBundle.lispCode;
+            finalHandlers = fallbackBundle.handlers ?? [];
           }
-        );
-        const norm = normalizeAiAppBundle(uiResp.data, config.profile);
-        if (norm.widgets.length > 0) finalWidgets = norm.widgets;
-        usedLlmStages += 1;
-        lastModelLabel = uiResp.model;
+          if (!dataCustomized) finalAtoms = fallbackBundle.atoms6nf ?? [];
+          draftSource = 'llm';
+          usedLlmStages += 1;
+          lastModelLabel = resp.model;
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: resp.model,
+            durationMs: Date.now() - t0,
+            detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories via ${resp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            logDebug('error', slot.stage, 'Aborted by user during UML draft.', { slotId: slot.id, model: activeDisplayModel });
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user; keeping current draft.' });
+            break;
+          }
+          logDebug('error', slot.stage, `LLM failed; using deterministic draft: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.(
+            slot.stage,
+            step,
+            `[fallback] Ollama unavailable or returned invalid JSON — using deterministic qualia draft (${currentModel.classes.length} classes).`
+          );
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (deterministic draft)`,
+          });
+        }
+      } else {
+        logDebug('out', slot.stage, `Offline deterministic UML draft "${currentModel.name}" (${currentModel.classes.length} classes).`, { slotId: slot.id });
+        onThinkingNote?.(slot.stage, step, `[offline] Synthesized deterministic UML model "${currentModel.name}".`);
         emit({
-          stage: 'ui_synthesize',
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
           label,
-          state: 'done',
+          state: 'fallback',
           step,
-          totalSteps: stageSteps.ui_synthesize,
-          model: uiResp.model,
+          totalSteps,
           durationMs: Date.now() - t0,
-          detail: `${finalWidgets.length} widgets bound via ${uiResp.model}`,
+          detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (offline draft)`,
+        });
+      }
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['uml_model', 'spec_digest']);
+      lastProducer = slot.stage;
+      continue;
+    }
+
+    if (slot.stage === 'uml_critique') {
+      emit({
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
+        label,
+        state: 'running',
+        round: step,
+        step,
+        totalSteps,
+        model: activeDisplayModel,
+        detail: `Re-engaging ${draftSource === 'llm' ? 'LLM' : 'refiner'} to audit invariants, edge states, and qualia splits…`,
+      });
+
+      try {
+        const refined = await runSpecRefinementRound({
+          model: currentModel,
+          config,
+          epocPlanet,
+          existingSpec: spec,
+          ideaPrompt: trimmedIdea,
+          roundNumber: spec.rounds.length + 1,
+          totalSteps,
+          modelOverride: stepModel,
+          peerHandoffBlock: peerCtx.promptBlock,
+          peerArtifacts: peerCtx.structured,
+          useLlm,
+          streamThinking,
+          signal,
+          onStreamEvent: (evt) => {
+            onStreamEvent?.('uml_critique', step, evt);
+            if (evt.type === 'thinking' || evt.type === 'token') {
+              emit({
+                slotId: slot.id,
+                slotIndex,
+                stage: slot.stage,
+                label,
+                state: 'streaming',
+                round: step,
+                step,
+                totalSteps,
+                model: activeDisplayModel,
+                detail: evt.type === 'thinking' ? `Auditing invariants (pass ${step})…` : 'Streaming critique JSON…',
+                durationMs: Date.now() - t0,
+              });
+            }
+          },
+        });
+        currentModel = refined.model;
+        spec = refined.spec;
+        compiled = compileUmlToScheme(currentModel, config);
+        baseBundle = materializeUmlToStudio5d(currentModel, config);
+        aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
+        fallbackBundle = synthesizeFallbackFromStories(currentModel, baseBundle, aggregated, config);
+        specDigest = buildSpecGroundingDigest(spec);
+        if (!uiCustomized) finalWidgets = ensureBoardWidgets(fallbackBundle.widgets);
+
+        board.critiqueNotes = {
+          score: spec.ratificationScore,
+          ratified: refined.roundLog.ratified,
+          summary: refined.roundLog.summary,
+          openQuestions: refined.roundLog.openQuestions ?? [],
+          resolvedIssues: refined.roundLog.resolvedIssues ?? [],
+        };
+
+        if (refined.roundLog.source === 'llm') {
+          usedLlmStages += 1;
+          if (refined.roundLog.model) lastModelLabel = refined.roundLog.model;
+          logDebug('out', slot.stage, `Critique round ${step}: score ${spec.ratificationScore}% (${refined.roundLog.ratified ? 'ratified' : 'open'})`, {
+            slotId: slot.id,
+            model: refined.roundLog.model ?? activeDisplayModel,
+            detail: refined.roundLog.summary,
+          });
+        } else {
+          if (useLlm) {
+            logDebug('error', slot.stage, `Critique LLM unavailable; deterministic refiner used.`, {
+              slotId: slot.id,
+              model: activeDisplayModel,
+              detail: refined.roundLog.summary,
+            });
+          } else {
+            logDebug('out', slot.stage, `Offline critique round ${step}: score ${spec.ratificationScore}%`, {
+              slotId: slot.id,
+              detail: refined.roundLog.summary,
+            });
+          }
+          onThinkingNote?.('uml_critique', step, `[fallback] ${refined.roundLog.summary}`);
+        }
+
+        emit({
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
+          label,
+          state: refined.roundLog.source === 'llm' ? 'done' : 'fallback',
+          round: step,
+          step,
+          totalSteps,
+          model: refined.roundLog.model ?? activeDisplayModel,
+          durationMs: Date.now() - t0,
+          detail: `Score ${spec.ratificationScore}% ${spec.ratified ? '· RATIFIED' : '· refining'}`,
         });
       } catch (err) {
         if (isAbortError(err, signal)) {
           aborted = true;
-          emit({ stage: 'ui_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.ui_synthesize, detail: 'Stopped by user.' });
+          logDebug('error', slot.stage, 'Aborted by user during Spec Critique.', { slotId: slot.id, model: activeDisplayModel });
+          emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', round: step, step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
           break;
         }
-        onThinkingNote?.('ui_synthesize', step, `[fallback] Kept ${finalWidgets.length} Spec-synthesized Qt<T> widgets.`);
+        logDebug('error', slot.stage, `Spec Critique error: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+      }
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['uml_model', 'spec_digest', 'critique_notes']);
+      lastProducer = slot.stage;
+      continue;
+    }
+
+    if (slot.stage === 'ux_pre_layout') {
+      uxPlan = buildDeterministicUxPrePlan(
+        config,
+        `${currentModel.name} ${trimmedIdea}`,
+        finalWidgets
+      );
+      uxPlanSummary = formatUxPlanSummary(uxPlan);
+
+      emit({
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
+        label,
+        state: 'running',
+        step,
+        totalSteps,
+        model: activeDisplayModel,
+        detail: 'Planning visual hierarchy, safe margins, touch targets & element zones…',
+      });
+
+      if (useLlm) {
+        try {
+          const preResp = await callStage(
+            slot,
+            slotIndex,
+            step,
+            totalSteps,
+            label,
+            step === 1
+              ? `Define the Designer/UX layout blueprint (theme, density, zones, safe margins, touch targets, and ordered Qt<T> elements) for "${currentModel.name}" (${trimmedIdea}).`
+              : `Refine UX layout plan pass ${step}/${totalSteps} for "${currentModel.name}" to improve clarity, touch ergonomics, and sensor/button grouping.`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              specDigest,
+              widgets: finalWidgets,
+              uxPlanJson: uxPlanSummary,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              step,
+              totalSteps,
+            },
+            stepModel
+          );
+          uxPlan = applyLlmUxPrePlan(preResp.data, uxPlan, preResp.model);
+          uxPlanSummary = formatUxPlanSummary(uxPlan);
+          usedLlmStages += 1;
+          lastModelLabel = preResp.model;
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: preResp.model,
+            durationMs: Date.now() - t0,
+            detail: `${uxPlan.theme} · ${uxPlan.zones.length} zones · ${uxPlan.elements.length} elements via ${preResp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            logDebug('error', slot.stage, 'Aborted by user during UX Pre Layout.', { slotId: slot.id, model: activeDisplayModel });
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
+            break;
+          }
+          logDebug('error', slot.stage, `UX Pre Layout LLM failed; using deterministic plan: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.('ux_pre_layout', step, `[fallback] ${uxPlan.rationale}`);
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: `${uxPlan.theme} · ${uxPlan.density} · ${uxPlan.minTouchHeight}px touch (deterministic UX plan)`,
+          });
+        }
+      } else {
+        logDebug('out', slot.stage, `Offline deterministic UX plan (${uxPlan.theme}/${uxPlan.density}, ${uxPlan.elements.length} elements).`, { slotId: slot.id });
+        onThinkingNote?.('ux_pre_layout', step, `[offline] ${uxPlan.rationale}`);
         emit({
-          stage: 'ui_synthesize',
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
           label,
           state: 'fallback',
           step,
-          totalSteps: stageSteps.ui_synthesize,
+          totalSteps,
+          durationMs: Date.now() - t0,
+          detail: `${uxPlan.theme} · ${uxPlan.density} · ${uxPlan.zones.length} zones`,
+        });
+      }
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['ux_plan']);
+      lastProducer = slot.stage;
+      continue;
+    }
+
+    if (slot.stage === 'ui_synthesize') {
+      emit({
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
+        label,
+        state: 'running',
+        step,
+        totalSteps,
+        model: activeDisplayModel,
+        detail: 'Synthesizing Qt<T> layout and native sensor/actuator bindings from UX plan & Spec…',
+      });
+
+      if (useLlm) {
+        try {
+          const uiResp = await callStage(
+            slot,
+            slotIndex,
+            step,
+            totalSteps,
+            label,
+            step === 1
+              ? `Generate Qt<T> widgets and valid CQNL native partId sensor/actuator bindings for "${currentModel.name}" (${trimmedIdea}) following the Designer/UX Pre-Layout plan and Specification Document.`
+              : `Refine pass ${step}/${totalSteps}: improve spacing, ensure every required grid cell / label / button is visible, avoid overlap, honor bezel bounds, and verify partId bindings for "${currentModel.name}".`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              widgets: finalWidgets,
+              specDigest,
+              uxPlanJson: uxPlanSummary,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              step,
+              totalSteps,
+              priorOutput: JSON.stringify(
+                finalWidgets.map((w) => ({
+                  id: w.id,
+                  qtClass: w.qtClass,
+                  label: w.label,
+                  x: w.x,
+                  y: w.y,
+                  w: w.w,
+                  h: w.h,
+                  partId: w.partId,
+                }))
+              ).slice(0, 1400),
+            },
+            stepModel
+          );
+          const norm = normalizeAiAppBundle(uiResp.data, config.profile);
+          if (norm.widgets.length > 0) {
+            if (
+              boardGameMode &&
+              norm.widgets.filter((w) => w.qtClass === 'QPushButton').length < 9
+            ) {
+              // Small local models occasionally omit the 3x3 board buttons — keep the guaranteed grid!
+              finalWidgets = ensureBoardWidgets(finalWidgets);
+              logDebug('info', 'ui_synthesize', `Board guard preserved 3x3 grid (${finalWidgets.length} widgets); LLM returned ${norm.widgets.length}.`, { slotId: slot.id, model: uiResp.model });
+              onThinkingNote?.(
+                'ui_synthesize',
+                step,
+                `[guard] ${uiResp.model} returned only ${norm.widgets.length} widget(s) without a 3×3 button grid — preserved complete 3×3 board layout.`
+              );
+            } else {
+              finalWidgets = norm.widgets;
+              uiCustomized = true;
+            }
+          }
+          usedLlmStages += 1;
+          lastModelLabel = uiResp.model;
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: uiResp.model,
+            durationMs: Date.now() - t0,
+            detail: `${finalWidgets.length} widgets bound via ${uiResp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            logDebug('error', slot.stage, 'Aborted by user during UI synthesis.', { slotId: slot.id, model: activeDisplayModel });
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
+            break;
+          }
+          logDebug('error', slot.stage, `UI LLM failed; kept Spec-synthesized widgets: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.('ui_synthesize', step, `[fallback] Kept ${finalWidgets.length} Spec-synthesized Qt<T> widgets.`);
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: `${finalWidgets.length} widgets synthesized from Spec bindings`,
+          });
+        }
+      } else {
+        finalWidgets = ensureBoardWidgets(finalWidgets);
+        logDebug('out', slot.stage, `Offline UI synthesis bound ${finalWidgets.length} widgets.`, { slotId: slot.id });
+        onThinkingNote?.('ui_synthesize', step, `[offline] Bound ${finalWidgets.length} widgets from Spec matrix.`);
+        emit({
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
+          label,
+          state: 'fallback',
+          step,
+          totalSteps,
           durationMs: Date.now() - t0,
           detail: `${finalWidgets.length} widgets synthesized from Spec bindings`,
         });
-        break;
       }
-    } else {
-      onThinkingNote?.('ui_synthesize', step, `[offline] Bound ${finalWidgets.length} widgets from Spec matrix.`);
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['widgets']);
+      lastProducer = slot.stage;
+      continue;
+    }
+
+    if (slot.stage === 'logic_synthesize') {
       emit({
-        stage: 'ui_synthesize',
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
         label,
-        state: 'fallback',
+        state: 'running',
         step,
-        totalSteps: stageSteps.ui_synthesize,
-        durationMs: Date.now() - t0,
-        detail: `${finalWidgets.length} widgets synthesized from Spec bindings`,
+        totalSteps,
+        model: activeDisplayModel,
+        detail: 'Compounding Spec + UI into runnable CQNL Lisp loop and handlers…',
       });
-    }
-  }
 
-  // Stage 4: Logic (Lisp loop + reactive handlers) (1..stageSteps.logic_synthesize)
-  let finalLispLoop = fallbackBundle.lispCode;
-  let finalHandlers: QtLispHandler[] = fallbackBundle.handlers ?? [];
-  for (let step = 1; step <= stageSteps.logic_synthesize && !aborted; step += 1) {
-    if (signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    const t0 = Date.now();
-    const label = stageSteps.logic_synthesize > 1 ? `Lisp & Handlers (${step}/${stageSteps.logic_synthesize})` : 'Lisp & Handlers';
-    emit({
-      stage: 'logic_synthesize',
-      label,
-      state: 'running',
-      step,
-      totalSteps: stageSteps.logic_synthesize,
-      detail: 'Compounding Spec + UI into runnable CQNL Lisp loop and handlers…',
-    });
-
-    if (useLlm) {
-      try {
-        const logicResp = await callStage(
-          'logic_synthesize',
-          step,
-          stageSteps.logic_synthesize,
-          label,
-          'logic_synthesize',
-          step === 1
-            ? `Generate a runnable integer CQNL Lisp loop and reactive widget handlers for "${currentModel.name}", honoring all Factum invariants and Qualia feedback from the Spec.`
-            : `Refine pass ${step}/${stageSteps.logic_synthesize}: verify pure integer VM ops, wire missing widget events, and tighten Lisp loop for "${currentModel.name}".`,
-          {
-            appName: currentModel.name,
-            chip: config.chip,
-            profile: config.profile,
-            widgets: finalWidgets,
-            specDigest,
-            currentLisp: finalLispLoop,
+      if (useLlm) {
+        try {
+          const logicResp = await callStage(
+            slot,
+            slotIndex,
             step,
-            totalSteps: stageSteps.logic_synthesize,
+            totalSteps,
+            label,
+            step === 1
+              ? `Generate a runnable integer CQNL Lisp loop and reactive widget handlers for "${currentModel.name}", honoring all Factum invariants and Qualia feedback from the Spec.`
+              : `Refine pass ${step}/${totalSteps}: verify pure integer VM ops, wire missing widget events, and tighten Lisp loop for "${currentModel.name}".`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              widgets: finalWidgets,
+              specDigest,
+              currentLisp: finalLispLoop,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              step,
+              totalSteps,
+            },
+            stepModel
+          );
+          const data = (logicResp.data ?? {}) as Record<string, unknown>;
+          if (typeof data.lispLoop === 'string' && data.lispLoop.trim()) {
+            finalLispLoop = data.lispLoop.trim();
+            logicCustomized = true;
+          } else if (typeof data.lispCode === 'string' && data.lispCode.trim()) {
+            finalLispLoop = data.lispCode.trim();
+            logicCustomized = true;
           }
-        );
-        const data = (logicResp.data ?? {}) as Record<string, unknown>;
-        if (typeof data.lispLoop === 'string' && data.lispLoop.trim()) {
-          finalLispLoop = data.lispLoop.trim();
-        } else if (typeof data.lispCode === 'string' && data.lispCode.trim()) {
-          finalLispLoop = data.lispCode.trim();
+          if (Array.isArray(data.handlers) && data.handlers.length > 0) {
+            finalHandlers = data.handlers.slice(0, 14).map((h) => normalizeAiSingleHandler(h, finalWidgets));
+            logicCustomized = true;
+          }
+          usedLlmStages += 1;
+          lastModelLabel = logicResp.model;
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: logicResp.model,
+            durationMs: Date.now() - t0,
+            detail: `${finalHandlers.length} handlers + Lisp loop via ${logicResp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            logDebug('error', slot.stage, 'Aborted by user during Lisp & Handlers synthesis.', { slotId: slot.id, model: activeDisplayModel });
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
+            break;
+          }
+          logDebug('error', slot.stage, `Logic LLM failed; kept deterministic Lisp & handlers: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.('logic_synthesize', step, `[fallback] Retained ${finalHandlers.length} deterministic handlers and Lisp loop.`);
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: `${finalHandlers.length} handlers + Lisp synthesized deterministically`,
+          });
         }
-        if (Array.isArray(data.handlers) && data.handlers.length > 0) {
-          finalHandlers = data.handlers.slice(0, 8).map((h) => normalizeAiSingleHandler(h, finalWidgets));
-        }
-        usedLlmStages += 1;
-        lastModelLabel = logicResp.model;
+      } else {
+        logDebug('out', slot.stage, `Offline Lisp & Handlers synthesis (${finalHandlers.length} handlers).`, { slotId: slot.id });
+        onThinkingNote?.('logic_synthesize', step, `[offline] Compiled ${finalHandlers.length} reactive handlers + Lisp loop.`);
         emit({
-          stage: 'logic_synthesize',
-          label,
-          state: 'done',
-          step,
-          totalSteps: stageSteps.logic_synthesize,
-          model: logicResp.model,
-          durationMs: Date.now() - t0,
-          detail: `${finalHandlers.length} handlers + Lisp loop via ${logicResp.model}`,
-        });
-      } catch (err) {
-        if (isAbortError(err, signal)) {
-          aborted = true;
-          emit({ stage: 'logic_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.logic_synthesize, detail: 'Stopped by user.' });
-          break;
-        }
-        onThinkingNote?.('logic_synthesize', step, `[fallback] Retained ${finalHandlers.length} deterministic handlers and Lisp loop.`);
-        emit({
-          stage: 'logic_synthesize',
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
           label,
           state: 'fallback',
           step,
-          totalSteps: stageSteps.logic_synthesize,
+          totalSteps,
           durationMs: Date.now() - t0,
           detail: `${finalHandlers.length} handlers + Lisp synthesized deterministically`,
         });
-        break;
       }
-    } else {
-      onThinkingNote?.('logic_synthesize', step, `[offline] Compiled ${finalHandlers.length} reactive handlers + Lisp loop.`);
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['lisp_loop', 'handlers']);
+      lastProducer = slot.stage;
+      continue;
+    }
+
+    if (slot.stage === 'ux_post_tidy') {
       emit({
-        stage: 'logic_synthesize',
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
         label,
-        state: 'fallback',
+        state: 'running',
         step,
-        totalSteps: stageSteps.logic_synthesize,
-        durationMs: Date.now() - t0,
-        detail: `${finalHandlers.length} handlers + Lisp synthesized deterministically`,
+        totalSteps,
+        model: activeDisplayModel,
+        detail: 'Tidying bounds, overlaps, labels, touch targets & handler wiring…',
       });
-    }
-  }
 
-  // Stage 4.5: Designer/UX Expert Post-Tidy (runs AFTER Lisp & Handlers)
-  let uxTidyReport: UxPostTidyResult | undefined;
-  for (let step = 1; step <= stageSteps.ux_post_tidy && !aborted; step += 1) {
-    if (signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    const t0 = Date.now();
-    const label =
-      stageSteps.ux_post_tidy > 1 ? `UX Post Tidy (${step}/${stageSteps.ux_post_tidy})` : 'UX Post Tidy';
-    emit({
-      stage: 'ux_post_tidy',
-      label,
-      state: 'running',
-      step,
-      totalSteps: stageSteps.ux_post_tidy,
-      detail: 'Tidying bounds, overlaps, labels, touch targets & handler wiring…',
-    });
+      const deterministicTidy = runDeterministicUxPostTidy(config, finalWidgets, finalHandlers, uxPlan);
+      finalWidgets = deterministicTidy.widgets;
+      uxTidyReport = deterministicTidy;
 
-    const deterministicTidy = runDeterministicUxPostTidy(config, finalWidgets, finalHandlers, uxPlan);
-    finalWidgets = deterministicTidy.widgets;
-    uxTidyReport = deterministicTidy;
-
-    if (useLlm) {
-      try {
-        const handlersSummary = finalHandlers
-          .slice(0, 12)
-          .map((h) => `#${h.widgetId}.${h.event}->${h.targetState}`)
-          .join(', ');
-        const tidyResp = await callStage(
-          'ux_post_tidy',
-          step,
-          stageSteps.ux_post_tidy,
-          label,
-          'ux_post_tidy',
-          `Perform final UX tidy-up on "${currentModel.name}" after Lisp & Handlers wiring (pass ${step}/${stageSteps.ux_post_tidy}). Polish concise labels, accent hierarchy, touch sizing, and flag unwired controls.`,
-          {
-            appName: currentModel.name,
-            chip: config.chip,
-            profile: config.profile,
-            widgets: finalWidgets,
-            uxPlanJson: uxPlanSummary,
-            handlersSummary,
-            currentLisp: finalLispLoop.slice(0, 600),
-            specDigest,
+      if (useLlm) {
+        try {
+          const handlersSummary = finalHandlers
+            .slice(0, 14)
+            .map((h) => `#${h.widgetId}.${h.event}->${h.targetState}`)
+            .join(', ');
+          const tidyResp = await callStage(
+            slot,
+            slotIndex,
             step,
-            totalSteps: stageSteps.ux_post_tidy,
+            totalSteps,
+            label,
+            `Perform UX tidy-up on "${currentModel.name}" (pass ${step}/${totalSteps}). Polish concise labels, accent hierarchy, touch sizing, preserve intentional grid layouts, and flag unwired controls.`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              widgets: finalWidgets,
+              uxPlanJson: uxPlanSummary,
+              handlersSummary,
+              currentLisp: finalLispLoop.slice(0, 600),
+              specDigest,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              step,
+              totalSteps,
+            },
+            stepModel
+          );
+          uxTidyReport = applyLlmUxPostTidy(tidyResp.data, deterministicTidy, config, finalHandlers, tidyResp.model);
+          finalWidgets = uxTidyReport.widgets;
+          usedLlmStages += 1;
+          lastModelLabel = tidyResp.model;
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: tidyResp.model,
+            durationMs: Date.now() - t0,
+            detail: `UX ${uxTidyReport.scoreBefore}%→${uxTidyReport.scoreAfter}% · ${uxTidyReport.changedCount} polish edit(s) via ${tidyResp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            logDebug('error', slot.stage, 'Aborted by user during UX Post Tidy.', { slotId: slot.id, model: activeDisplayModel });
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
+            break;
           }
-        );
-        uxTidyReport = applyLlmUxPostTidy(tidyResp.data, deterministicTidy, config, finalHandlers, tidyResp.model);
-        finalWidgets = uxTidyReport.widgets;
-        usedLlmStages += 1;
-        lastModelLabel = tidyResp.model;
-        emit({
-          stage: 'ux_post_tidy',
-          label,
-          state: 'done',
-          step,
-          totalSteps: stageSteps.ux_post_tidy,
-          model: tidyResp.model,
-          durationMs: Date.now() - t0,
-          detail: `UX ${uxTidyReport.scoreBefore}%→${uxTidyReport.scoreAfter}% · ${uxTidyReport.changedCount} polish edit(s) via ${tidyResp.model}`,
-        });
-      } catch (err) {
-        if (isAbortError(err, signal)) {
-          aborted = true;
-          emit({ stage: 'ux_post_tidy', label, state: 'aborted', step, totalSteps: stageSteps.ux_post_tidy, detail: 'Stopped by user.' });
-          break;
+          logDebug('error', slot.stage, `UX Post Tidy LLM failed; kept deterministic tidy: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.('ux_post_tidy', step, `[fallback] ${deterministicTidy.summary}`);
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: `UX ${deterministicTidy.scoreBefore}%→${deterministicTidy.scoreAfter}% · ${deterministicTidy.changedCount} tidy fix(es)`,
+          });
         }
-        onThinkingNote?.('ux_post_tidy', step, `[fallback] ${deterministicTidy.summary}`);
+      } else {
+        logDebug('out', slot.stage, `Offline UX Post Tidy: ${deterministicTidy.scoreBefore}%->${deterministicTidy.scoreAfter}%`, { slotId: slot.id, detail: deterministicTidy.summary });
+        onThinkingNote?.('ux_post_tidy', step, `[offline] ${deterministicTidy.summary}`);
         emit({
-          stage: 'ux_post_tidy',
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
           label,
           state: 'fallback',
           step,
-          totalSteps: stageSteps.ux_post_tidy,
+          totalSteps,
           durationMs: Date.now() - t0,
           detail: `UX ${deterministicTidy.scoreBefore}%→${deterministicTidy.scoreAfter}% · ${deterministicTidy.changedCount} tidy fix(es)`,
         });
-        break;
       }
-    } else {
-      onThinkingNote?.('ux_post_tidy', step, `[offline] ${deterministicTidy.summary}`);
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['widgets', 'ux_tidy']);
+      lastProducer = slot.stage;
+      continue;
+    }
+
+    if (slot.stage === 'data_synthesize') {
       emit({
-        stage: 'ux_post_tidy',
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
         label,
-        state: 'fallback',
+        state: 'running',
         step,
-        totalSteps: stageSteps.ux_post_tidy,
-        durationMs: Date.now() - t0,
-        detail: `UX ${deterministicTidy.scoreBefore}%→${deterministicTidy.scoreAfter}% · ${deterministicTidy.changedCount} tidy fix(es)`,
+        totalSteps,
+        model: activeDisplayModel,
+        detail: 'Compounding Spec + UI + Logic into normalized 6NF persistence atoms…',
       });
-    }
-  }
 
-  // Stage 5: 6NF Data Atoms (1..stageSteps.data_synthesize)
-  let finalAtoms: NormalizedAtom6nf[] = fallbackBundle.atoms6nf ?? [];
-  for (let step = 1; step <= stageSteps.data_synthesize && !aborted; step += 1) {
-    if (signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    const t0 = Date.now();
-    const label = stageSteps.data_synthesize > 1 ? `6NF Data (${step}/${stageSteps.data_synthesize})` : '6NF Data';
-    emit({
-      stage: 'data_synthesize',
-      label,
-      state: 'running',
-      step,
-      totalSteps: stageSteps.data_synthesize,
-      detail: 'Compounding Spec + UI + Logic into normalized 6NF persistence atoms…',
-    });
-
-    if (useLlm) {
-      try {
-        const dataResp = await callStage(
-          'data_synthesize',
-          step,
-          stageSteps.data_synthesize,
-          label,
-          'data_synthesize',
-          step === 1
-            ? `Generate 4 to 8 normalized 6NF atomic tuples capturing Datum inputs, Factum state/rules, and Qualia preferences for "${currentModel.name}".`
-            : `Audit pass ${step}/${stageSteps.data_synthesize}: ensure every atom is strictly irreducible (1 fact per tuple) and covers all Spec Datum/Factum/Qualia entities.`,
-          {
-            appName: currentModel.name,
-            chip: config.chip,
-            profile: config.profile,
-            widgets: finalWidgets,
-            specDigest,
-            currentLisp: finalLispLoop,
+      if (useLlm) {
+        try {
+          const dataResp = await callStage(
+            slot,
+            slotIndex,
             step,
-            totalSteps: stageSteps.data_synthesize,
-            priorOutput: JSON.stringify(finalAtoms).slice(0, 1000),
+            totalSteps,
+            label,
+            step === 1
+              ? `Generate 4 to 8 normalized 6NF atomic tuples capturing Datum inputs, Factum state/rules, and Qualia preferences for "${currentModel.name}".`
+              : `Audit pass ${step}/${totalSteps}: ensure every atom is strictly irreducible (1 fact per tuple) and covers all Spec Datum/Factum/Qualia entities.`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              widgets: finalWidgets,
+              specDigest,
+              currentLisp: finalLispLoop,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              step,
+              totalSteps,
+              priorOutput: JSON.stringify(finalAtoms).slice(0, 1000),
+            },
+            stepModel
+          );
+          const dataObj = (dataResp.data ?? {}) as Record<string, unknown>;
+          const parsed = normalizeAiAtoms(dataObj.atoms ?? dataObj.atoms6nf ?? dataResp.data);
+          if (parsed.length > 0) {
+            finalAtoms = parsed;
+            dataCustomized = true;
           }
-        );
-        const dataObj = (dataResp.data ?? {}) as Record<string, unknown>;
-        const parsed = normalizeAiAtoms(dataObj.atoms ?? dataObj.atoms6nf ?? dataResp.data);
-        if (parsed.length > 0) finalAtoms = parsed;
-        usedLlmStages += 1;
-        lastModelLabel = dataResp.model;
-        emit({
-          stage: 'data_synthesize',
-          label,
-          state: 'done',
-          step,
-          totalSteps: stageSteps.data_synthesize,
-          model: dataResp.model,
-          durationMs: Date.now() - t0,
-          detail: `${finalAtoms.length} 6NF atoms via ${dataResp.model}`,
-        });
-      } catch (err) {
-        if (isAbortError(err, signal)) {
-          aborted = true;
-          emit({ stage: 'data_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.data_synthesize, detail: 'Stopped by user.' });
-          break;
+          usedLlmStages += 1;
+          lastModelLabel = dataResp.model;
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: dataResp.model,
+            durationMs: Date.now() - t0,
+            detail: `${finalAtoms.length} 6NF atoms via ${dataResp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            logDebug('error', slot.stage, 'Aborted by user during 6NF synthesis.', { slotId: slot.id, model: activeDisplayModel });
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
+            break;
+          }
+          logDebug('error', slot.stage, `6NF Data LLM failed; kept deterministic atoms: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.('data_synthesize', step, `[fallback] Kept ${finalAtoms.length} deterministic 6NF atoms.`);
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: `${finalAtoms.length} 6NF atoms synthesized from Datum/Factum/Qualia`,
+          });
         }
-        onThinkingNote?.('data_synthesize', step, `[fallback] Kept ${finalAtoms.length} deterministic 6NF atoms.`);
+      } else {
+        logDebug('out', slot.stage, `Offline 6NF synthesis emitted ${finalAtoms.length} atoms.`, { slotId: slot.id });
+        onThinkingNote?.('data_synthesize', step, `[offline] Emitted ${finalAtoms.length} normalized 6NF atoms.`);
         emit({
-          stage: 'data_synthesize',
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
           label,
           state: 'fallback',
           step,
-          totalSteps: stageSteps.data_synthesize,
+          totalSteps,
           durationMs: Date.now() - t0,
           detail: `${finalAtoms.length} 6NF atoms synthesized from Datum/Factum/Qualia`,
         });
-        break;
       }
-    } else {
-      onThinkingNote?.('data_synthesize', step, `[offline] Emitted ${finalAtoms.length} normalized 6NF atoms.`);
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['atoms_6nf']);
+      lastProducer = slot.stage;
+      continue;
+    }
+
+    if (slot.stage === 'visual_verify') {
       emit({
-        stage: 'data_synthesize',
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
         label,
-        state: 'fallback',
+        state: 'running',
         step,
-        totalSteps: stageSteps.data_synthesize,
-        durationMs: Date.now() - t0,
-        detail: `${finalAtoms.length} 6NF atoms synthesized from Datum/Factum/Qualia`,
+        totalSteps,
+        model: activeDisplayModel,
+        detail: 'Rasterizing /dev/fb1 snapshot & publishing over HTTP /api/devfb…',
       });
-    }
-  }
 
-  // Stage 6: Visual Verifier LLM over /dev/fb1 + HTTP wrapper (1..stageSteps.visual_verify)
-  let visualReport: VisualVerificationResult | undefined;
-  for (let step = 1; step <= stageSteps.visual_verify && !aborted; step += 1) {
-    if (signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    const t0 = Date.now();
-    const label =
-      stageSteps.visual_verify > 1 ? `Visual Verify (${step}/${stageSteps.visual_verify})` : 'Visual Verify (/dev/fb)';
-    emit({
-      stage: 'visual_verify',
-      label,
-      state: 'running',
-      step,
-      totalSteps: stageSteps.visual_verify,
-      detail: 'Rasterizing /dev/fb1 snapshot & publishing over HTTP /api/devfb…',
-    });
+      const fb1Frame = buildFb1FrameData(config, finalWidgets, currentModel.name, 0);
+      const snap = renderFb1SnapshotDataUrl(config, finalWidgets, currentModel.name, '0');
+      const httpPayload = buildDevFbHttpPayload(
+        config,
+        finalWidgets,
+        fb1Frame,
+        currentModel.name,
+        '0',
+        snap?.dataUrl
+      );
+      const httpUrl = (await publishDevFbFrame(httpPayload)) ?? '/api/devfb';
+      const baseline = buildDeterministicVisualReport(config, finalWidgets, fb1Frame, {
+        pngDataUrl: snap?.dataUrl,
+        httpUrl,
+      });
+      board.fb1Summary = `${httpPayload.width}x${httpPayload.height} ${httpPayload.shape} (${httpPayload.driver}) · ${finalWidgets.length} widgets at ${httpUrl}`;
+      const hasDownstreamPeer = slotIndex < activeSlots.length - 1;
 
-    const fb1Frame = buildFb1FrameData(config, finalWidgets, currentModel.name, 0);
-    const snap = renderFb1SnapshotDataUrl(config, finalWidgets, currentModel.name, '0');
-    const httpPayload = buildDevFbHttpPayload(
-      config,
-      finalWidgets,
-      fb1Frame,
-      currentModel.name,
-      '0',
-      snap?.dataUrl
-    );
-    const httpUrl = (await publishDevFbFrame(httpPayload)) ?? '/api/devfb';
-    const baseline = buildDeterministicVisualReport(config, finalWidgets, fb1Frame, {
-      pngDataUrl: snap?.dataUrl,
-      httpUrl,
-    });
+      if (useLlm) {
+        try {
+          const fbReportJson = JSON.stringify({
+            screen: `${httpPayload.width}x${httpPayload.height} ${httpPayload.shape} (${httpPayload.driver})`,
+            verdict: baseline.verdict,
+            score: baseline.score,
+            issues: baseline.issues,
+            widgets: httpPayload.widgets,
+          }).slice(0, 1500);
 
-    if (useLlm) {
-      try {
-        const fbReportJson = JSON.stringify({
-          screen: `${httpPayload.width}x${httpPayload.height} ${httpPayload.shape} (${httpPayload.driver})`,
-          verdict: baseline.verdict,
-          score: baseline.score,
-          issues: baseline.issues,
-          widgets: httpPayload.widgets,
-        }).slice(0, 1500);
-
-        const vResp = await callStage(
-          'visual_verify',
-          step,
-          stageSteps.visual_verify,
-          label,
-          'visual_verify',
-          `Visually inspect /dev/fb1 (${httpPayload.width}x${httpPayload.height} ${httpPayload.shape}) exposed at ${httpUrl}. Identify clipped, overlapping, unreadable, or cramped controls and propose concrete widgetFixes coordinates/sizes.`,
-          {
-            appName: currentModel.name,
-            chip: config.chip,
-            profile: config.profile,
-            widgets: finalWidgets,
-            specDigest,
-            fbReportJson,
-            fbImageBase64: visualModelOverride ? snap?.base64 : undefined,
-            fbHttpUrl: httpUrl,
+          const vResp = await callStage(
+            slot,
+            slotIndex,
             step,
-            totalSteps: stageSteps.visual_verify,
-          },
-          visualModelOverride
-        );
-
-        visualReport = applyLlmVisualVerification(
-          vResp.data,
-          baseline,
-          vResp.model,
-          Boolean(visualModelOverride && snap?.base64)
-        );
-        usedLlmStages += 1;
-        lastModelLabel = vResp.model;
-        if (visualReport.fixes.length > 0 && step < stageSteps.visual_verify) {
-          finalWidgets = applyVisualWidgetFixes(finalWidgets, visualReport.fixes, config);
-          onThinkingNote?.(
-            'visual_verify',
-            step,
-            `[auto-fix] Applied ${visualReport.fixes.length} widget coordinate/size fix(es) before re-verifying.`
+            totalSteps,
+            label,
+            `Visually inspect /dev/fb1 (${httpPayload.width}x${httpPayload.height} ${httpPayload.shape}) exposed at ${httpUrl}. Identify clipped, overlapping, unreadable, missing grid/labels, or cramped controls and propose concrete widgetFixes coordinates/sizes.`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              widgets: finalWidgets,
+              specDigest,
+              fbReportJson,
+              fbImageBase64: stepModel ? snap?.base64 : undefined,
+              fbHttpUrl: httpUrl,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              step,
+              totalSteps,
+            },
+            stepModel
           );
+
+          visualReport = applyLlmVisualVerification(
+            vResp.data,
+            baseline,
+            vResp.model,
+            Boolean(stepModel && snap?.base64)
+          );
+          usedLlmStages += 1;
+          lastModelLabel = vResp.model;
+          if (visualReport.fixes.length > 0 && hasDownstreamPeer) {
+            finalWidgets = applyVisualWidgetFixes(finalWidgets, visualReport.fixes, config);
+            logDebug('info', 'visual_verify', `Applied ${visualReport.fixes.length} widget fix(es) for downstream peer.`, { slotId: slot.id, model: vResp.model });
+            onThinkingNote?.(
+              'visual_verify',
+              step,
+              `[auto-fix] Applied ${visualReport.fixes.length} widget coordinate/size fix(es) for downstream specialist.`
+            );
+          }
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: vResp.model,
+            durationMs: Date.now() - t0,
+            detail: `${visualReport.verdict.toUpperCase()} (${visualReport.score}%) · ${visualReport.issues.length} issue(s) via ${vResp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            logDebug('error', slot.stage, 'Aborted by user during /dev/fb verification.', { slotId: slot.id, model: activeDisplayModel });
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
+            break;
+          }
+          visualReport = baseline;
+          if (baseline.fixes.length > 0 && hasDownstreamPeer) {
+            finalWidgets = applyVisualWidgetFixes(finalWidgets, baseline.fixes, config);
+            logDebug('info', 'visual_verify', `Applied ${baseline.fixes.length} deterministic /dev/fb fix(es) for downstream peer.`, { slotId: slot.id });
+          }
+          logDebug('error', slot.stage, `Visual verifier LLM failed; used deterministic /dev/fb check: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.('visual_verify', step, `[fallback] ${baseline.summary}`);
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s) (deterministic /dev/fb check)`,
+          });
         }
-        emit({
-          stage: 'visual_verify',
-          label,
-          state: 'done',
-          step,
-          totalSteps: stageSteps.visual_verify,
-          model: vResp.model,
-          durationMs: Date.now() - t0,
-          detail: `${visualReport.verdict.toUpperCase()} (${visualReport.score}%) · ${visualReport.issues.length} issue(s) via ${vResp.model}`,
-        });
-      } catch (err) {
-        if (isAbortError(err, signal)) {
-          aborted = true;
-          emit({ stage: 'visual_verify', label, state: 'aborted', step, totalSteps: stageSteps.visual_verify, detail: 'Stopped by user.' });
-          break;
-        }
+      } else {
         visualReport = baseline;
-        if (baseline.fixes.length > 0 && step < stageSteps.visual_verify) {
+        if (baseline.fixes.length > 0 && hasDownstreamPeer) {
           finalWidgets = applyVisualWidgetFixes(finalWidgets, baseline.fixes, config);
         }
-        onThinkingNote?.('visual_verify', step, `[fallback] ${baseline.summary}`);
+        logDebug('out', slot.stage, `Offline /dev/fb verify: ${baseline.verdict.toUpperCase()} (${baseline.score}%)`, { slotId: slot.id, detail: baseline.summary });
+        onThinkingNote?.('visual_verify', step, `[offline] ${baseline.summary}`);
         emit({
-          stage: 'visual_verify',
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
           label,
           state: 'fallback',
           step,
-          totalSteps: stageSteps.visual_verify,
+          totalSteps,
           durationMs: Date.now() - t0,
-          detail: `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s) (deterministic /dev/fb check)`,
+          detail: `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s)`,
         });
-        break;
       }
-    } else {
-      visualReport = baseline;
-      if (baseline.fixes.length > 0 && step < stageSteps.visual_verify) {
-        finalWidgets = applyVisualWidgetFixes(finalWidgets, baseline.fixes, config);
-      }
-      onThinkingNote?.('visual_verify', step, `[offline] ${baseline.summary}`);
-      emit({
-        stage: 'visual_verify',
-        label,
-        state: 'fallback',
-        step,
-        totalSteps: stageSteps.visual_verify,
-        durationMs: Date.now() - t0,
-        detail: `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s)`,
-      });
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['fb_frame', 'visual_report']);
+      lastProducer = slot.stage;
     }
   }
 
-  // Stage 7: Final Materialization into Studio 5D
+  // Final Materialization into Studio 5D
   const finalSource: 'llm' | 'fallback' = usedLlmStages > 0 ? 'llm' : 'fallback';
   const finalBundle = applyEnrichedBundleToMaterialized(
     baseBundle,
@@ -1178,13 +1592,24 @@ export async function runRecursiveAppPipeline(
     previousId: spec.id,
   });
 
+  const matDetail = `${aborted ? 'Stopped early · ' : ''}Loaded "${finalBundle.appName}" (${finalWidgets.length} UI · ${finalHandlers.length} HDL · ${finalAtoms.length} 6NF${visualReport ? ` · FB ${visualReport.score}%` : ''})`;
+  const producedKinds = Object.keys(board.lastProducerByArtifact) as SpecialistArtifactKind[];
+  emitHandoff(lastProducer, 'materialize', producedKinds, matDetail, '__materialize__');
+  logDebug('out', 'materialize', matDetail, {
+    slotId: '__materialize__',
+    model: finalSource === 'llm' ? lastModelLabel : 'deterministic-fallback',
+    detail: `usedLlmStages=${usedLlmStages}, handoffs=${board.handoffs.length}, specScore=${spec.ratificationScore}%`,
+  });
+
   emit({
+    slotId: '__materialize__',
+    slotIndex: activeSlots.length,
     stage: 'materialize',
     label: 'Studio 5D',
     state: aborted ? 'aborted' : 'done',
     step: 1,
     totalSteps: 1,
-    detail: `${aborted ? 'Stopped early · ' : ''}Loaded "${finalBundle.appName}" (${finalWidgets.length} UI · ${finalHandlers.length} HDL · ${finalAtoms.length} 6NF${visualReport ? ` · FB ${visualReport.score}%` : ''})`,
+    detail: matDetail,
   });
 
   return {
@@ -1194,8 +1619,12 @@ export async function runRecursiveAppPipeline(
     uxPlan,
     uxTidyReport,
     visualReport,
+    handoffs: board.handoffs,
+    debugLogEnabled,
+    debugLogEntries,
     stages,
     stageSteps,
+    pipelineSteps: activeSlots,
     usedLlmStages,
     modelLabel: finalSource === 'llm' ? lastModelLabel : 'deterministic-fallback',
     aborted,

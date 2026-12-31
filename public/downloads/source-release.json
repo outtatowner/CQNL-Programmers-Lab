@@ -1,10 +1,20 @@
 {
   "filename": "cqnl-programmers-lab-source.tar.gz",
   "url": "/downloads/cqnl-programmers-lab-source.tar.gz",
-  "bytes": 3665130,
-  "sizeLabel": "3.50 MB",
-  "sha256": "6836530d1ad2edb036bea6ff67b0c699254db8a0095ce75a3f16e3a6843081b4",
-  "fileCount": 245,
-  "generatedAt": "2026-12-31T17:42:21.987Z",
+  "bytes": 4295733,
+  "sizeLabel": "4.10 MB",
+  "sha256": "519c9bd2a5ffa6b6d24cc92f30d75bf8d11a7ae3b84f1389533dc4d66e6b9d20",
+  "fileCount": 267,
+  "generatedAt": "2026-12-31T20:34:56.977Z",
+  "excludedDirs": [
+    ".aistudio",
+    ".git",
+    ".playwright-cli",
+    ".verify",
+    "dev-dist",
+    "dist",
+    "downloads",
+    "node_modules"
+  ],
   "quickStart": "tar -xzf cqnl-programmers-lab-source.tar.gz && cd cqnl-programmers-lab && npm install && npm run dev"
 }

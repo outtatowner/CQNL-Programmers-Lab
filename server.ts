@@ -263,14 +263,19 @@ const VISUAL_VERIFY_SCHEMA_HINT = `{
 
 function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<string, unknown>): string {
   const specDigest = typeof ctx.specDigest === 'string' ? ctx.specDigest.trim().slice(0, 1400) : '';
+  const peerHandoffBlock =
+    typeof ctx.peerHandoffBlock === 'string' ? ctx.peerHandoffBlock.trim().slice(0, 1800) : '';
   const blockCtx =
     ctx.selectedBlock && typeof ctx.selectedBlock === 'object'
       ? JSON.stringify(ctx.selectedBlock).slice(0, 420)
       : '';
   const safeCtx: Record<string, unknown> = { ...ctx };
   delete safeCtx.fbImageBase64;
+  delete safeCtx.peerHandoffBlock;
+  delete safeCtx.peerArtifacts;
   const ctxSummary = JSON.stringify(safeCtx).slice(0, 1600);
   const groundingPrefix = [
+    peerHandoffBlock ? `${peerHandoffBlock}` : '',
     specDigest ? `RATIFIED SPEC DOCUMENT:\n${specDigest}` : '',
     blockCtx ? `FOCUSED 5D BLOCK CONTEXT:\n${blockCtx}` : '',
   ]
@@ -326,7 +331,8 @@ function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<strin
     return (
       `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
       `You are the Qt<T> Designer/UX Expert running BEFORE UI & Sensors synthesis.\n` +
-      `Plan the layout architecture, visual hierarchy, touch targets, safe margins, and ordered element/sensor list for: "${prompt}".\n` +
+      `Plan the layout architecture, visual hierarchy, touch targets, safe margins, and ordered element/sensor list (up to 16 widgets) for: "${prompt}".\n` +
+      `For board/grid games (e.g. tic-tac-toe), explicitly plan a turn-status QLabel, all 9 labeled 3x3 QPushButton cells (X/O/·), and action controls (Dial/Place/Reset).\n` +
       `Context: ${ctxSummary}\n` +
       `Respond with JSON only matching this shape:\n${UX_PRE_LAYOUT_SCHEMA_HINT}`
     );
@@ -334,7 +340,9 @@ function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<strin
   if (mode === 'ui_synthesize') {
     return (
       `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
-      `Synthesize Qt<T> UI widgets and valid CQNL native sensor/actuator partIds for: "${prompt}".\n` +
+      `Synthesize up to 16 non-overlapping Qt<T> UI widgets and valid CQNL native sensor/actuator partIds for: "${prompt}".\n` +
+      `Every interactive button, sensor, and readout must have a concise readable label and non-overlapping coordinates strictly inside display bounds.\n` +
+      `For board/grid games (e.g. tic-tac-toe), ALWAYS emit: 1 status QLabel (turn/player), 9 QPushButton grid cells arranged in 3x3 rows×cols labeled X/O/· with distinct actions (emit 1)..(emit 9), plus Dial/Place/Reset controls.\n` +
       `Context: ${ctxSummary}\n` +
       `Respond with JSON only matching this shape:\n${UI_SYNTH_SCHEMA_HINT}`
     );
@@ -1380,20 +1388,176 @@ async function startServer() {
   });
 
   const isProd = process.env.NODE_ENV === 'production';
-  const distDir = path.resolve(process.cwd(), 'dist');
+  const rootDir = path.resolve(process.cwd());
+  const publicDir = path.resolve(rootDir, 'public');
+  const distDir = path.resolve(rootDir, 'dist');
 
-  app.use('/downloads', (req, res, next) => {
-    if (req.path.endsWith('.tar.gz')) {
-      const safeName = path.basename(req.path);
+  const ROOT_DOC_ALLOWLIST = new Set([
+    'README.md',
+    'COAUTHOR.md',
+    'CORNERSTONE_5D.md',
+    'EMIT_T_SPINE.md',
+    'GENERATOR_TTT_DIAL_2P.md',
+    'OLLAMA.md',
+    'QT_T_TYPEMAP.md',
+    'STUDENT_SELF.md',
+    'STUDIO_OLLAMA_UI.md',
+    'slice-manifest.json',
+    'SHA256SUMS.txt',
+  ]);
+
+  const MIME_BY_EXT: Record<string, string> = {
+    '.md': 'text/markdown; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.gz': 'application/gzip',
+    '.hpp': 'text/plain; charset=utf-8',
+    '.cpp': 'text/plain; charset=utf-8',
+    '.asm': 'text/plain; charset=utf-8',
+    '.lisp': 'text/plain; charset=utf-8',
+    '.ini': 'text/plain; charset=utf-8',
+  };
+
+  function resolveConfinedFile(baseDir: string, relPath: string): string | null {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(relPath);
+    } catch {
+      return null;
+    }
+    if (!decoded || decoded.includes('\0')) return null;
+    const normalized = decoded.replace(/^\/+/, '');
+    if (!normalized) return null;
+    const resolved = path.resolve(baseDir, normalized);
+    if (!resolved.startsWith(baseDir + path.sep)) return null;
+    return resolved;
+  }
+
+  function sendDirectMirror(
+    res: express.Response,
+    absPath: string,
+    opts?: { attachment?: boolean }
+  ): void {
+    const ext = absPath.endsWith('.tar.gz')
+      ? '.gz'
+      : path.extname(absPath).toLowerCase();
+    const contentType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (opts?.attachment) {
+      const safeName = path.basename(absPath).replace(/[^A-Za-z0-9._-]/g, '_');
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
-      res.setHeader('Content-Type', 'application/gzip');
+    }
+    res.status(200).sendFile(absPath);
+  }
+
+  // Expose machine-readable Markdown/text alternates via HTTP Link headers on HTML entrypoints
+  app.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      if (req.path === '/' || req.path === '/index.html') {
+        res.setHeader(
+          'Link',
+          [
+            '</llms.txt>; rel="alternate"; type="text/plain"; title="LLM entry map (llms.txt)"',
+            '</README.md>; rel="alternate"; type="text/markdown"; title="Repository README"',
+            '</doc/>; rel="alternate"; type="text/html"; title="No-JS documentation index"',
+          ].join(', ')
+        );
+      }
     }
     next();
   });
 
+  // Direct text/Markdown/manifest mirrors (never SPA soft-404 fallbacks)
+  app.get('/llms.txt', (_req, res) => {
+    const file = path.resolve(publicDir, 'llms.txt');
+    if (!fs.existsSync(file)) {
+      res.status(404).setHeader('X-Content-Type-Options', 'nosniff').type('text/plain').send('llms.txt not found');
+      return;
+    }
+    sendDirectMirror(res, file);
+  });
+
+  app.get(/^\/([A-Za-z0-9_.-]+\.(?:md|txt|json))$/, (req, res, next) => {
+    const filename = req.params[0];
+    if (ROOT_DOC_ALLOWLIST.has(filename)) {
+      const file = resolveConfinedFile(rootDir, filename);
+      if (file && fs.existsSync(file) && fs.statSync(file).isFile()) {
+        sendDirectMirror(res, file);
+        return;
+      }
+      res.status(404).setHeader('X-Content-Type-Options', 'nosniff').type('text/plain').send(`${filename} not found`);
+      return;
+    }
+    // Let Vite/dist handle other public assets like manifest.webmanifest; real 404 for unknown *.md/*.txt
+    if (filename.endsWith('.md') || filename.endsWith('.txt')) {
+      const pubFile = resolveConfinedFile(publicDir, filename);
+      if (pubFile && fs.existsSync(pubFile) && fs.statSync(pubFile).isFile()) {
+        sendDirectMirror(res, pubFile);
+        return;
+      }
+      res.status(404).setHeader('X-Content-Type-Options', 'nosniff').type('text/plain').send(`${filename} not found`);
+      return;
+    }
+    next();
+  });
+
+  app.get(/^\/doc(?:\/(.*))?$/, (req, res) => {
+    const sub = (req.params[0] || 'index.html').replace(/^\/+/, '') || 'index.html';
+    const docBase = path.resolve(publicDir, 'doc');
+    const file = resolveConfinedFile(docBase, sub);
+    if (!file || !fs.existsSync(file)) {
+      res.status(404).setHeader('X-Content-Type-Options', 'nosniff').type('text/plain').send('Documentation path not found');
+      return;
+    }
+    const stat = fs.statSync(file);
+    if (stat.isDirectory()) {
+      const idx = path.join(file, 'index.html');
+      if (fs.existsSync(idx)) {
+        sendDirectMirror(res, idx);
+        return;
+      }
+      res.status(404).setHeader('X-Content-Type-Options', 'nosniff').type('text/plain').send('Directory index not found');
+      return;
+    }
+    sendDirectMirror(res, file);
+  });
+
+  app.get(/^\/assets\/aistudio\/(.+)$/, (req, res) => {
+    const assetsBase = path.resolve(publicDir, 'assets', 'aistudio');
+    const file = resolveConfinedFile(assetsBase, req.params[0]);
+    if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.status(404).setHeader('X-Content-Type-Options', 'nosniff').type('text/plain').send('Asset not found');
+      return;
+    }
+    sendDirectMirror(res, file);
+  });
+
+  app.get(/^\/downloads\/(.+)$/, (req, res) => {
+    const dlBase = path.resolve(publicDir, 'downloads');
+    const file = resolveConfinedFile(dlBase, req.params[0]);
+    if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.status(404).setHeader('X-Content-Type-Options', 'nosniff').type('text/plain').send('Download artifact not found');
+      return;
+    }
+    sendDirectMirror(res, file, { attachment: file.endsWith('.tar.gz') });
+  });
+
   if (isProd && fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res) => {
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+        },
+      })
+    );
     app.get(/^(?!\/api).*/, (_req, res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

@@ -70,6 +70,240 @@ export function normalizeStageSteps(
   };
 }
 
+export type ConfigurableStageKey = keyof StageRecursionConfig;
+
+export interface PipelineStepSlot {
+  /** Unique slot ID so repeated back-and-forth stages track independently. */
+  id: string;
+  /** Specialist stage executed at this slot. */
+  stage: ConfigurableStageKey;
+  /** Optional model override for this specific step (blank = active tier model). */
+  model?: string;
+  /** Whether this step runs (defaults to true). */
+  enabled?: boolean;
+  /** Optional PM/team note or custom pass label (e.g. "UX Audit #2"). */
+  label?: string;
+}
+
+export interface PipelineTeamPreset {
+  id: 'fast_1x' | 'balanced' | 'game_ui' | 'deep_ratify';
+  label: string;
+  description: string;
+  steps: ReadonlyArray<{ stage: ConfigurableStageKey; label?: string }>;
+}
+
+const VALID_CONFIGURABLE_STAGES = new Set<string>(STAGE_RECURSION_KEYS);
+
+export const PIPELINE_TEAM_PRESETS: ReadonlyArray<PipelineTeamPreset> = [
+  {
+    id: 'fast_1x',
+    label: 'Fast 1×',
+    description: 'One linear pass per specialist for quick local tests.',
+    steps: [
+      { stage: 'uml_draft' },
+      { stage: 'uml_critique' },
+      { stage: 'ux_pre_layout' },
+      { stage: 'ui_synthesize' },
+      { stage: 'logic_synthesize' },
+      { stage: 'ux_post_tidy' },
+      { stage: 'data_synthesize' },
+      { stage: 'visual_verify' },
+    ],
+  },
+  {
+    id: 'balanced',
+    label: 'Balanced',
+    description: 'Double spec ratification before UX-wrapped UI & logic.',
+    steps: [
+      { stage: 'uml_draft' },
+      { stage: 'uml_critique', label: 'Spec Critique #1' },
+      { stage: 'uml_critique', label: 'Spec Ratify #2' },
+      { stage: 'ux_pre_layout' },
+      { stage: 'ui_synthesize' },
+      { stage: 'logic_synthesize' },
+      { stage: 'ux_post_tidy' },
+      { stage: 'data_synthesize' },
+      { stage: 'visual_verify' },
+    ],
+  },
+  {
+    id: 'game_ui',
+    label: 'Game UI Team',
+    description: 'Back-and-forth UX ↔ UI loop to nail grids, labels & controls.',
+    steps: [
+      { stage: 'uml_draft' },
+      { stage: 'uml_critique' },
+      { stage: 'ux_pre_layout', label: 'Grid & HUD Plan' },
+      { stage: 'ui_synthesize', label: 'Board UI Draft' },
+      { stage: 'ux_post_tidy', label: 'Layout Check' },
+      { stage: 'logic_synthesize' },
+      { stage: 'ui_synthesize', label: 'Control Polish' },
+      { stage: 'ux_post_tidy', label: 'Final UX Tidy' },
+      { stage: 'data_synthesize' },
+      { stage: 'visual_verify' },
+    ],
+  },
+  {
+    id: 'deep_ratify',
+    label: 'Deep Ratify Loop',
+    description: 'Two expert negotiation loops across spec, UI/UX, and /dev/fb.',
+    steps: [
+      { stage: 'uml_draft', label: 'Draft #1' },
+      { stage: 'uml_critique', label: 'Critique #1' },
+      { stage: 'uml_draft', label: 'Revise Spec' },
+      { stage: 'uml_critique', label: 'Ratify Spec' },
+      { stage: 'ux_pre_layout' },
+      { stage: 'ui_synthesize', label: 'UI Draft' },
+      { stage: 'logic_synthesize' },
+      { stage: 'ux_post_tidy', label: 'UX Audit #1' },
+      { stage: 'visual_verify', label: 'FB Check #1' },
+      { stage: 'ux_post_tidy', label: 'UX Audit #2' },
+      { stage: 'data_synthesize' },
+      { stage: 'visual_verify', label: 'Final FB Verify' },
+    ],
+  },
+];
+
+export const MAX_PIPELINE_STEPS = 20;
+
+export function makePipelineStepId(stage: ConfigurableStageKey, index: number): string {
+  return `step_${stage}_${index + 1}`;
+}
+
+export function buildPipelineStepsFromStageSteps(
+  stageSteps?: Partial<Record<ConfigurableStageKey, unknown>> | null
+): PipelineStepSlot[] {
+  const counts = normalizeStageSteps(stageSteps);
+  const out: PipelineStepSlot[] = [];
+  for (const stage of STAGE_RECURSION_KEYS) {
+    const n = counts[stage];
+    for (let i = 0; i < n; i += 1) {
+      out.push({
+        id: makePipelineStepId(stage, out.length),
+        stage,
+        enabled: true,
+        ...(n > 1 ? { label: `Pass ${i + 1}` } : {}),
+      });
+    }
+  }
+  return out.slice(0, MAX_PIPELINE_STEPS);
+}
+
+export function buildPresetPipelineSteps(
+  presetId: PipelineTeamPreset['id'],
+  existingModelsByStage?: Partial<Record<ConfigurableStageKey, string>>
+): PipelineStepSlot[] {
+  const preset =
+    PIPELINE_TEAM_PRESETS.find((p) => p.id === presetId) ?? PIPELINE_TEAM_PRESETS[1];
+  return preset.steps.map((s, idx) => {
+    const model = existingModelsByStage?.[s.stage]?.trim();
+    return {
+      id: makePipelineStepId(s.stage, idx),
+      stage: s.stage,
+      enabled: true,
+      ...(s.label ? { label: s.label } : {}),
+      ...(model ? { model } : {}),
+    };
+  });
+}
+
+export const DEFAULT_PIPELINE_STEPS: PipelineStepSlot[] = buildPresetPipelineSteps('balanced');
+
+export function normalizePipelineSteps(
+  raw?: unknown,
+  fallbackStageSteps?: Partial<Record<ConfigurableStageKey, unknown>> | null
+): PipelineStepSlot[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return buildPipelineStepsFromStageSteps(fallbackStageSteps ?? DEFAULT_STAGE_STEPS);
+  }
+  const seenIds = new Set<string>();
+  const out: PipelineStepSlot[] = [];
+  for (let i = 0; i < raw.length && out.length < MAX_PIPELINE_STEPS; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawStage = typeof obj.stage === 'string' ? obj.stage.trim() : '';
+    if (!VALID_CONFIGURABLE_STAGES.has(rawStage)) continue;
+    const stage = rawStage as ConfigurableStageKey;
+    let id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim().slice(0, 48)
+        : makePipelineStepId(stage, i);
+    if (seenIds.has(id)) {
+      id = `${id}_${i + 1}`;
+    }
+    seenIds.add(id);
+    const model =
+      typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim().slice(0, 80) : undefined;
+    const label =
+      typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 36) : undefined;
+    const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : true;
+    out.push({
+      id,
+      stage,
+      enabled,
+      ...(model ? { model } : {}),
+      ...(label ? { label } : {}),
+    });
+  }
+  return out.length > 0
+    ? out
+    : buildPipelineStepsFromStageSteps(fallbackStageSteps ?? DEFAULT_STAGE_STEPS);
+}
+
+/**
+ * Computes backward-compatible per-stage step counts from an ordered step roster.
+ */
+export function deriveStageStepsFromPipeline(
+  steps: ReadonlyArray<PipelineStepSlot>
+): StageRecursionConfig {
+  const counts: Record<ConfigurableStageKey, number> = {
+    uml_draft: 0,
+    uml_critique: 0,
+    ux_pre_layout: 0,
+    ui_synthesize: 0,
+    logic_synthesize: 0,
+    ux_post_tidy: 0,
+    data_synthesize: 0,
+    visual_verify: 0,
+  };
+  for (const slot of steps) {
+    if (slot.enabled === false) continue;
+    counts[slot.stage] += 1;
+  }
+  return {
+    uml_draft: Math.max(1, Math.min(5, counts.uml_draft || 1)),
+    uml_critique: Math.max(1, Math.min(5, counts.uml_critique || 1)),
+    ux_pre_layout: Math.max(1, Math.min(5, counts.ux_pre_layout || 1)),
+    ui_synthesize: Math.max(1, Math.min(5, counts.ui_synthesize || 1)),
+    logic_synthesize: Math.max(1, Math.min(5, counts.logic_synthesize || 1)),
+    ux_post_tidy: Math.max(1, Math.min(5, counts.ux_post_tidy || 1)),
+    data_synthesize: Math.max(1, Math.min(5, counts.data_synthesize || 1)),
+    visual_verify: Math.max(1, Math.min(5, counts.visual_verify || 1)),
+  };
+}
+
+/** Pure immutable reorder helper used by both drag-and-drop and keyboard arrows. */
+export function movePipelineStep(
+  steps: ReadonlyArray<PipelineStepSlot>,
+  fromIndex: number,
+  toIndex: number
+): PipelineStepSlot[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= steps.length ||
+    toIndex >= steps.length
+  ) {
+    return [...steps];
+  }
+  const next = [...steps];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
 export interface OllamaStudioConfig {
   baseUrl: string;
   /** Active model sent to `/api/mc5d/ai-assist` (tracks active tier). */
@@ -78,6 +312,8 @@ export interface OllamaStudioConfig {
   visualModel?: string;
   /** Stream live reasoning/thinking tokens into the progress modal. */
   enableThinkingStream?: boolean;
+  /** Append-only error/info/out debug log recorded during pipeline runs & downloadable from the pipeline modal. */
+  enableDebugLog?: boolean;
   /** Legacy boolean kept in sync with `specMode !== 'none'`. */
   sendCqnlSpec?: boolean;
   /** 3-mode CQNL System Spec setting: selected + text, stage specific + text, or none (text only). */
@@ -86,8 +322,10 @@ export interface OllamaStudioConfig {
   selectedSpecStage?: CqnlAiMode;
   /** Optional user-defined context block appended to every LLM request. */
   customContextBlock?: string;
-  /** Recursive passes executed per pipeline stage (1–5 each). */
+  /** Recursive passes executed per pipeline stage (1–5 each, derived from pipelineSteps). */
   stageSteps?: StageRecursionConfig;
+  /** Custom ordered team roster supporting back-and-forth loops & per-step models. */
+  pipelineSteps?: PipelineStepSlot[];
   keepAlive: string;
   numPredict: number;
   activeTier?: OllamaTierId;
@@ -102,11 +340,13 @@ export const DEFAULT_OLLAMA_CONFIG: OllamaStudioConfig = {
   model: 'qwen2.5-coder:7b',
   visualModel: '',
   enableThinkingStream: true,
+  enableDebugLog: false,
   sendCqnlSpec: true,
   specMode: 'stage_specific',
   selectedSpecStage: 'idea',
   customContextBlock: '',
   stageSteps: { ...DEFAULT_STAGE_STEPS },
+  pipelineSteps: DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s })),
   keepAlive: '24h',
   numPredict: 4096,
   activeTier: 'default',
@@ -121,7 +361,13 @@ export const DEFAULT_OLLAMA_CONFIG: OllamaStudioConfig = {
 export function loadOllamaConfig(): OllamaStudioConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_OLLAMA_CONFIG };
+    if (!raw) {
+      return {
+        ...DEFAULT_OLLAMA_CONFIG,
+        stageSteps: { ...DEFAULT_STAGE_STEPS },
+        pipelineSteps: DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s })),
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<OllamaStudioConfig>;
     const model =
       typeof parsed.model === 'string' && parsed.model.trim()
@@ -133,6 +379,8 @@ export function loadOllamaConfig(): OllamaStudioConfig {
         : 'default';
     const specMode = normalizeCqnlSpecMode(parsed.specMode, parsed.sendCqnlSpec);
     const selectedSpecStage = normalizeCqnlSpecStage(parsed.selectedSpecStage, 'idea');
+    const normalizedStageSteps = normalizeStageSteps(parsed.stageSteps);
+    const pipelineSteps = normalizePipelineSteps(parsed.pipelineSteps, normalizedStageSteps);
     return {
       baseUrl:
         typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim()
@@ -145,11 +393,18 @@ export function loadOllamaConfig(): OllamaStudioConfig {
         typeof parsed.enableThinkingStream === 'boolean'
           ? parsed.enableThinkingStream
           : true,
+      enableDebugLog:
+        typeof parsed.enableDebugLog === 'boolean'
+          ? parsed.enableDebugLog
+          : false,
       sendCqnlSpec: specMode !== 'none',
       specMode,
       selectedSpecStage,
       customContextBlock: sanitizeCustomContextBlock(parsed.customContextBlock),
-      stageSteps: normalizeStageSteps(parsed.stageSteps),
+      stageSteps: Array.isArray(parsed.pipelineSteps) && parsed.pipelineSteps.length > 0
+        ? deriveStageStepsFromPipeline(pipelineSteps)
+        : normalizedStageSteps,
+      pipelineSteps,
       keepAlive:
         typeof parsed.keepAlive === 'string' && parsed.keepAlive.trim()
           ? parsed.keepAlive.trim()
@@ -170,7 +425,11 @@ export function loadOllamaConfig(): OllamaStudioConfig {
           : DEFAULT_HARDWARE_PROFILE,
     };
   } catch {
-    return { ...DEFAULT_OLLAMA_CONFIG, stageSteps: { ...DEFAULT_STAGE_STEPS } };
+    return {
+      ...DEFAULT_OLLAMA_CONFIG,
+      stageSteps: { ...DEFAULT_STAGE_STEPS },
+      pipelineSteps: DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s })),
+    };
   }
 }
 
@@ -178,6 +437,8 @@ export function saveOllamaConfig(cfg: OllamaStudioConfig): void {
   try {
     const specMode = normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec);
     const selectedSpecStage = normalizeCqnlSpecStage(cfg.selectedSpecStage, 'idea');
+    const pipelineSteps = normalizePipelineSteps(cfg.pipelineSteps, cfg.stageSteps);
+    const stageSteps = deriveStageStepsFromPipeline(pipelineSteps);
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -186,7 +447,10 @@ export function saveOllamaConfig(cfg: OllamaStudioConfig): void {
         specMode,
         selectedSpecStage,
         sendCqnlSpec: specMode !== 'none',
+        enableDebugLog: cfg.enableDebugLog === true,
         customContextBlock: sanitizeCustomContextBlock(cfg.customContextBlock),
+        pipelineSteps,
+        stageSteps,
       })
     );
   } catch {

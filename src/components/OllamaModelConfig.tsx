@@ -8,6 +8,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronUp,
@@ -17,8 +19,10 @@ import {
   Download,
   FileCode2,
   Gauge,
+  GripVertical,
   HardDrive,
   Laptop,
+  Plus,
   RefreshCw,
   Save,
   Sparkles,
@@ -28,23 +32,31 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_OLLAMA_CONFIG,
-  DEFAULT_STAGE_STEPS,
+  DEFAULT_PIPELINE_STEPS,
+  MAX_PIPELINE_STEPS,
+  PIPELINE_TEAM_PRESETS,
   STAGE_RECURSION_KEYS,
-  clampStageStep,
+  buildPresetPipelineSteps,
   deleteOllamaModel,
+  deriveStageStepsFromPipeline,
   detectServerHardware,
   fetchOllamaHealth,
   formatModelSize,
   listOllamaModels,
   listRunningOllamaModels,
   loadOllamaConfig,
-  normalizeStageSteps,
+  makePipelineStepId,
+  movePipelineStep,
+  normalizePipelineSteps,
   pullOllamaModel,
   saveOllamaConfig,
+  type ConfigurableStageKey,
   type OllamaModelInfo,
   type OllamaPullProgress,
   type OllamaRunningModel,
   type OllamaStudioConfig,
+  type PipelineStepSlot,
+  type PipelineTeamPreset,
   type StageRecursionConfig,
 } from '../engine/ollama_config';
 import {
@@ -419,24 +431,98 @@ export function OllamaModelConfig({
     }
   };
 
-  const stageSteps: StageRecursionConfig = useMemo(
-    () => normalizeStageSteps(cfg.stageSteps),
-    [cfg.stageSteps]
+  const [dragStepIdx, setDragStepIdx] = useState<number | null>(null);
+  const [dropStepIdx, setDropStepIdx] = useState<number | null>(null);
+  const [addStagePick, setAddStagePick] = useState<ConfigurableStageKey>('ux_post_tidy');
+
+  const pipelineSteps: PipelineStepSlot[] = useMemo(
+    () => normalizePipelineSteps(cfg.pipelineSteps, cfg.stageSteps),
+    [cfg.pipelineSteps, cfg.stageSteps]
   );
 
-  const setStageStep = (key: keyof StageRecursionConfig, val: number) => {
+  const stageSteps: StageRecursionConfig = useMemo(
+    () => deriveStageStepsFromPipeline(pipelineSteps),
+    [pipelineSteps]
+  );
+
+  const updatePipelineSteps = (next: PipelineStepSlot[]) => {
+    const trimmed = next.slice(0, MAX_PIPELINE_STEPS);
     setCfg((prev) => ({
       ...prev,
-      stageSteps: {
-        ...normalizeStageSteps(prev.stageSteps),
-        [key]: clampStageStep(val),
-      },
+      pipelineSteps: trimmed,
+      stageSteps: deriveStageStepsFromPipeline(trimmed),
     }));
   };
 
-  const applyStepPreset = (steps: StageRecursionConfig, label: string) => {
-    setCfg((prev) => ({ ...prev, stageSteps: { ...steps } }));
-    setMsg({ kind: 'ok', text: `Applied ${label} recursive step preset.` });
+  const applyTeamPreset = (presetId: PipelineTeamPreset['id'], label: string) => {
+    const existingByStage: Partial<Record<ConfigurableStageKey, string>> = {};
+    for (const slot of pipelineSteps) {
+      if (slot.model?.trim() && !existingByStage[slot.stage]) {
+        existingByStage[slot.stage] = slot.model.trim();
+      }
+    }
+    const next = buildPresetPipelineSteps(presetId, existingByStage);
+    updatePipelineSteps(next);
+    setMsg({ kind: 'ok', text: `Loaded "${label}" team (${next.length} steps).` });
+  };
+
+  const handleStepDrop = (targetIdx: number) => {
+    if (dragStepIdx !== null && dragStepIdx !== targetIdx) {
+      updatePipelineSteps(movePipelineStep(pipelineSteps, dragStepIdx, targetIdx));
+    }
+    setDragStepIdx(null);
+    setDropStepIdx(null);
+  };
+
+  const addPipelineStep = (stage: ConfigurableStageKey, label?: string) => {
+    if (pipelineSteps.length >= MAX_PIPELINE_STEPS) {
+      setMsg({ kind: 'info', text: `Maximum ${MAX_PIPELINE_STEPS} pipeline steps reached.` });
+      return;
+    }
+    const id = `${makePipelineStepId(stage, pipelineSteps.length)}_${Date.now().toString(36).slice(-3)}`;
+    updatePipelineSteps([...pipelineSteps, { id, stage, enabled: true, ...(label ? { label } : {}) }]);
+  };
+
+  const addPingPongLoop = (a: ConfigurableStageKey, b: ConfigurableStageKey, aLabel: string, bLabel: string) => {
+    if (pipelineSteps.length + 2 > MAX_PIPELINE_STEPS) {
+      setMsg({ kind: 'info', text: `Need 2 free slots (max ${MAX_PIPELINE_STEPS} steps).` });
+      return;
+    }
+    const nonce = Date.now().toString(36).slice(-3);
+    updatePipelineSteps([
+      ...pipelineSteps,
+      { id: `${makePipelineStepId(a, pipelineSteps.length)}_${nonce}`, stage: a, enabled: true, label: aLabel },
+      { id: `${makePipelineStepId(b, pipelineSteps.length + 1)}_${nonce}`, stage: b, enabled: true, label: bLabel },
+    ]);
+    setMsg({ kind: 'ok', text: `Added ${aLabel} ↔ ${bLabel} loop.` });
+  };
+
+  const duplicateStepAt = (idx: number) => {
+    if (pipelineSteps.length >= MAX_PIPELINE_STEPS) return;
+    const src = pipelineSteps[idx];
+    if (!src) return;
+    const copy: PipelineStepSlot = {
+      ...src,
+      id: `${makePipelineStepId(src.stage, pipelineSteps.length)}_${Date.now().toString(36).slice(-3)}`,
+      label: src.label ? `${src.label.slice(0, 30)} #2` : `${STAGE_STEP_LABELS[src.stage].label} #2`,
+    };
+    const next = [...pipelineSteps];
+    next.splice(idx + 1, 0, copy);
+    updatePipelineSteps(next);
+  };
+
+  const removeStepAt = (idx: number) => {
+    if (pipelineSteps.length <= 1) {
+      setMsg({ kind: 'info', text: 'Keep at least 1 step in the pipeline.' });
+      return;
+    }
+    updatePipelineSteps(pipelineSteps.filter((_, i) => i !== idx));
+  };
+
+  const patchStepAt = (idx: number, patch: Partial<PipelineStepSlot>) => {
+    updatePipelineSteps(
+      pipelineSteps.map((s, i) => (i === idx ? { ...s, ...patch } : s))
+    );
   };
 
   const specMode: CqnlSpecMode = normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec);
@@ -454,16 +540,19 @@ export function OllamaModelConfig({
     const sanitizedCustom = sanitizeCustomContextBlock(cfg.customContextBlock);
     const nextSpecMode = normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec);
     const nextSelectedStage = normalizeCqnlSpecStage(cfg.selectedSpecStage, previewStage);
+    const nextPipelineSteps = pipelineSteps.length > 0 ? pipelineSteps : DEFAULT_PIPELINE_STEPS;
     const nextCfg: OllamaStudioConfig = {
       ...cfg,
       baseUrl: normalizedBase,
       visualModel: (cfg.visualModel ?? '').trim(),
       enableThinkingStream: cfg.enableThinkingStream !== false,
+      enableDebugLog: cfg.enableDebugLog === true,
       specMode: nextSpecMode,
       selectedSpecStage: nextSelectedStage,
       sendCqnlSpec: nextSpecMode !== 'none',
       customContextBlock: sanitizedCustom,
-      stageSteps,
+      pipelineSteps: nextPipelineSteps,
+      stageSteps: deriveStageStepsFromPipeline(nextPipelineSteps),
       activeTier,
       tierModels,
       model: tierModels[activeTier] || cfg.model,
@@ -985,79 +1074,231 @@ export function OllamaModelConfig({
         )}
       </div>
 
-      {/* Recursive Steps per Stage & Visual Verifier */}
+      {/* Custom Pipeline Team Order (Drag & Drop + Per-Step Models) */}
       <div className="mb-4 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#0B0F17]">
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="mb-2.5 flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="font-mono text-[11px] font-bold uppercase tracking-wide text-slate-800 dark:text-slate-200">
-              Recursive Steps per Stage &amp; Visual Verifier
+              Pipeline Team Order &amp; Per-Step Models
             </div>
             <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-              Set how many recursive LLM refinement passes run per stage (1–5).
+              Drag steps (or use ↑/↓) to staff back-and-forth expert loops and assign a different Ollama model to any specialist.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
-            <button
-              type="button"
-              onClick={() =>
-                applyStepPreset(
-                  { uml_draft: 1, uml_critique: 1, ux_pre_layout: 1, ui_synthesize: 1, logic_synthesize: 1, ux_post_tidy: 1, data_synthesize: 1, visual_verify: 1 },
-                  'Fast 1×'
-                )
-              }
-              className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-300"
-            >
-              Fast 1×
-            </button>
-            <button
-              type="button"
-              onClick={() => applyStepPreset(DEFAULT_STAGE_STEPS, 'Balanced')}
-              className="rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300"
-            >
-              Balanced
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                applyStepPreset(
-                  { uml_draft: 2, uml_critique: 3, ux_pre_layout: 1, ui_synthesize: 2, logic_synthesize: 2, ux_post_tidy: 2, data_synthesize: 2, visual_verify: 2 },
-                  'Deep'
-                )
-              }
-              className="rounded border border-violet-300 bg-violet-50 px-2 py-0.5 text-violet-800 hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300"
-            >
-              Deep
-            </button>
+            {PIPELINE_TEAM_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                title={preset.description}
+                onClick={() => applyTeamPreset(preset.id, preset.label)}
+                className={`rounded border px-2 py-0.5 transition-colors ${
+                  preset.id === 'game_ui'
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : preset.id === 'deep_ratify'
+                      ? 'border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-300'
+                      : preset.id === 'balanced'
+                        ? 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-300'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
-          {STAGE_RECURSION_KEYS.map((key) => {
-            const meta = STAGE_STEP_LABELS[key];
+        <datalist id="cqnl-step-models">
+          {installedNames.map((n) => (
+            <option key={`step_inst_${n}`} value={n} />
+          ))}
+          {VISION_SUGGESTIONS.map((v) => (
+            <option key={`step_vis_${v}`} value={v} />
+          ))}
+        </datalist>
+
+        <div
+          className="mb-2.5 space-y-1.5"
+          aria-label="Custom ordered pipeline steps"
+        >
+          {pipelineSteps.map((slot, idx) => {
+            const meta = STAGE_STEP_LABELS[slot.stage];
+            const isDragging = dragStepIdx === idx;
+            const isDropTarget = dropStepIdx === idx && dragStepIdx !== null && dragStepIdx !== idx;
+            const enabled = slot.enabled !== false;
             return (
-              <label
-                key={key}
-                className="flex flex-col gap-1 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-2 dark:border-slate-800 dark:bg-[#0E131D]"
+              <div
+                key={slot.id}
+                draggable
+                onDragStart={(e) => {
+                  setDragStepIdx(idx);
+                  try {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', String(idx));
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dropStepIdx !== idx) setDropStepIdx(idx);
+                }}
+                onDragLeave={() => {
+                  if (dropStepIdx === idx) setDropStepIdx(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleStepDrop(idx);
+                }}
+                onDragEnd={() => {
+                  setDragStepIdx(null);
+                  setDropStepIdx(null);
+                }}
+                className={`flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-1.5 transition-colors sm:flex-nowrap ${
+                  isDropTarget
+                    ? 'border-sky-500 bg-sky-50/70 dark:border-sky-400 dark:bg-sky-500/15'
+                    : isDragging
+                      ? 'border-violet-400 bg-violet-50/60 opacity-60 dark:border-violet-400 dark:bg-violet-500/15'
+                      : enabled
+                        ? 'border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#0E131D]'
+                        : 'border-dashed border-slate-200 bg-slate-50/30 opacity-55 dark:border-slate-800 dark:bg-[#0E131D]/40'
+                }`}
               >
-                <span className="truncate font-mono text-[10px] font-bold text-slate-800 dark:text-slate-200">
-                  {meta.label}
+                <span
+                  className="inline-flex cursor-grab items-center text-slate-400 active:cursor-grabbing dark:text-slate-500"
+                  title="Drag to reorder"
+                >
+                  <GripVertical className="h-3.5 w-3.5" />
                 </span>
-                <span className="truncate text-[9.5px] text-slate-500 dark:text-slate-400">
-                  {meta.hint}
+                <span className="w-5 shrink-0 text-center font-mono text-[10px] font-bold text-slate-400 tabular-nums">
+                  {idx + 1}
                 </span>
                 <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  step={1}
-                  aria-label={`${meta.label} recursive steps`}
-                  value={stageSteps[key]}
-                  onChange={(e) => setStageStep(key, Number(e.target.value))}
-                  className="mt-0.5 w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs font-semibold text-slate-900 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(e) => patchStepAt(idx, { enabled: e.target.checked })}
+                  aria-label={`Enable step ${idx + 1} ${meta.label}`}
+                  className="h-3.5 w-3.5 shrink-0 accent-emerald-600"
                 />
-              </label>
+                <select
+                  value={slot.stage}
+                  aria-label={`Specialist stage for step ${idx + 1}`}
+                  onChange={(e) =>
+                    patchStepAt(idx, { stage: e.target.value as ConfigurableStageKey })
+                  }
+                  className="w-36 shrink-0 rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-[10.5px] font-semibold text-slate-800 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                >
+                  {STAGE_RECURSION_KEYS.map((k) => (
+                    <option key={k} value={k}>
+                      {STAGE_STEP_LABELS[k].label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={slot.label ?? ''}
+                  onChange={(e) => patchStepAt(idx, { label: e.target.value })}
+                  placeholder={meta.hint}
+                  aria-label={`Custom role label for step ${idx + 1}`}
+                  className="w-28 shrink rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-[10px] text-slate-700 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 sm:w-32"
+                />
+                <input
+                  type="text"
+                  list="cqnl-step-models"
+                  value={slot.model ?? ''}
+                  onChange={(e) => patchStepAt(idx, { model: e.target.value })}
+                  placeholder={`Default (${tierModels[activeTier]})`}
+                  aria-label={`Ollama model override for step ${idx + 1}`}
+                  className="min-w-[140px] flex-1 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                />
+                <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => updatePipelineSteps(movePipelineStep(pipelineSteps, idx, idx - 1))}
+                    title="Move up"
+                    aria-label={`Move step ${idx + 1} up`}
+                    className="rounded border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-35 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-400 dark:hover:text-slate-100"
+                  >
+                    <ArrowUp className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === pipelineSteps.length - 1}
+                    onClick={() => updatePipelineSteps(movePipelineStep(pipelineSteps, idx, idx + 1))}
+                    title="Move down"
+                    aria-label={`Move step ${idx + 1} down`}
+                    className="rounded border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-35 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-400 dark:hover:text-slate-100"
+                  >
+                    <ArrowDown className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pipelineSteps.length >= MAX_PIPELINE_STEPS}
+                    onClick={() => duplicateStepAt(idx)}
+                    title="Duplicate step for back-and-forth pass"
+                    aria-label={`Duplicate step ${idx + 1}`}
+                    className="rounded border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-100 hover:text-sky-700 disabled:opacity-35 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-400 dark:hover:text-sky-300"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pipelineSteps.length <= 1}
+                    onClick={() => removeStepAt(idx)}
+                    title="Remove step"
+                    aria-label={`Remove step ${idx + 1}`}
+                    className="rounded border border-slate-200 bg-white p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-35 dark:border-slate-700 dark:bg-[#0B0F17] dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
             );
           })}
+        </div>
+
+        {/* Add step / ping-pong loop bar */}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={addStagePick}
+              aria-label="Choose specialist to append"
+              onChange={(e) => setAddStagePick(e.target.value as ConfigurableStageKey)}
+              className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10.5px] text-slate-800 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-100"
+            >
+              {STAGE_RECURSION_KEYS.map((k) => (
+                <option key={k} value={k}>
+                  {STAGE_STEP_LABELS[k].label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => addPipelineStep(addStagePick)}
+              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-mono text-[10.5px] font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <Plus className="h-3 w-3" />
+              Add Step
+            </button>
+            <button
+              type="button"
+              onClick={() => addPingPongLoop('ui_synthesize', 'ux_post_tidy', 'UI Polish', 'UX Audit')}
+              className="rounded border border-emerald-200 bg-emerald-50/70 px-2 py-1 font-mono text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+            >
+              + UI ↔ UX Loop
+            </button>
+            <button
+              type="button"
+              onClick={() => addPingPongLoop('uml_draft', 'uml_critique', 'Revise Spec', 'Ratify Spec')}
+              className="rounded border border-violet-200 bg-violet-50/70 px-2 py-1 font-mono text-[10px] font-semibold text-violet-800 hover:bg-violet-100 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300"
+            >
+              + Draft ↔ Critique
+            </button>
+          </div>
+          <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {pipelineSteps.filter((s) => s.enabled !== false).length}/{pipelineSteps.length} active (max {MAX_PIPELINE_STEPS})
+          </span>
         </div>
 
         <div className="flex flex-col gap-2 border-t border-slate-200 pt-2.5 dark:border-slate-800 sm:flex-row sm:items-end sm:justify-between">
@@ -1095,15 +1336,29 @@ export function OllamaModelConfig({
             </div>
           </label>
 
-          <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-200">
-            <input
-              type="checkbox"
-              checked={cfg.enableThinkingStream !== false}
-              onChange={(e) => setCfg((c) => ({ ...c, enableThinkingStream: e.target.checked }))}
-              className="h-3.5 w-3.5 accent-violet-600"
-            />
-            Stream Thinking Buffer
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={cfg.enableThinkingStream !== false}
+                onChange={(e) => setCfg((c) => ({ ...c, enableThinkingStream: e.target.checked }))}
+                className="h-3.5 w-3.5 accent-violet-600"
+              />
+              Stream Thinking Buffer
+            </label>
+            <label
+              title="Record an append-only error/info/out debug log during pipeline runs and enable Save Log in the 5D Pipeline modal."
+              className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-200"
+            >
+              <input
+                type="checkbox"
+                checked={cfg.enableDebugLog === true}
+                onChange={(e) => setCfg((c) => ({ ...c, enableDebugLog: e.target.checked }))}
+                className="h-3.5 w-3.5 accent-emerald-600"
+              />
+              Append-Only Debug Log (error/info/out)
+            </label>
+          </div>
         </div>
       </div>
 

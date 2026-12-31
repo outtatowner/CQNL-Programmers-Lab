@@ -2,34 +2,49 @@
 
 > Deterministic systems programming lab built around Studio 5D (`(. asm (. Qt<T> (. lisp ())))`), typed `Qt<T>` views, 6NF temporal state, and a shallow peer `mesh<T>` VM shim.
 
+`llms.txt` aids inference-time discovery; it does not force search or AI crawlers to index a route.
+
 ## Execution Domain & Explicit Non-Claims
 
 - **Domain**: `SIMULATED_HOST_MODEL` (browser/Node host simulation).
 - **NOT claimed**: sky130 GDS/DRC tapeout closure, native Qt 6 binary parity, or compiled Lean/lake proofs.
-- **Shim scope**: `cqnl_vm_esp32_shim/` runs two shallow peers in-process in RAM (no `malloc`, no floating point, no sockets/HTTP).
+- **Shim scope**: `cqnl_vm_esp32_shim/` is a non-silicon embedded reference fixture (`platformio.ini`, `cqnl_vm_t.hpp`, `cqnl_mesh_t.hpp`, `app.asm`, `app.lisp`, `src/main.cpp`) running two shallow peers in-process in RAM (no `malloc`, no floating point, no sockets/HTTP) unless separately verified on hardware.
+- **Shim deduplication rule**: If a coauthor or patch archive embeds a copy of `cqnl_vm_esp32_shim/`, verify its SHA-256 against the canonical shim entries in `slice-manifest.json` rather than treating duplicates as independent proofs.
 
-## Routes & Surfaces
+## Routes & Machine-Readable Mirrors
 
-- `/` — Studio 5D interactive workspace (`Mc5dFlowStudio`)
-- `/doc/` — Static no-JS documentation index (`public/doc/index.html`)
-- `/llms.txt` — Machine-readable repository index (`public/llms.txt`)
-- In-app views (via Panels / TopBar): Studio 5D, Scope `5D→()`, EPOC, UML→Scheme, `5D→1D`, `3D+t`, HWA Edit, `Qt<T>` Designer, Code, 6NF, FSM, Voxel 5D, Lab Kit, `/dev/fb0` & `/dev/fb1` Diagnostics, CQNL Simulator
+- [Studio 5D Workspace](/) — Interactive React workspace (serves HTTP `Link` alternates and HTML `<link rel="alternate">` tags)
+- [Documentation Index (No-JS)](/doc/) — Static documentation mirror (`public/doc/index.html`, served with `X-Content-Type-Options: nosniff`)
+- [README (Markdown)](/README.md) — Direct Markdown repository overview (`text/markdown`)
+- [LLM Entry Map](/llms.txt) — This structured index (`public/llms.txt`)
+- [Slice Manifest](/slice-manifest.json) — Deduplicated SHA-256 fixture and embedded shim manifest mapped to tests
+- [SHA-256 Checksums](/SHA256SUMS.txt) — Locked checksums for manifest fixtures, docs, release archive, and static assets
+- [Source Release Metadata](/downloads/source-release.json) — Size, file count, and SHA-256 for the clean source archive
+- [Clean Source Archive](/downloads/cqnl-programmers-lab-source.tar.gz) — Self-hostable release tarball
+- [Nostr NIP-94 Metadata](/downloads/nostr-nip94.json) — Unsigned `kind:1063` file event templates with lowercase `m`, `size`, `x`/`ox` parity, and aligned `imeta` tags
+- [AI Studio Text Assets](/assets/aistudio/) — Direct `text/plain` reference snapshots (`codebase_d1426ac9.txt`, `qt_nomoc_3637c6db.txt`, `engine.0.0_d355b6de.txt`, `esp_*.txt`, `qt_*.txt`)
+
+## Release Scope & Nostr Provenance
+
+- **Excluded from git & source tarballs**: `.aistudio/` (including `.aistudio/artifacts/**` screenshots), `dev-dist/`, `dist/`, `.verify/`, `.playwright-cli/`, and `.env*` (except `.env.example`).
+- **Nostr `kind:1063` parity**: Every artifact listed in `public/downloads/nostr-nip94.json` carries exact `url`, lowercase `m` MIME type, byte `size`, matching `x` and `ox` SHA-256 digests, and aligned `imeta` tags.
+- **Offline signing only**: Sign Nostr events offline (BIP-340) with external key management. Never store `nsec` or signing secrets in git, CI logs, or client bundles.
 
 ## Key Modules & Artifacts
 
-- `src/engine/boundary_gate.ts` — Boundary Gate A (`1→ALLOW`, `0→DENY`, else `DEFER`), Scott preorder (`⊑`), anti-commutative cons order check, zero-mutation fail-closed replay, deterministic trace export, explicit non-claims
-- `src/engine/cqnl_core.ts` — Strict Q16.16 `.qco` parser, VM stepping, BAN3/LYAP constants, honest attestation gates
-- `src/engine/cqnl_vm_cornerstone.ts` — Studio 5D cornerstone peer `mesh<T>` image builder (host simulated preview)
-- `src/engine/qt_bridge.ts` — Host-simulated `Qt<T>` / `/dev/fb0` workstation bridge
-- `src/engine/coauthor.ts` — Local host co-author surface (holes, qualia, congruence, `findHoleForms`)
-- `cqnl_vm_esp32_shim/` — Freestanding shallow C++17 peer VM headers and in-process RAM demo
-- `slice-manifest.json` — Deduplicated SHA-256 fixture/file manifest mapped to deterministic tests
-- `SHA256SUMS.txt` — Locked checksums for manifest fixtures, docs, and public indexes
+- [Boundary Gate Engine](/src/engine/boundary_gate.ts) — Boundary Gate A (`1→ALLOW`, `0→DENY`, else `DEFER`), Scott preorder (`⊑`), anti-commutative cons order check, zero-mutation fail-closed replay
+- [CQNL Core](/src/engine/cqnl_core.ts) — Strict Q16.16 `.qco` parser, VM stepping, BAN3/LYAP constants, honest attestation gates
+- [Release Provenance Engine](/src/engine/release_provenance.ts) — NIP-94 `kind:1063` / `imeta` parity, `nsec` secret scanner, shim deduplication, and `llms.txt` structure checks
+- [Qt Bridge](/src/engine/qt_bridge.ts) — Host-simulated `Qt<T>` / `/dev/fb0` workstation bridge
+- [Co-Author Surface](/src/engine/coauthor.ts) — Local host co-author surface (holes, qualia, congruence, `findHoleForms`)
+- [Embedded Shim](/cqnl_vm_esp32_shim/docs/SHIM.md) — Freestanding shallow C++17 peer VM reference and non-claims
 
 ## Commands
 
 - Install: `npm install`
 - Test all engine suites: `npx tsx --test src/engine/*.test.ts`
 - Test boundary & manifest parity: `npx tsx --test src/engine/boundary_gate.test.ts`
+- Pack source & regenerate NIP-94 manifest: `npm run pack:source`
+- Verify release parity (`SHA256SUMS.txt`, shim dedup, NIP-94, `llms.txt`, tarball scope): `npm run release:verify`
 - Build: `npm run build`
 - Type check: `npx tsc --noEmit`
