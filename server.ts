@@ -116,7 +116,47 @@ function detectHostHardware(): DetectedHardware {
   };
 }
 
-type AiAssistMode = 'idea' | 'handler' | 'lisp_loop' | '6nf';
+type AiAssistMode =
+  | 'idea'
+  | 'handler'
+  | 'lisp_loop'
+  | '6nf'
+  | 'uml_draft'
+  | 'uml_critique'
+  | 'ui_synthesize'
+  | 'logic_synthesize'
+  | 'data_synthesize'
+  | 'visual_verify';
+
+const ALLOWED_AI_MODES = new Set<AiAssistMode>([
+  'idea',
+  'handler',
+  'lisp_loop',
+  '6nf',
+  'uml_draft',
+  'uml_critique',
+  'ui_synthesize',
+  'logic_synthesize',
+  'data_synthesize',
+  'visual_verify',
+]);
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeBase64Image(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^data:image\/(?:png|jpeg|webp);base64,/i, '');
+  if (!cleaned || cleaned.length > 2_800_000) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null;
+  return cleaned;
+}
 
 const SYSTEM_BASE =
   'You are the CQNL co-author assistant for an ESP32-S3 Studio. ' +
@@ -152,6 +192,358 @@ const ATOMS_6NF_SCHEMA_HINT = `{
   "atoms": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }],
   "explanation": ""
 }`;
+
+const UML_DRAFT_SCHEMA_HINT = `{
+  "name": "ShortAppName",
+  "description": "one concise sentence",
+  "classes": [{
+    "name": "ClassName",
+    "stereotype": "boundary|state-machine|specialist|entity|contract|actor",
+    "attributes": [{ "name": "reading", "type": "int32", "initialValue": "0" }],
+    "operations": [{ "name": "step", "params": "", "returnType": "int32", "schemeExpr": "(emit 1)" }],
+    "invariants": ["(>= reading 0)"],
+    "states": [{ "from": "IDLE", "event": "onTick", "guard": "1", "to": "ACTIVE", "action": "(emit 1)" }]
+  }],
+  "relations": [{ "from": "ClassA", "to": "ClassB", "kind": "message|composition|association|dependency", "label": "signal" }],
+  "userStories": [{ "actor": "operator", "targetClass": "ClassA", "text": "As an operator, when ... it ... so it feels ..." }]
+}`;
+
+const UML_CRITIQUE_SCHEMA_HINT = `{
+  "score": 85,
+  "ratified": true,
+  "summary": "one sentence summarizing refinement",
+  "invariantsToAdd": [{ "className": "ClassName", "invariant": "(>= reading 0)" }],
+  "statesToAdd": [{ "className": "CtrlClass", "from": "ACTIVE", "event": "onFault", "guard": "1", "to": "FAULT_SAFE", "action": "(emit 0)" }],
+  "storiesToAdd": [{ "actor": "operator", "text": "clean separated user story" }],
+  "resolvedIssues": ["what was tightened"],
+  "openQuestions": []
+}`;
+
+const UI_SYNTH_SCHEMA_HINT = `{
+  "appName": "string",
+  "summary": "one sentence",
+  "widgets": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|QProgressBar", "label": "", "value": "", "x": 10, "y": 40, "w": 100, "h": 44, "action": "(emit 1)", "partId": "potentiometer|push_button|thermistor_ntc|photoresistor_ldr|ultrasonic_hcsr04|rgb_led|active_buzzer|seg7_display|st7789_240|" }]
+}`;
+
+const LOGIC_SYNTH_SCHEMA_HINT = `{
+  "lispLoop": "runnable integer CQNL Lisp with (define ...) (if ...) (emit ...)",
+  "handlers": [{ "label": "", "widgetIndex": 0, "event": "onClick|onChange|onTick", "fromState": "IDLE", "targetState": "ACTIVE", "rawExpr": "(emit 1)" }],
+  "explanation": ""
+}`;
+
+const VISUAL_VERIFY_SCHEMA_HINT = `{
+  "verdict": "pass|warn|fail",
+  "score": 88,
+  "summary": "one crisp sentence describing /dev/fb1 visual quality",
+  "reasoning": "concise layout/contrast/legibility observations",
+  "issues": [{ "severity": "error|warn|info", "widgetId": "optional", "message": "", "fixHint": "" }],
+  "widgetFixes": [{ "widgetId": "", "x": 12, "y": 28, "w": 120, "h": 32, "label": "optional" }]
+}`;
+
+function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<string, unknown>): string {
+  const specDigest = typeof ctx.specDigest === 'string' ? ctx.specDigest.trim().slice(0, 1400) : '';
+  const blockCtx =
+    ctx.selectedBlock && typeof ctx.selectedBlock === 'object'
+      ? JSON.stringify(ctx.selectedBlock).slice(0, 420)
+      : '';
+  const safeCtx: Record<string, unknown> = { ...ctx };
+  delete safeCtx.fbImageBase64;
+  const ctxSummary = JSON.stringify(safeCtx).slice(0, 1600);
+  const groundingPrefix = [
+    specDigest ? `RATIFIED SPEC DOCUMENT:\n${specDigest}` : '',
+    blockCtx ? `FOCUSED 5D BLOCK CONTEXT:\n${blockCtx}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  if (mode === 'idea') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `Design a complete CQNL ESP32 app idea for: "${prompt}".\n` +
+      `Current context: ${ctxSummary}\n` +
+      `Wire widgets, handlers, lispLoop, and 6NF atoms.\n` +
+      `Respond with JSON only matching this shape:\n${IDEA_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'handler') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `Design one reactive CQNL Lisp handler for: "${prompt}".\n` +
+      `Current context: ${ctxSummary}\n` +
+      `Keep rawExpr clean and runnable, e.g. (emit (+ 20 22)).\n` +
+      `Respond with JSON only matching this shape:\n${HANDLER_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'lisp_loop') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `Design a concise runnable CQNL Lisp logic loop for: "${prompt}".\n` +
+      `Current context: ${ctxSummary}\n` +
+      `Use (define ...) (if ...) arithmetic and (emit ...).\n` +
+      `Respond with JSON only matching this shape:\n${LISP_LOOP_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'uml_draft') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `Draft an executable UML 2.x specification model with humanist user stories (datum, factum, qualia) for: "${prompt}".\n` +
+      `Hardware & EPOC context: ${ctxSummary}\n` +
+      `Keep schemeExpr pure integer Lisp. Include safety invariants and state transitions.\n` +
+      `Respond with JSON only matching this shape:\n${UML_DRAFT_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'uml_critique') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `Critique and refine this UML Specification Document: "${prompt}".\n` +
+      `Current UML & open questions: ${ctxSummary}\n` +
+      `Split compounded datum/factum clauses, add missing invariants or fail-closed states, and set ratified=true only when ready (score >= 80 and openQuestions empty).\n` +
+      `Respond with JSON only matching this shape:\n${UML_CRITIQUE_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'ui_synthesize') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `Synthesize Qt<T> UI widgets and valid CQNL native sensor/actuator partIds for: "${prompt}".\n` +
+      `Context: ${ctxSummary}\n` +
+      `Respond with JSON only matching this shape:\n${UI_SYNTH_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'logic_synthesize') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `Synthesize runnable integer CQNL Lisp loop and reactive handlers grounded in the Spec and UI widgets for: "${prompt}".\n` +
+      `Context: ${ctxSummary}\n` +
+      `Respond with JSON only matching this shape:\n${LOGIC_SYNTH_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'visual_verify') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `You are the /dev/fb1 visual verifier LLM inspecting an ESP32 framebuffer UI exposed over HTTP.\n` +
+      `Task: "${prompt}".\n` +
+      `Framebuffer & widget telemetry: ${ctxSummary}\n` +
+      `Check clipping, round-bezel margins, widget overlaps, legibility, label truncation, and touch-target sizing. Provide concrete widgetFixes with clamped integer coordinates when needed.\n` +
+      `Respond with JSON only matching this shape:\n${VISUAL_VERIFY_SCHEMA_HINT}`
+    );
+  }
+  return (
+    `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+    `Generate 4 to 8 normalized 6NF atomic tuples for: "${prompt}".\n` +
+    `Current context: ${ctxSummary}\n` +
+    `Respond with JSON only matching this shape:\n${ATOMS_6NF_SCHEMA_HINT}`
+  );
+}
+
+interface StoredDevFbFrame {
+  appName: string;
+  chip: string;
+  profile: string;
+  driver: string;
+  shape: 'rect' | 'round';
+  width: number;
+  height: number;
+  bpp: number;
+  checksumHex: string;
+  displayValue: string;
+  widgets: Array<{
+    id: string;
+    qtClass: string;
+    label: string;
+    value: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    accent?: string;
+    partId?: string;
+  }>;
+  pngBuffer?: Buffer;
+  updatedAt: string;
+}
+
+interface DevFbInputEvent {
+  seq: number;
+  type: string;
+  x?: number;
+  y?: number;
+  button?: number;
+  buttons?: number;
+  dy?: number;
+  key?: string;
+  code?: string;
+  ts: string;
+}
+
+function renderDevFbWrapperHtml(frame: StoredDevFbFrame | null): string {
+  const title = escapeHtml(frame?.appName || 'CQNL /dev/fb Live Surface');
+  const w = Math.max(64, Math.min(800, frame?.width || 240));
+  const h = Math.max(64, Math.min(800, frame?.height || 240));
+  const driver = escapeHtml(frame?.driver || 'ST7789 / Virtual');
+  const isRound = frame?.shape === 'round';
+  const radius = isRound ? '50%' : '10px';
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${title} — /dev/fb HTTP Wrapper</title>
+  <style>
+    body{margin:0;min-height:100vh;background:#050a14;color:#e2e8f0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:18px;box-sizing:border-box}
+    .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;font-size:12px}
+    .btn{background:#0f172a;color:#cbd5e1;border:1px solid #334155;border-radius:6px;padding:5px 10px;cursor:pointer;font-family:inherit;font-size:11px}
+    .btn:hover{border-color:#38bdf8;color:#fff}
+    .wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;padding:12px;background:#0b1220;border:1px solid #1e293b;border-radius:14px}
+    canvas{border:2px solid #334155;border-radius:${radius};image-rendering:pixelated;cursor:crosshair;outline:none;max-width:90vw;height:auto;display:block}
+    canvas:focus{border-color:#38bdf8;box-shadow:0 0 0 3px rgba(56,189,248,.2)}
+    .meta{color:#7dd3fc;font-size:11px;text-align:center}
+    .log{width:min(560px,92vw);max-height:120px;overflow:auto;background:#020617;border:1px solid #1e293b;border-radius:8px;padding:8px 10px;font-size:11px;color:#86efac;white-space:pre-wrap}
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <strong>${title}</strong>
+    <span style="color:#64748b">· ${driver} (${w}×${h}${isRound ? ' round' : ''})</span>
+    <button class="btn" id="btnRefresh" type="button">Refresh (R)</button>
+    <button class="btn" id="btnGrid" type="button">Grid (G)</button>
+    <button class="btn" id="btnPause" type="button">Pause (P)</button>
+  </div>
+  <div class="wrap">
+    <canvas id="fb" width="${w}" height="${h}" tabindex="0" aria-label="/dev/fb interactive canvas"></canvas>
+  </div>
+  <div class="meta" id="meta">Waiting for /api/devfb/state…</div>
+  <div class="log" id="log">Mouse &amp; keyboard active: click/move/wheel the canvas or press keys (Arrows, Enter, Space, G grid, R refresh, P pause).</div>
+  <script>
+    (function () {
+      const cv = document.getElementById('fb');
+      const ctx = cv.getContext('2d');
+      const metaEl = document.getElementById('meta');
+      const logEl = document.getElementById('log');
+      let showGrid = false;
+      let paused = false;
+      let lastCursor = null;
+      let latestState = null;
+      const lines = [];
+      function pushLog(msg) {
+        lines.unshift(msg);
+        if (lines.length > 10) lines.pop();
+        logEl.textContent = lines.join('\\n');
+      }
+      function toFbCoord(ev) {
+        const r = cv.getBoundingClientRect();
+        const cw = cv.width || ${w};
+        const ch = cv.height || ${h};
+        return {
+          x: Math.max(0, Math.min(cw - 1, Math.round((ev.clientX - r.left) * (cw / Math.max(1, r.width))))),
+          y: Math.max(0, Math.min(ch - 1, Math.round((ev.clientY - r.top) * (ch / Math.max(1, r.height)))))
+        };
+      }
+      function sendInput(payload) {
+        const tag = payload.type + (payload.x != null ? ' (' + payload.x + ',' + payload.y + ')' : '') + (payload.key ? ' key=' + payload.key : '') + (payload.dy != null ? ' dy=' + payload.dy : '');
+        pushLog('[' + new Date().toLocaleTimeString() + '] ' + tag);
+        fetch('/api/devfb/input', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }).catch(function () {});
+      }
+      function drawFallback(st) {
+        const cw = cv.width, ch = cv.height;
+        ctx.fillStyle = '#060c18';
+        ctx.fillRect(0, 0, cw, ch);
+        const widgets = (st && Array.isArray(st.widgets)) ? st.widgets : [];
+        for (const wd of widgets) {
+          ctx.fillStyle = wd.qtClass === 'QPushButton' ? '#1e293b' : '#0f172a';
+          ctx.fillRect(wd.x, wd.y, wd.w, wd.h);
+          ctx.strokeStyle = wd.accent || '#38bdf8';
+          ctx.strokeRect(wd.x + 0.5, wd.y + 0.5, Math.max(1, wd.w - 1), Math.max(1, wd.h - 1));
+          ctx.fillStyle = '#e2e8f0';
+          ctx.font = '10px monospace';
+          ctx.fillText(String(wd.label || wd.value || wd.qtClass).slice(0, 18), wd.x + 4, wd.y + Math.min(wd.h - 4, 14));
+        }
+        if (widgets.length === 0) {
+          ctx.fillStyle = '#38bdf8';
+          ctx.font = '12px monospace';
+          ctx.fillText('/dev/fb () ready', 16, 40);
+        }
+      }
+      function drawOverlay() {
+        const cw = cv.width, ch = cv.height;
+        if (showGrid) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(56,189,248,0.22)';
+          ctx.lineWidth = 1;
+          for (let x = 20; x < cw; x += 20) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ch); ctx.stroke(); }
+          for (let y = 20; y < ch; y += 20) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cw, y); ctx.stroke(); }
+          ctx.restore();
+        }
+        if (lastCursor) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(134,239,172,0.75)';
+          ctx.beginPath();
+          ctx.arc(lastCursor.x, lastCursor.y, 4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      async function refresh() {
+        try {
+          const stRes = await fetch('/api/devfb/state');
+          if (!stRes.ok) return;
+          latestState = await stRes.json();
+          if (latestState.width && latestState.height && (cv.width !== latestState.width || cv.height !== latestState.height)) {
+            cv.width = latestState.width;
+            cv.height = latestState.height;
+          }
+          metaEl.textContent = (latestState.appName || 'CQNL') + ' · ' + (latestState.width || ${w}) + 'x' + (latestState.height || ${h}) + ' · widgets=' + ((latestState.widgets || []).length) + ' · CRC=' + (latestState.checksumHex || 'n/a') + ' · inputs=' + (latestState.inputCount || 0);
+          if (latestState.hasPng) {
+            const img = new Image();
+            img.onload = function () { ctx.clearRect(0, 0, cv.width, cv.height); ctx.drawImage(img, 0, 0, cv.width, cv.height); drawOverlay(); };
+            img.src = '/api/devfb/fb1.png?t=' + Date.now();
+          } else {
+            drawFallback(latestState);
+            drawOverlay();
+          }
+        } catch (_) {}
+      }
+      let moveTs = 0;
+      cv.addEventListener('mousemove', function (e) {
+        const now = Date.now();
+        lastCursor = toFbCoord(e);
+        if (now - moveTs < 75) return;
+        moveTs = now;
+        sendInput({ type: 'mousemove', x: lastCursor.x, y: lastCursor.y, buttons: e.buttons });
+      });
+      cv.addEventListener('mousedown', function (e) { cv.focus(); const p = toFbCoord(e); lastCursor = p; sendInput({ type: 'mousedown', x: p.x, y: p.y, button: e.button }); });
+      cv.addEventListener('mouseup', function (e) { const p = toFbCoord(e); lastCursor = p; sendInput({ type: 'mouseup', x: p.x, y: p.y, button: e.button }); });
+      cv.addEventListener('click', function (e) { const p = toFbCoord(e); lastCursor = p; sendInput({ type: 'click', x: p.x, y: p.y, button: e.button }); });
+      cv.addEventListener('wheel', function (e) { e.preventDefault(); const p = toFbCoord(e); sendInput({ type: 'wheel', x: p.x, y: p.y, dy: Math.round(e.deltaY) }); }, { passive: false });
+      window.addEventListener('keydown', function (e) {
+        const tag = (e.target && e.target.tagName) || '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (e.key === 'g' || e.key === 'G') { showGrid = !showGrid; refresh(); }
+        else if (e.key === 'r' || e.key === 'R') { refresh(); }
+        else if (e.key === 'p' || e.key === 'P') { paused = !paused; document.getElementById('btnPause').textContent = paused ? 'Resume (P)' : 'Pause (P)'; }
+        sendInput({ type: 'keydown', key: e.key, code: e.code });
+      });
+      window.addEventListener('keyup', function (e) {
+        const tag = (e.target && e.target.tagName) || '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        sendInput({ type: 'keyup', key: e.key, code: e.code });
+      });
+      document.getElementById('btnRefresh').addEventListener('click', refresh);
+      document.getElementById('btnGrid').addEventListener('click', function () { showGrid = !showGrid; refresh(); });
+      document.getElementById('btnPause').addEventListener('click', function () {
+        paused = !paused;
+        this.textContent = paused ? 'Resume (P)' : 'Pause (P)';
+      });
+      refresh();
+      setInterval(function () { if (!paused) refresh(); }, 1000);
+    })();
+  </script>
+</body>
+</html>`;
+}
 
 async function ollamaAvailable(base = OLLAMA_BASE): Promise<boolean> {
   try {
@@ -320,7 +712,128 @@ async function callOllama(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
+
+  let latestDevFbFrame: StoredDevFbFrame | null = null;
+  const devFbInputs: DevFbInputEvent[] = [];
+  let devFbInputSeq = 0;
+
+  // Live host /dev/fb HTTP wrapper endpoints (keyboard + mouse handlers)
+  app.post('/api/devfb/frame', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const width = Math.max(64, Math.min(800, Number(body.width) || 240));
+    const height = Math.max(64, Math.min(800, Number(body.height) || 240));
+    const widgets = Array.isArray(body.widgets)
+      ? body.widgets.slice(0, 32).map((w) => {
+          const wo = (w ?? {}) as Record<string, unknown>;
+          return {
+            id: String(wo.id ?? '').slice(0, 48),
+            qtClass: String(wo.qtClass ?? 'QLabel').slice(0, 32),
+            label: String(wo.label ?? '').slice(0, 64),
+            value: String(wo.value ?? '').slice(0, 64),
+            x: Number.isFinite(Number(wo.x)) ? Math.round(Number(wo.x)) : 0,
+            y: Number.isFinite(Number(wo.y)) ? Math.round(Number(wo.y)) : 0,
+            w: Number.isFinite(Number(wo.w)) ? Math.round(Number(wo.w)) : 40,
+            h: Number.isFinite(Number(wo.h)) ? Math.round(Number(wo.h)) : 24,
+            accent: typeof wo.accent === 'string' ? wo.accent.slice(0, 24) : undefined,
+            partId: typeof wo.partId === 'string' ? wo.partId.slice(0, 40) : undefined,
+          };
+        })
+      : [];
+    const safeB64 = sanitizeBase64Image(body.pngDataUrl);
+    latestDevFbFrame = {
+      appName: String(body.appName ?? 'CQNL App').slice(0, 64),
+      chip: String(body.chip ?? 'esp32_s3').slice(0, 24),
+      profile: String(body.profile ?? 'st7789_240').slice(0, 32),
+      driver: String(body.driver ?? 'ST7789').slice(0, 32),
+      shape: body.shape === 'round' ? 'round' : 'rect',
+      width,
+      height,
+      bpp: Number(body.bpp) === 1 ? 1 : 16,
+      checksumHex: String(body.checksumHex ?? '').slice(0, 20),
+      displayValue: String(body.displayValue ?? '').slice(0, 64),
+      widgets,
+      pngBuffer: safeB64 ? Buffer.from(safeB64, 'base64') : undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    res.json({ ok: true, url: '/api/devfb', hasPng: Boolean(latestDevFbFrame.pngBuffer) });
+  });
+
+  app.get('/api/devfb', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(renderDevFbWrapperHtml(latestDevFbFrame));
+  });
+
+  app.get('/api/devfb/fb1.png', (_req, res) => {
+    if (!latestDevFbFrame?.pngBuffer) {
+      res.status(404).json({ error: 'No /dev/fb1 PNG snapshot published yet.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(latestDevFbFrame.pngBuffer);
+  });
+
+  app.get('/api/devfb/state', (_req, res) => {
+    res.json({
+      ok: true,
+      appName: latestDevFbFrame?.appName ?? 'CQNL App',
+      chip: latestDevFbFrame?.chip ?? 'esp32_s3',
+      profile: latestDevFbFrame?.profile ?? 'st7789_240',
+      driver: latestDevFbFrame?.driver ?? 'ST7789',
+      shape: latestDevFbFrame?.shape ?? 'rect',
+      width: latestDevFbFrame?.width ?? 240,
+      height: latestDevFbFrame?.height ?? 240,
+      bpp: latestDevFbFrame?.bpp ?? 16,
+      checksumHex: latestDevFbFrame?.checksumHex ?? '',
+      displayValue: latestDevFbFrame?.displayValue ?? '',
+      widgets: latestDevFbFrame?.widgets ?? [],
+      hasPng: Boolean(latestDevFbFrame?.pngBuffer),
+      updatedAt: latestDevFbFrame?.updatedAt ?? null,
+      inputCount: devFbInputs.length,
+      recentInputs: devFbInputs.slice(0, 12),
+    });
+  });
+
+  const ALLOWED_INPUT_TYPES = new Set([
+    'mousemove',
+    'mousedown',
+    'mouseup',
+    'click',
+    'wheel',
+    'keydown',
+    'keyup',
+  ]);
+
+  app.post('/api/devfb/input', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const type = typeof body.type === 'string' && ALLOWED_INPUT_TYPES.has(body.type) ? body.type : '';
+    if (!type) {
+      res.status(400).json({ error: 'Invalid input event type.' });
+      return;
+    }
+    devFbInputSeq += 1;
+    const evt: DevFbInputEvent = {
+      seq: devFbInputSeq,
+      type,
+      x: Number.isFinite(Number(body.x)) ? Math.round(Number(body.x)) : undefined,
+      y: Number.isFinite(Number(body.y)) ? Math.round(Number(body.y)) : undefined,
+      button: Number.isFinite(Number(body.button)) ? Math.round(Number(body.button)) : undefined,
+      buttons: Number.isFinite(Number(body.buttons)) ? Math.round(Number(body.buttons)) : undefined,
+      dy: Number.isFinite(Number(body.dy)) ? Math.round(Number(body.dy)) : undefined,
+      key: typeof body.key === 'string' ? body.key.slice(0, 24) : undefined,
+      code: typeof body.code === 'string' ? body.code.slice(0, 32) : undefined,
+      ts: new Date().toISOString(),
+    };
+    devFbInputs.unshift(evt);
+    if (devFbInputs.length > 50) devFbInputs.pop();
+    res.json({ ok: true, seq: evt.seq, evt });
+  });
+
+  app.get('/api/devfb/input', (_req, res) => {
+    res.json({ ok: true, events: devFbInputs });
+  });
 
   app.get('/api/health', async (req, res) => {
     const base = parseSafeOllamaBase(req.query.base);
@@ -523,8 +1036,8 @@ async function startServer() {
     };
 
     const mode: AiAssistMode =
-      body.mode === 'handler' || body.mode === 'lisp_loop' || body.mode === '6nf' || body.mode === 'idea'
-        ? body.mode
+      typeof body.mode === 'string' && ALLOWED_AI_MODES.has(body.mode as AiAssistMode)
+        ? (body.mode as AiAssistMode)
         : 'idea';
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
     if (!prompt) {
@@ -560,40 +1073,8 @@ async function startServer() {
       return;
     }
 
-    const ctx = body.context ?? {};
-    const ctxSummary = JSON.stringify(ctx).slice(0, 1200);
-
-    let schemaHint = IDEA_SCHEMA_HINT;
-    let userInput = '';
-
-    if (mode === 'idea') {
-      schemaHint = IDEA_SCHEMA_HINT;
-      userInput =
-        `Design a complete CQNL ESP32 app idea for: "${prompt}".\n` +
-        `Current context: ${ctxSummary}\n` +
-        `Wire widgets, handlers, lispLoop, and 6NF atoms.\n` +
-        `Respond with JSON only matching this shape:\n${schemaHint}`;
-    } else if (mode === 'handler') {
-      schemaHint = HANDLER_SCHEMA_HINT;
-      userInput =
-        `Design one reactive CQNL Lisp handler for: "${prompt}".\n` +
-        `Current context: ${ctxSummary}\n` +
-        `Keep rawExpr clean and runnable, e.g. (emit (+ 20 22)).\n` +
-        `Respond with JSON only matching this shape:\n${schemaHint}`;
-    } else if (mode === 'lisp_loop') {
-      schemaHint = LISP_LOOP_SCHEMA_HINT;
-      userInput =
-        `Design a concise runnable CQNL Lisp logic loop for: "${prompt}".\n` +
-        `Current context: ${ctxSummary}\n` +
-        `Use (define ...) (if ...) arithmetic and (emit ...).\n` +
-        `Respond with JSON only matching this shape:\n${schemaHint}`;
-    } else {
-      schemaHint = ATOMS_6NF_SCHEMA_HINT;
-      userInput =
-        `Generate 4 to 8 normalized 6NF atomic tuples for: "${prompt}".\n` +
-        `Current context: ${ctxSummary}\n` +
-        `Respond with JSON only matching this shape:\n${schemaHint}`;
-    }
+    const ctx = (body.context ?? {}) as Record<string, unknown>;
+    const userInput = buildAiUserPrompt(mode, prompt, ctx);
 
     try {
       const text = await callOllama(SYSTEM_BASE, userInput, {
@@ -621,6 +1102,212 @@ async function startServer() {
       res.status(status).json({
         error: e.message || 'Ollama request failed.',
       });
+    }
+  });
+
+  // Streaming NDJSON AI proxy — emits live `thinking` and `token` deltas as Ollama computes.
+  app.post('/api/mc5d/ai-stream', async (req, res) => {
+    req.setTimeout(0);
+    res.setTimeout(0);
+    const body = (req.body ?? {}) as {
+      mode?: AiAssistMode;
+      prompt?: string;
+      think?: boolean;
+      context?: Record<string, unknown>;
+      ollama?: {
+        baseUrl?: string;
+        model?: string;
+        keepAlive?: string;
+        numPredict?: number;
+      };
+    };
+
+    const mode: AiAssistMode =
+      typeof body.mode === 'string' && ALLOWED_AI_MODES.has(body.mode as AiAssistMode)
+        ? (body.mode as AiAssistMode)
+        : 'idea';
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      res.status(400).json({ error: 'prompt is required' });
+      return;
+    }
+
+    const reqBase = parseSafeOllamaBase(body.ollama?.baseUrl);
+    if (!reqBase) {
+      res.status(400).json({ error: 'Invalid Ollama base URL.' });
+      return;
+    }
+    const rawModel = body.ollama?.model ?? OLLAMA_MODEL;
+    if (!isValidModelTag(rawModel)) {
+      res.status(400).json({ error: 'Invalid Ollama model tag.' });
+      return;
+    }
+    const reqModel = rawModel.trim();
+    const reqKeepAlive =
+      typeof body.ollama?.keepAlive === 'string' && body.ollama.keepAlive.trim()
+        ? body.ollama.keepAlive.trim()
+        : process.env.OLLAMA_KEEP_ALIVE || '24h';
+    const reqNumPredict =
+      typeof body.ollama?.numPredict === 'number' && body.ollama.numPredict > 0
+        ? Math.floor(body.ollama.numPredict)
+        : Number(process.env.OLLAMA_NUM_PREDICT || 4096);
+
+    if (!(await ollamaAvailable(reqBase))) {
+      res.status(503).json({
+        error: `Ollama is not reachable at ${reqBase}. Start it with: ollama serve`,
+      });
+      return;
+    }
+
+    const ctx = (body.context ?? {}) as Record<string, unknown>;
+    const userInput = buildAiUserPrompt(mode, prompt, ctx);
+    const visionImg = mode === 'visual_verify' ? sanitizeBase64Image(ctx.fbImageBase64) : null;
+    const wantThink = body.think !== false;
+
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvt = (obj: Record<string, unknown>) => {
+      if (!res.writableEnded) res.write(`${JSON.stringify(obj)}\n`);
+    };
+
+    const controller = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    const t0 = Date.now();
+    writeEvt({ type: 'start', mode, model: reqModel, base: reqBase });
+
+    const doFetch = async (includeThink: boolean) => {
+      const userMsg: Record<string, unknown> = { role: 'user', content: userInput };
+      if (visionImg) userMsg.images = [visionImg];
+      const payload: Record<string, unknown> = {
+        model: reqModel,
+        stream: true,
+        format: 'json',
+        keep_alive: reqKeepAlive,
+        options: {
+          temperature: 0.2,
+          num_predict: Number.isFinite(reqNumPredict) && reqNumPredict > 0 ? reqNumPredict : 4096,
+        },
+        messages: [{ role: 'system', content: SYSTEM_BASE }, userMsg],
+      };
+      if (includeThink) payload.think = true;
+      return fetch(`${reqBase}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    };
+
+    try {
+      let upstream = await doFetch(wantThink);
+      // Gracefully retry without `think` flag on older Ollama builds/models
+      if (!upstream.ok && wantThink && upstream.status === 400) {
+        const errText = await upstream.text().catch(() => '');
+        if (/think/i.test(errText)) {
+          upstream = await doFetch(false);
+        } else {
+          writeEvt({ type: 'error', status: 400, error: errText.slice(0, 300) || 'Ollama rejected request.' });
+          res.end();
+          return;
+        }
+      }
+
+      if (!upstream.ok || !upstream.body) {
+        const errText = await upstream.text().catch(() => '');
+        writeEvt({
+          type: 'error',
+          status: upstream.status,
+          error: `Ollama error ${upstream.status}: ${errText.slice(0, 300)}`,
+        });
+        res.end();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let thinkingAcc = '';
+      let contentAcc = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const chunk = JSON.parse(trimmed) as {
+              message?: { content?: string; thinking?: string };
+              response?: string;
+              error?: string;
+            };
+            if (chunk.error) {
+              writeEvt({ type: 'error', error: chunk.error });
+              res.end();
+              return;
+            }
+            const th = chunk.message?.thinking;
+            if (typeof th === 'string' && th) {
+              thinkingAcc += th;
+              writeEvt({ type: 'thinking', text: th });
+            }
+            const tok = chunk.message?.content ?? chunk.response;
+            if (typeof tok === 'string' && tok) {
+              contentAcc += tok;
+              writeEvt({ type: 'token', text: tok });
+            }
+          } catch {
+            /* ignore partial line */
+          }
+        }
+      }
+
+      if (controller.signal.aborted) {
+        res.end();
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = extractJson(contentAcc);
+      } catch (e) {
+        writeEvt({
+          type: 'error',
+          status: 502,
+          error: `Ollama returned non-JSON output: ${e instanceof Error ? e.message : String(e)}`,
+        });
+        res.end();
+        return;
+      }
+
+      writeEvt({
+        type: 'done',
+        mode,
+        model: reqModel,
+        data: parsed,
+        thinking: thinkingAcc.slice(0, 8000),
+        raw: contentAcc.slice(0, 2000),
+        durationMs: Date.now() - t0,
+      });
+      res.end();
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        writeEvt({
+          type: 'error',
+          status: 502,
+          error: err instanceof Error ? err.message : 'Ollama stream failed.',
+        });
+      }
+      if (!res.writableEnded) res.end();
     }
   });
 

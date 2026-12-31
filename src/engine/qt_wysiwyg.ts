@@ -496,16 +496,52 @@ inline void cqnl_render_qt_fb1(DrawFn&& draw_rect, const char* live_result) {
 }`;
 
   const roundRadius = meta.shape === 'round' ? '50%' : '8px';
+  const safeTitle = appName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const html = `<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>${appName} — ESP32 /dev/fb1 UI</title></head>
+<head><meta charset="utf-8"><title>${safeTitle} — ESP32 /dev/fb1 UI</title></head>
 <body style="background:#050b14;color:#e2e8f0;font-family:monospace;text-align:center;padding:24px">
-  <h3>${appName} · ${meta.driver} (${w}×${h}${meta.shape === 'round' ? ' Round' : ''}) · /dev/fb1 UI</h3>
-  <canvas id="fb1" width="${w}" height="${h}" style="border:2px solid #334155;border-radius:${roundRadius};image-rendering:pixelated"></canvas>
+  <h3>${safeTitle} · ${meta.driver} (${w}×${h}${meta.shape === 'round' ? ' Round' : ''}) · /dev/fb1 UI</h3>
+  <canvas id="fb1" width="${w}" height="${h}" tabindex="0" style="border:2px solid #334155;border-radius:${roundRadius};image-rendering:pixelated;cursor:crosshair;outline:none"></canvas>
   <p style="color:#94a3b8;font-size:12px">Heartbeat provenance: /fb0.bin · Qt&lt;T&gt; UI surface: /fb1.bin</p>
+  <pre id="inp" style="color:#86efac;font-size:11px">Input: click, move, wheel, or type keys (sent to POST /input)</pre>
   <script>
     const cv = document.getElementById('fb1');
     const ctx = cv.getContext('2d');
+    const inp = document.getElementById('inp');
+    function fbCoord(ev) {
+      const r = cv.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(${w - 1}, Math.round((ev.clientX - r.left) * (${w} / r.width)))),
+        y: Math.max(0, Math.min(${h - 1}, Math.round((ev.clientY - r.top) * (${h} / r.height))))
+      };
+    }
+    function postInput(payload) {
+      inp.textContent = 'Input: ' + payload.type + (payload.x != null ? ' (' + payload.x + ',' + payload.y + ')' : '') + (payload.key ? ' key=' + payload.key : '');
+      fetch('/input', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).catch(() => {});
+    }
+    let lastMove = 0;
+    cv.addEventListener('mousemove', (e) => {
+      const now = Date.now();
+      if (now - lastMove < 60) return;
+      lastMove = now;
+      const p = fbCoord(e);
+      postInput({ type: 'mousemove', x: p.x, y: p.y, buttons: e.buttons });
+    });
+    cv.addEventListener('mousedown', (e) => { cv.focus(); const p = fbCoord(e); postInput({ type: 'mousedown', x: p.x, y: p.y, button: e.button }); });
+    cv.addEventListener('mouseup', (e) => { const p = fbCoord(e); postInput({ type: 'mouseup', x: p.x, y: p.y, button: e.button }); });
+    cv.addEventListener('click', (e) => { const p = fbCoord(e); postInput({ type: 'click', x: p.x, y: p.y, button: e.button }); });
+    cv.addEventListener('wheel', (e) => { e.preventDefault(); const p = fbCoord(e); postInput({ type: 'wheel', x: p.x, y: p.y, dy: Math.round(e.deltaY) }); }, { passive: false });
+    window.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      postInput({ type: 'keydown', key: e.key, code: e.code });
+    });
+    window.addEventListener('keyup', (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      postInput({ type: 'keyup', key: e.key, code: e.code });
+    });
     async function poll() {
       const r = await fetch('/fb1.bin');
       const buf = new Uint8Array(await r.arrayBuffer());

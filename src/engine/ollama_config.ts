@@ -10,10 +10,61 @@ import {
   type OllamaTierId,
 } from './ollama_hardware';
 
+export interface StageRecursionConfig {
+  uml_draft: number;
+  uml_critique: number;
+  ui_synthesize: number;
+  logic_synthesize: number;
+  data_synthesize: number;
+  visual_verify: number;
+}
+
+export const STAGE_RECURSION_KEYS: ReadonlyArray<keyof StageRecursionConfig> = [
+  'uml_draft',
+  'uml_critique',
+  'ui_synthesize',
+  'logic_synthesize',
+  'data_synthesize',
+  'visual_verify',
+];
+
+export const DEFAULT_STAGE_STEPS: StageRecursionConfig = {
+  uml_draft: 1,
+  uml_critique: 2,
+  ui_synthesize: 1,
+  logic_synthesize: 1,
+  data_synthesize: 1,
+  visual_verify: 1,
+};
+
+export function clampStageStep(value: unknown, fallback = 1): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : fallback;
+  return Math.max(1, Math.min(5, n));
+}
+
+export function normalizeStageSteps(
+  raw?: Partial<Record<keyof StageRecursionConfig, unknown>> | null
+): StageRecursionConfig {
+  return {
+    uml_draft: clampStageStep(raw?.uml_draft, DEFAULT_STAGE_STEPS.uml_draft),
+    uml_critique: clampStageStep(raw?.uml_critique, DEFAULT_STAGE_STEPS.uml_critique),
+    ui_synthesize: clampStageStep(raw?.ui_synthesize, DEFAULT_STAGE_STEPS.ui_synthesize),
+    logic_synthesize: clampStageStep(raw?.logic_synthesize, DEFAULT_STAGE_STEPS.logic_synthesize),
+    data_synthesize: clampStageStep(raw?.data_synthesize, DEFAULT_STAGE_STEPS.data_synthesize),
+    visual_verify: clampStageStep(raw?.visual_verify, DEFAULT_STAGE_STEPS.visual_verify),
+  };
+}
+
 export interface OllamaStudioConfig {
   baseUrl: string;
   /** Active model sent to `/api/mc5d/ai-assist` (tracks active tier). */
   model: string;
+  /** Optional vision-capable model override for `/dev/fb` visual verifier. */
+  visualModel?: string;
+  /** Stream live reasoning/thinking tokens into the progress modal. */
+  enableThinkingStream?: boolean;
+  /** Recursive passes executed per pipeline stage (1–5 each). */
+  stageSteps?: StageRecursionConfig;
   keepAlive: string;
   numPredict: number;
   activeTier?: OllamaTierId;
@@ -26,6 +77,9 @@ const STORAGE_KEY = 'cqnl_ollama_config_v1';
 export const DEFAULT_OLLAMA_CONFIG: OllamaStudioConfig = {
   baseUrl: 'http://127.0.0.1:11434',
   model: 'qwen2.5-coder:7b',
+  visualModel: '',
+  enableThinkingStream: true,
+  stageSteps: { ...DEFAULT_STAGE_STEPS },
   keepAlive: '24h',
   numPredict: 4096,
   activeTier: 'default',
@@ -56,6 +110,13 @@ export function loadOllamaConfig(): OllamaStudioConfig {
           ? normalizeOllamaBaseUrl(parsed.baseUrl)
           : DEFAULT_OLLAMA_CONFIG.baseUrl,
       model,
+      visualModel:
+        typeof parsed.visualModel === 'string' ? parsed.visualModel.trim() : '',
+      enableThinkingStream:
+        typeof parsed.enableThinkingStream === 'boolean'
+          ? parsed.enableThinkingStream
+          : true,
+      stageSteps: normalizeStageSteps(parsed.stageSteps),
       keepAlive:
         typeof parsed.keepAlive === 'string' && parsed.keepAlive.trim()
           ? parsed.keepAlive.trim()
@@ -76,7 +137,7 @@ export function loadOllamaConfig(): OllamaStudioConfig {
           : DEFAULT_HARDWARE_PROFILE,
     };
   } catch {
-    return { ...DEFAULT_OLLAMA_CONFIG };
+    return { ...DEFAULT_OLLAMA_CONFIG, stageSteps: { ...DEFAULT_STAGE_STEPS } };
   }
 }
 
