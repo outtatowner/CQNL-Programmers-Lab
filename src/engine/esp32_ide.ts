@@ -223,12 +223,34 @@ export function buildLiveLogicSummary(params: {
   heapCells: number;
   errors: string[];
   fallbackName: string;
+  overrideAppName?: string;
+  overrideWidgets?: ReadonlyArray<{ label: string }>;
 }): LiveLogicSummary {
-  const { mode, lispSource, asmSource, output, cycles, heapCells, errors, fallbackName } = params;
+  const {
+    mode,
+    lispSource,
+    asmSource,
+    output,
+    cycles,
+    heapCells,
+    errors,
+    fallbackName,
+    overrideAppName,
+    overrideWidgets,
+  } = params;
 
   // Parse (define ui_name 'Foo_Bar) or (define ui_name "Foo Bar")
   const nameMatch = lispSource.match(/\(define\s+ui_name\s+(?:'([A-Za-z0-9_]+)|"([^"]+)")/);
-  const appName = (nameMatch?.[1] ?? nameMatch?.[2] ?? fallbackName).replace(/_/g, ' ').trim() || fallbackName;
+  const cleanedOverrideName =
+    typeof overrideAppName === 'string' &&
+    overrideAppName.trim().length > 0 &&
+    !/^untitled\b/i.test(overrideAppName.trim())
+      ? overrideAppName.trim()
+      : '';
+  const appName =
+    (nameMatch?.[1] ?? nameMatch?.[2] ?? (cleanedOverrideName || fallbackName))
+      .replace(/_/g, ' ')
+      .trim() || fallbackName;
   const safeIdent = appName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cqnl_app';
 
   // Parse declarative widget tuples: '(id kind "Label")
@@ -237,6 +259,12 @@ export function buildLiveLogicSummary(params: {
   let wm: RegExpExecArray | null;
   while ((wm = widgetRe.exec(lispSource)) !== null) {
     widgetLabels.push(wm[1]);
+  }
+  if (overrideWidgets && overrideWidgets.length > 0 && widgetLabels.length === 0) {
+    for (const w of overrideWidgets) {
+      const lbl = typeof w?.label === 'string' ? w.label.trim() : '';
+      if (lbl) widgetLabels.push(lbl);
+    }
   }
 
   const asmLines = asmSource

@@ -145,6 +145,11 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
+function isUnreachableOllamaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /not reachable|econnrefused|failed to fetch|networkerror|ollama serve|\(503\)|\b503\b/i.test(msg);
+}
+
 function resolveSteps(opts: RecursivePipelineOptions): StageRecursionConfig {
   const saved = typeof window !== 'undefined' ? loadOllamaConfig().stageSteps : undefined;
   return normalizeStageSteps({
@@ -360,6 +365,7 @@ export async function runRecursiveAppPipeline(
   let currentModel = baselineModel;
   let draftSource: 'llm' | 'fallback' = 'fallback';
 
+  let lastDraftRetryHint = '';
   for (let step = 1; step <= stageSteps.uml_draft; step += 1) {
     if (signal?.aborted) {
       aborted = true;
@@ -388,7 +394,7 @@ export async function runRecursiveAppPipeline(
           'uml_draft',
           step === 1
             ? `Design an executable UML 2.x model with classes, relations, state transitions, Corriveau invariants, and humanist user stories (datum, factum, qualia) for: "${trimmedIdea}".`
-            : `Deepen and refine pass ${step}/${stageSteps.uml_draft} of the UML model for "${trimmedIdea}". Improve state completeness, class responsibilities, and datum/factum/qualia clarity.`,
+            : `Deepen and refine pass ${step}/${stageSteps.uml_draft} of the UML model for "${trimmedIdea}". Improve state completeness, class responsibilities, and datum/factum/qualia clarity.${lastDraftRetryHint}`,
           {
             appName: currentModel.name,
             chip: config.chip,
@@ -403,6 +409,7 @@ export async function runRecursiveAppPipeline(
         );
         currentModel = applyLlmUmlDraft(resp.data, currentModel);
         draftSource = 'llm';
+        lastDraftRetryHint = '';
         usedLlmStages += 1;
         lastModelLabel = resp.model;
         emit({
@@ -428,10 +435,15 @@ export async function runRecursiveAppPipeline(
           });
           break;
         }
+        const unreachable = isUnreachableOllamaError(err);
+        const reason = err instanceof Error ? err.message : 'invalid JSON';
+        lastDraftRetryHint = ' Return ONE compact, complete JSON object only; no prose or truncation.';
         onThinkingNote?.(
           'uml_draft',
           step,
-          `[fallback] Ollama unavailable or returned invalid JSON — using deterministic qualia draft (${currentModel.classes.length} classes).`
+          unreachable
+            ? `[fallback] Ollama unreachable — using deterministic qualia draft (${currentModel.classes.length} classes).`
+            : `[retry-next] Pass ${step}/${stageSteps.uml_draft} failed (${reason.slice(0, 110)}); keeping draft and continuing.`
         );
         emit({
           stage: 'uml_draft',
@@ -440,9 +452,11 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.uml_draft,
           durationMs: Date.now() - t0,
-          detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (deterministic qualia draft)`,
+          detail: unreachable
+            ? `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (offline draft)`
+            : `Pass ${step} fallback (${reason.slice(0, 48)}) · continuing`,
         });
-        break;
+        if (unreachable) break;
       }
     } else {
       onThinkingNote?.('uml_draft', step, `[offline] Synthesized deterministic UML model "${currentModel.name}".`);
@@ -532,8 +546,6 @@ export async function runRecursiveAppPipeline(
         durationMs: Date.now() - t0,
         detail: `Score ${spec.ratificationScore}% ${spec.ratified ? '· RATIFIED' : '· refining'}`,
       });
-
-      if (spec.ratified && stageSteps.uml_critique <= 2) break;
     } catch (err) {
       if (isAbortError(err, signal)) {
         aborted = true;
@@ -609,7 +621,15 @@ export async function runRecursiveAppPipeline(
           emit({ stage: 'ui_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.ui_synthesize, detail: 'Stopped by user.' });
           break;
         }
-        onThinkingNote?.('ui_synthesize', step, `[fallback] Kept ${finalWidgets.length} Spec-synthesized Qt<T> widgets.`);
+        const unreachable = isUnreachableOllamaError(err);
+        const reason = err instanceof Error ? err.message : 'invalid JSON';
+        onThinkingNote?.(
+          'ui_synthesize',
+          step,
+          unreachable
+            ? `[fallback] Ollama unreachable — kept ${finalWidgets.length} Spec-synthesized Qt<T> widgets.`
+            : `[retry-next] UI pass ${step}/${stageSteps.ui_synthesize} failed (${reason.slice(0, 110)}); keeping ${finalWidgets.length} widgets and continuing.`
+        );
         emit({
           stage: 'ui_synthesize',
           label,
@@ -617,9 +637,11 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.ui_synthesize,
           durationMs: Date.now() - t0,
-          detail: `${finalWidgets.length} widgets synthesized from Spec bindings`,
+          detail: unreachable
+            ? `${finalWidgets.length} widgets synthesized from Spec bindings`
+            : `Pass ${step} fallback (${reason.slice(0, 44)}) · continuing`,
         });
-        break;
+        if (unreachable) break;
       }
     } else {
       onThinkingNote?.('ui_synthesize', step, `[offline] Bound ${finalWidgets.length} widgets from Spec matrix.`);
@@ -636,8 +658,10 @@ export async function runRecursiveAppPipeline(
   }
 
   // Stage 4: Logic (Lisp loop + reactive handlers) (1..stageSteps.logic_synthesize)
-  let finalLispLoop = fallbackBundle.lispCode;
+  // Keep finalLispLoop separate from baseBundle.lispCode so applyEnrichedBundleToMaterialized never duplicates base.
+  let finalLispLoop = '';
   let finalHandlers: QtLispHandler[] = fallbackBundle.handlers ?? [];
+  let lastLogicRetryHint = '';
   for (let step = 1; step <= stageSteps.logic_synthesize && !aborted; step += 1) {
     if (signal?.aborted) {
       aborted = true;
@@ -664,14 +688,21 @@ export async function runRecursiveAppPipeline(
           'logic_synthesize',
           step === 1
             ? `Generate a runnable integer CQNL Lisp loop and reactive widget handlers for "${currentModel.name}", honoring all Factum invariants and Qualia feedback from the Spec.`
-            : `Refine pass ${step}/${stageSteps.logic_synthesize}: verify pure integer VM ops, wire missing widget events, and tighten Lisp loop for "${currentModel.name}".`,
+            : `Refine pass ${step}/${stageSteps.logic_synthesize}: verify pure integer VM ops, wire missing widget events, and tighten Lisp loop for "${currentModel.name}".${lastLogicRetryHint}`,
           {
             appName: currentModel.name,
             chip: config.chip,
             profile: config.profile,
             widgets: finalWidgets,
             specDigest,
-            currentLisp: finalLispLoop,
+            currentLisp: finalLispLoop || baseBundle.lispCode.slice(0, 1000),
+            priorOutput:
+              step > 1
+                ? JSON.stringify({
+                    lispLoop: finalLispLoop.slice(0, 600),
+                    handlers: finalHandlers.map((h) => ({ id: h.id, widgetId: h.widgetId, event: h.event, fromState: h.fromState, targetState: h.targetState })),
+                  }).slice(0, 1100)
+                : undefined,
             step,
             totalSteps: stageSteps.logic_synthesize,
           }
@@ -685,6 +716,7 @@ export async function runRecursiveAppPipeline(
         if (Array.isArray(data.handlers) && data.handlers.length > 0) {
           finalHandlers = data.handlers.slice(0, 8).map((h) => normalizeAiSingleHandler(h, finalWidgets));
         }
+        lastLogicRetryHint = '';
         usedLlmStages += 1;
         lastModelLabel = logicResp.model;
         emit({
@@ -703,7 +735,16 @@ export async function runRecursiveAppPipeline(
           emit({ stage: 'logic_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.logic_synthesize, detail: 'Stopped by user.' });
           break;
         }
-        onThinkingNote?.('logic_synthesize', step, `[fallback] Retained ${finalHandlers.length} deterministic handlers and Lisp loop.`);
+        const unreachable = isUnreachableOllamaError(err);
+        const reason = err instanceof Error ? err.message : 'invalid JSON';
+        lastLogicRetryHint = ' Use ONLY define/if/emit/arithmetic and return ONE compact JSON object.';
+        onThinkingNote?.(
+          'logic_synthesize',
+          step,
+          unreachable
+            ? `[fallback] Ollama unreachable — retained ${finalHandlers.length} deterministic handlers and Lisp loop.`
+            : `[retry-next] Logic pass ${step}/${stageSteps.logic_synthesize} failed (${reason.slice(0, 110)}); keeping ${finalHandlers.length} handlers and continuing.`
+        );
         emit({
           stage: 'logic_synthesize',
           label,
@@ -711,9 +752,11 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.logic_synthesize,
           durationMs: Date.now() - t0,
-          detail: `${finalHandlers.length} handlers + Lisp synthesized deterministically`,
+          detail: unreachable
+            ? `${finalHandlers.length} handlers + Lisp synthesized deterministically`
+            : `Pass ${step} fallback (${reason.slice(0, 44)}) · continuing`,
         });
-        break;
+        if (unreachable) break;
       }
     } else {
       onThinkingNote?.('logic_synthesize', step, `[offline] Compiled ${finalHandlers.length} reactive handlers + Lisp loop.`);
@@ -791,7 +834,15 @@ export async function runRecursiveAppPipeline(
           emit({ stage: 'data_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.data_synthesize, detail: 'Stopped by user.' });
           break;
         }
-        onThinkingNote?.('data_synthesize', step, `[fallback] Kept ${finalAtoms.length} deterministic 6NF atoms.`);
+        const unreachable = isUnreachableOllamaError(err);
+        const reason = err instanceof Error ? err.message : 'invalid JSON';
+        onThinkingNote?.(
+          'data_synthesize',
+          step,
+          unreachable
+            ? `[fallback] Ollama unreachable — kept ${finalAtoms.length} deterministic 6NF atoms.`
+            : `[retry-next] 6NF pass ${step}/${stageSteps.data_synthesize} failed (${reason.slice(0, 110)}); continuing.`
+        );
         emit({
           stage: 'data_synthesize',
           label,
@@ -799,9 +850,11 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.data_synthesize,
           durationMs: Date.now() - t0,
-          detail: `${finalAtoms.length} 6NF atoms synthesized from Datum/Factum/Qualia`,
+          detail: unreachable
+            ? `${finalAtoms.length} 6NF atoms synthesized from Datum/Factum/Qualia`
+            : `Pass ${step} fallback (${reason.slice(0, 44)}) · continuing`,
         });
-        break;
+        if (unreachable) break;
       }
     } else {
       onThinkingNote?.('data_synthesize', step, `[offline] Emitted ${finalAtoms.length} normalized 6NF atoms.`);
@@ -916,11 +969,19 @@ export async function runRecursiveAppPipeline(
           emit({ stage: 'visual_verify', label, state: 'aborted', step, totalSteps: stageSteps.visual_verify, detail: 'Stopped by user.' });
           break;
         }
+        const unreachable = isUnreachableOllamaError(err);
+        const reason = err instanceof Error ? err.message : 'invalid JSON';
         visualReport = baseline;
         if (baseline.fixes.length > 0 && step < stageSteps.visual_verify) {
           finalWidgets = applyVisualWidgetFixes(finalWidgets, baseline.fixes, config);
         }
-        onThinkingNote?.('visual_verify', step, `[fallback] ${baseline.summary}`);
+        onThinkingNote?.(
+          'visual_verify',
+          step,
+          unreachable
+            ? `[fallback] ${baseline.summary}`
+            : `[retry-next] Visual pass ${step}/${stageSteps.visual_verify} failed (${reason.slice(0, 110)}); applied deterministic checks and continuing.`
+        );
         emit({
           stage: 'visual_verify',
           label,
@@ -928,9 +989,11 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.visual_verify,
           durationMs: Date.now() - t0,
-          detail: `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s) (deterministic /dev/fb check)`,
+          detail: unreachable
+            ? `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s) (deterministic /dev/fb check)`
+            : `Pass ${step} fallback (${reason.slice(0, 38)}) · continuing`,
         });
-        break;
+        if (unreachable) break;
       }
     } else {
       visualReport = baseline;

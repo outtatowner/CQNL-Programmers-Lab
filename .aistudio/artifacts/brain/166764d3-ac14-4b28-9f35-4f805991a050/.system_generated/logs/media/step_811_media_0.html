@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BuildASimple — Specification Document — CQNL Printable Specification</title>
+  <style>
+    @page { size: letter portrait; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .sheet {
+      max-width: 960px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 28px 32px;
+    }
+    .print-bar {
+      max-width: 960px;
+      margin: 0 auto 12px auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .print-btn {
+      background: #0284c7;
+      color: #ffffff;
+      border: none;
+      border-radius: 5px;
+      padding: 8px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .print-btn:hover { background: #0369a1; }
+    .doc-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      border-bottom: 2px solid #0f172a;
+      padding-bottom: 14px;
+      margin-bottom: 20px;
+    }
+    h1 { margin: 0 0 4px 0; font-size: 20px; line-height: 1.2; }
+    h2 {
+      margin: 22px 0 8px 0;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #0369a1;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 4px;
+    }
+    h3 { margin: 0 0 6px 0; font-size: 12px; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid #d97706;
+      background: #fffbeb;
+      color: #92400e;
+      white-space: nowrap;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin: 12px 0 18px 0;
+    }
+    .meta-box {
+      border: 1px solid #e2e8f0;
+      border-radius: 5px;
+      padding: 8px 10px;
+      background: #f8fafc;
+    }
+    .meta-label { font-size: 10px; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }
+    .meta-value { font-family: ui-monospace, monospace; font-size: 11px; font-weight: 600; margin-top: 2px; }
+    .diagram-frame {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 10px;
+      background: #ffffff;
+      overflow-x: auto;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .empty-diagram {
+      padding: 20px;
+      text-align: center;
+      color: #64748b;
+      font-style: italic;
+    }
+    .story-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .story-card {
+      border: 1px solid #e2e8f0;
+      border-radius: 5px;
+      padding: 10px 12px;
+      background: #f8fafc;
+    }
+    .story-card ul, ul { margin: 4px 0 0 16px; padding: 0; }
+    li { margin-bottom: 3px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 6px;
+      font-size: 11px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 5px 7px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #f1f5f9; font-weight: 600; color: #334155; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+    .muted { color: #64748b; font-style: italic; }
+    .axiom {
+      border-left: 3px solid #0284c7;
+      background: #f0f9ff;
+      padding: 8px 12px;
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      margin: 8px 0 14px 0;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .doc-footer {
+      margin-top: 24px;
+      padding-top: 10px;
+      border-top: 1px solid #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+      font-family: ui-monospace, monospace;
+      font-size: 10px;
+      color: #475569;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .print-bar { display: none !important; }
+      .sheet { border: none; border-radius: 0; padding: 0; max-width: none; }
+      h2 { page-break-after: avoid; break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-bar">
+    <span class="mono">CQNL Specification · spec_buildasimple · v4</span>
+    <button type="button" class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+  </div>
+  <main class="sheet">
+    <header class="doc-header">
+      <div>
+        <h1>BuildASimple — Specification Document</h1>
+        <div class="mono" style="color:#475569;">ID: spec_buildasimple · Version 4 · Updated 2026-12-31T19:37:05.277Z</div>
+        <p style="margin:6px 0 0 0;color:#334155;"><strong>Idea Prompt:</strong> Build a simple tic-tac-toe game</p>
+      </div>
+      <div class="badge">OPEN WORKING SPEC · v4</div>
+    </header>
+
+    <section>
+      <p>Specification model synthesized from idea: &quot;Build a simple tic-tac-toe game&quot; (ST7789 · 240×240 SPI).</p>
+      <div class="axiom">self := student · carrier (*) proposes only; human-ai quorum seals the Software Contract.</div>
+      <div class="meta-grid">
+        <div class="meta-box">
+          <div class="meta-label">Chip / Profile</div>
+          <div class="meta-value">S3 · ST7789 · 240×240 SPI</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Display / Screen</div>
+          <div class="meta-value">240×240 rect</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">EPOC Topology</div>
+          <div class="meta-value">1/1 EPOC 44:16:4 specialists active</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>1. UML Class &amp; Relationship Diagram</h2>
+      <div class="diagram-frame"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 604 428" width="100%" role="img" aria-label="UML Class and Relationship Diagram">
+    <defs>
+      <marker id="uml-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 9 5 L 0 9" fill="none" stroke="#334155" stroke-width="1.5" />
+      </marker>
+      <marker id="uml-inherit" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+        <path d="M 1 1 L 11 6 L 1 11 z" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
+      </marker>
+      <marker id="uml-comp" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+        <path d="M 1 6 L 6 2 L 11 6 L 6 10 z" fill="#334155" stroke="#334155" stroke-width="1" />
+      </marker>
+    </defs>
+    <path d="M 276.0 107.0 Q 302.0 99.0 328.0 107.0" fill="none" stroke="#334155" stroke-width="1.4" marker-end="url(#uml-arrow)" /><rect x="260.0" y="90.0" width="84" height="14" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="302.0" y="100.0" text-anchor="middle" font-size="9" fill="#0f172a" font-family="ui-monospace, monospace">sensorReading</text>
+<path d="M 328.0 107.0 Q 302.0 224.0 276.0 321.0" fill="none" stroke="#334155" stroke-width="1.4" marker-end="url(#uml-arrow)" /><rect x="260.0" y="215.0" width="84" height="14" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="302.0" y="225.0" text-anchor="middle" font-size="9" fill="#0f172a" font-family="ui-monospace, monospace">stateFrame</text>
+    <g>
+<rect x="28" y="28" width="248" height="158" rx="5" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
+<rect x="28.7" y="28.7" width="246.6" height="44" rx="4" fill="#f0f9ff" />
+<text x="38" y="44" font-size="9" fill="#0369a1" font-family="ui-monospace, monospace">&lt;&lt;boundary&gt;&gt;</text>
+<text x="266" y="44" text-anchor="end" font-size="8.5" fill="#475569" font-family="ui-monospace, monospace">C0·S0</text>
+<text x="152" y="62" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a" font-family="ui-sans-serif, system-ui, sans-serif">SensorInput</text>
+<line x1="28" y1="73" x2="276" y2="73" stroke="#64748b" stroke-width="1" />
+<text x="38" y="87" font-size="9.5" fill="#1e293b" font-family="ui-monospace, monospace">+reading: int32 = 12</text>
+<text x="38" y="101" font-size="9.5" fill="#1e293b" font-family="ui-monospace, monospace">+triggered: uint8 = 0</text>
+<line x1="28" y1="111" x2="276" y2="111" stroke="#cbd5e1" stroke-width="1" />
+<text x="38" y="125" font-size="9.5" fill="#0f172a" font-family="ui-monospace, monospace">+sample(): int32 =&gt; (+ reading 1) […</text>
+<line x1="28" y1="135" x2="276" y2="135" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 2" />
+<text x="38" y="148" font-size="8.5" fill="#047857" font-family="ui-monospace, monospace">{inv: (&gt;= reading 0)}</text>
+<text x="38" y="161" font-size="8.5" fill="#047857" font-family="ui-monospace, monospace">{inv: (&lt;= reading 100)}</text>
+</g>
+<g>
+<rect x="328" y="28" width="248" height="158" rx="5" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
+<rect x="328.7" y="28.7" width="246.6" height="44" rx="4" fill="#f0f9ff" />
+<text x="338" y="44" font-size="9" fill="#0369a1" font-family="ui-monospace, monospace">&lt;&lt;state-machine&gt;&gt;</text>
+<text x="566" y="44" text-anchor="end" font-size="8.5" fill="#475569" font-family="ui-monospace, monospace">C0·S1</text>
+<text x="452" y="62" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a" font-family="ui-sans-serif, system-ui, sans-serif">BuildASimpleCtrl</text>
+<line x1="328" y1="73" x2="576" y2="73" stroke="#64748b" stroke-width="1" />
+<text x="338" y="87" font-size="9.5" fill="#1e293b" font-family="ui-monospace, monospace">+threshold: int32 = 8</text>
+<text x="338" y="101" font-size="9.5" fill="#1e293b" font-family="ui-monospace, monospace">+score: int32 = 0</text>
+<line x1="328" y1="111" x2="576" y2="111" stroke="#cbd5e1" stroke-width="1" />
+<text x="338" y="125" font-size="9.5" fill="#0f172a" font-family="ui-monospace, monospace">+step(): int32 =&gt; (+ score 1) [pre:…</text>
+<line x1="328" y1="135" x2="576" y2="135" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 2" />
+<text x="338" y="148" font-size="8.5" fill="#047857" font-family="ui-monospace, monospace">{inv: (&gt;= threshold 0)}</text>
+<text x="338" y="161" font-size="8.5" fill="#047857" font-family="ui-monospace, monospace">{inv: (&gt;= score 0)}</text>
+</g>
+<g>
+<rect x="28" y="242" width="248" height="158" rx="5" fill="#ffffff" stroke="#334155" stroke-width="1.4" />
+<rect x="28.7" y="242.7" width="246.6" height="44" rx="4" fill="#ecfdf5" />
+<text x="38" y="258" font-size="9" fill="#047857" font-family="ui-monospace, monospace">&lt;&lt;specialist&gt;&gt;</text>
+<text x="266" y="258" text-anchor="end" font-size="8.5" fill="#475569" font-family="ui-monospace, monospace">C1·S2</text>
+<text x="152" y="276" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a" font-family="ui-sans-serif, system-ui, sans-serif">BuildASimpleUI</text>
+<line x1="28" y1="287" x2="276" y2="287" stroke="#64748b" stroke-width="1" />
+<text x="38" y="301" font-size="9.5" fill="#1e293b" font-family="ui-monospace, monospace">+frameSeq: uint32 = 1</text>
+<text x="38" y="315" font-size="9.5" fill="#1e293b" font-family="ui-monospace, monospace">+alertOn: uint8 = 0</text>
+<line x1="28" y1="325" x2="276" y2="325" stroke="#cbd5e1" stroke-width="1" />
+<text x="38" y="339" font-size="9.5" fill="#0f172a" font-family="ui-monospace, monospace">+render(): int32 =&gt; (+ frameSeq 1)</text>
+<line x1="28" y1="349" x2="276" y2="349" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 2" />
+<text x="38" y="362" font-size="8.5" fill="#047857" font-family="ui-monospace, monospace">{inv: (&gt;= frameSeq 1)}</text>
+<text x="38" y="375" font-size="8.5" fill="#047857" font-family="ui-monospace, monospace">{inv: (&lt;= frameSeq 1000)}</text>
+</g>
+  </svg></div>
+    </section>
+
+    <section>
+      <h2>2. UML State Machine Diagram</h2>
+      <div class="diagram-frame"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 350" width="100%" role="img" aria-label="UML State Machine Diagram">
+    <defs>
+      <marker id="fsm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M 0 1 L 9 5 L 0 9 z" fill="#0369a1" />
+      </marker>
+    </defs>
+    <circle cx="262.0" cy="63.0" r="7" fill="#0f172a" /><line x1="269.0" y1="63.0" x2="294.0" y2="63.0" stroke="#0f172a" stroke-width="1.5" marker-end="url(#fsm-arrow)" />
+    <path d="M 418.4 71.6 Q 477.6 135.4 551.6 166.4" fill="none" stroke="#0369a1" stroke-width="1.4" marker-end="url(#fsm-arrow)" /><rect x="429.6" y="127.4" width="96" height="13" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="477.6" y="137.4" text-anchor="middle" font-size="8.5" fill="#0c4a6e" font-family="ui-monospace, monospace">onSample [(&gt;= reading…</text>
+<path d="M 551.6 183.6 Q 492.4 247.4 418.4 278.4" fill="none" stroke="#0369a1" stroke-width="1.4" marker-end="url(#fsm-arrow)" /><rect x="444.4" y="239.4" width="96" height="13" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="492.4" y="249.4" text-anchor="middle" font-size="8.5" fill="#0c4a6e" font-family="ui-monospace, monospace">onConfirm [(&gt;= readin…</text>
+<path d="M 360.0 266.0 Q 378.0 175.0 360.0 84.0" fill="none" stroke="#0369a1" stroke-width="1.4" marker-end="url(#fsm-arrow)" /><rect x="330.0" y="167.0" width="96" height="13" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="378.0" y="177.0" text-anchor="middle" font-size="8.5" fill="#0c4a6e" font-family="ui-monospace, monospace">onReset [1]</text>
+<path d="M 301.6 71.6 Q 242.4 135.4 168.4 166.4" fill="none" stroke="#0369a1" stroke-width="1.4" marker-end="url(#fsm-arrow)" /><rect x="194.4" y="127.4" width="96" height="13" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="242.4" y="137.4" text-anchor="middle" font-size="8.5" fill="#0c4a6e" font-family="ui-monospace, monospace">onFault [1]</text>
+<path d="M 546.0 175.0 Q 360.0 157.0 174.0 175.0" fill="none" stroke="#0369a1" stroke-width="1.4" marker-end="url(#fsm-arrow)" /><rect x="312.0" y="149.0" width="96" height="13" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="360.0" y="159.0" text-anchor="middle" font-size="8.5" fill="#0c4a6e" font-family="ui-monospace, monospace">onFault [1]</text>
+<path d="M 301.6 278.4 Q 227.6 247.4 168.4 183.6" fill="none" stroke="#0369a1" stroke-width="1.4" marker-end="url(#fsm-arrow)" /><rect x="179.6" y="239.4" width="96" height="13" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="227.6" y="249.4" text-anchor="middle" font-size="8.5" fill="#0c4a6e" font-family="ui-monospace, monospace">onFault [1]</text>
+<path d="M 546.0 175.0 Q 360.0 157.0 174.0 175.0" fill="none" stroke="#0369a1" stroke-width="1.4" marker-end="url(#fsm-arrow)" /><rect x="312.0" y="149.0" width="96" height="13" rx="2" fill="#ffffff" fill-opacity="0.92" /><text x="360.0" y="159.0" text-anchor="middle" font-size="8.5" fill="#0c4a6e" font-family="ui-monospace, monospace">onFault [1]</text>
+    <g><rect x="296.0" y="42.0" width="128" height="42" rx="12" fill="#f8fafc" stroke="#0f172a" stroke-width="1.6" /><text x="360.0" y="67.0" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a" font-family="ui-monospace, monospace">IDLE</text></g>
+<g><rect x="546.0" y="154.0" width="128" height="42" rx="12" fill="#f8fafc" stroke="#0f172a" stroke-width="1.6" /><text x="610.0" y="179.0" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a" font-family="ui-monospace, monospace">ACTIVE</text></g>
+<g><rect x="296.0" y="266.0" width="128" height="42" rx="12" fill="#f8fafc" stroke="#0f172a" stroke-width="1.6" /><text x="360.0" y="291.0" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a" font-family="ui-monospace, monospace">COMMITTED</text></g>
+<g><rect x="46.0" y="154.0" width="128" height="42" rx="12" fill="#f8fafc" stroke="#0f172a" stroke-width="1.6" /><text x="110.0" y="179.0" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a" font-family="ui-monospace, monospace">FAULT_SAFE</text></g>
+  </svg></div>
+      <table>
+        <thead><tr><th>Owner</th><th>From</th><th>Event</th><th>Guard</th><th>To</th><th>Action</th></tr></thead>
+        <tbody><tr>
+              <td class="mono">BuildASimpleCtrl</td>
+              <td class="mono">IDLE</td>
+              <td class="mono">onSample</td>
+              <td class="mono">(&gt;= reading 0)</td>
+              <td class="mono">ACTIVE</td>
+              <td class="mono">(emit 1)</td>
+            </tr>
+<tr>
+              <td class="mono">BuildASimpleCtrl</td>
+              <td class="mono">ACTIVE</td>
+              <td class="mono">onConfirm</td>
+              <td class="mono">(&gt;= reading threshold)</td>
+              <td class="mono">COMMITTED</td>
+              <td class="mono">(emit 2)</td>
+            </tr>
+<tr>
+              <td class="mono">BuildASimpleCtrl</td>
+              <td class="mono">COMMITTED</td>
+              <td class="mono">onReset</td>
+              <td class="mono">1</td>
+              <td class="mono">IDLE</td>
+              <td class="mono">(emit 0)</td>
+            </tr>
+<tr>
+              <td class="mono">BuildASimpleCtrl</td>
+              <td class="mono">IDLE</td>
+              <td class="mono">onFault</td>
+              <td class="mono">1</td>
+              <td class="mono">FAULT_SAFE</td>
+              <td class="mono">(emit 0)</td>
+            </tr>
+<tr>
+              <td class="mono">BuildASimpleCtrl</td>
+              <td class="mono">ACTIVE</td>
+              <td class="mono">onFault</td>
+              <td class="mono">1</td>
+              <td class="mono">FAULT_SAFE</td>
+              <td class="mono">(emit 0)</td>
+            </tr>
+<tr>
+              <td class="mono">BuildASimpleCtrl</td>
+              <td class="mono">COMMITTED</td>
+              <td class="mono">onFault</td>
+              <td class="mono">1</td>
+              <td class="mono">FAULT_SAFE</td>
+              <td class="mono">(emit 0)</td>
+            </tr>
+<tr>
+              <td class="mono">BuildASimpleCtrl</td>
+              <td class="mono">ACTIVE</td>
+              <td class="mono">onFault</td>
+              <td class="mono">1</td>
+              <td class="mono">FAULT_SAFE</td>
+              <td class="mono">(emit 0)</td>
+            </tr></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>3. Datum / Factum / Qualia Stories</h2>
+      <div class="story-grid">
+        <div class="story-card" style="border-top: 3px solid #0284c7;">
+      <h3>Datum (Inputs &amp; Signals) (7)</h3>
+      <ul><li>ct with the push button and RGB LED to drive</li><li>When reading passes 8, commit the</li><li>Press the push button to input a value</li><li>sition when reading exceeds 8</li><li>Provide immediate feedback for tactile input</li><li>Press the push button to in</li><li>When the reading exceeds the threshold</li></ul>
+    </div>
+        <div class="story-card" style="border-top: 3px solid #059669;">
+      <h3>Factum (Contracts &amp; Effects) (6)</h3>
+      <ul><li>RGB LED to drive &quot;Build a simple tic-t</li><li>g passes 8, commit the state transition</li><li>Show a glanceable, calm rect status readout with subtle indicator feedback and zero lag</li><li>Commit the state transition</li><li>value, with RGB LED providing tactile</li><li>threshold, commit the state transition</li></ul>
+    </div>
+        <div class="story-card" style="border-top: 3px solid #7c3aed;">
+      <h3>Qualia (Experience &amp; Safety) (7)</h3>
+      <ul><li>e&quot; so input feels tactile and immediate</li><li>rule stays reliable and safe</li><li>eedback and zero lag</li><li>View a glanceable status readout on the ST7789 display</li><li>eedback for tactile input</li><li>D providing tactile feedback</li><li>Maintain a calm and reliable system operation with subtle indicators</li></ul>
+    </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>4. Hardware &amp; Native Part Bindings</h2>
+      <table>
+        <thead><tr><th>Part ID</th><th>Label</th><th>Kind</th><th>Pins</th><th>Role</th><th>Datum Source</th></tr></thead>
+        <tbody><tr>
+              <td class="mono">push_button</td>
+              <td>SW1</td>
+              <td class="mono">sensor</td>
+              <td class="mono">14</td>
+              <td>QHardwareButton · Digital INPUT_PULLUP</td>
+              <td class="mono">ct with the push button and RGB LED to drive</td>
+            </tr>
+<tr>
+              <td class="mono">rgb_led</td>
+              <td>RGB LED</td>
+              <td class="mono">display</td>
+              <td class="mono">38, 41, 42</td>
+              <td>QRgbLedIndicator · 3× LEDC PWM</td>
+              <td class="mono">RGB LED to drive &quot;Build a simple tic-t</td>
+            </tr>
+<tr>
+              <td class="mono">st7789_240</td>
+              <td>ST7789</td>
+              <td class="mono">display</td>
+              <td class="mono">11, 12, 10, 9, 8</td>
+              <td>QSpiTftDisplay · SPI2_HOST DMA RGB565</td>
+              <td class="mono">RGB LED to drive &quot;Build a simple tic-t</td>
+            </tr></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>5. Verification, Boundaries &amp; Non-Claims</h2>
+      <p class="mono">Contracts: 7/7 passed (PASS) · VM Cycles: 104 · ASM Ops: 59</p>
+      <div class="two-col">
+        <div>
+          <h3>Boundary Checks</h3>
+          <ul><li>Gate A boundary byte strictly separates 1 -&gt; ALLOW, 0 -&gt; DENY, else DEFER.</li><li>All malformed inputs fail closed with zero state/buffer mutation.</li><li>Integer/Q16.16 arithmetic only in freestanding ESP32 VM logic (no heap/malloc/GC).</li></ul>
+        </div>
+        <div>
+          <h3>Explicit Non-Claims</h3>
+          <ul><li>Host browser/WASM preview simulates ESP32 GPIO, ST7789, and Qt&lt;T&gt; widgets.</li><li>No physical flash verification, native Qt 6 binary parity, or sky130 DRC claimed.</li></ul>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>6. Refinement History &amp; Human-AI Quorum</h2>
+      <div class="meta-grid">
+        <div class="meta-box">
+          <div class="meta-label">Human Sign-Off</div>
+          <div class="meta-value">PENDING</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">AI Sign-Off</div>
+          <div class="meta-value">PENDING</div>
+        </div>
+        <div class="meta-box">
+          <div class="meta-label">Human ≡ LLM Equivalence</div>
+          <div class="meta-value">VERIFIED (0x4242B375)</div>
+        </div>
+      </div>
+      
+      <table>
+        <thead><tr><th>Round</th><th>Source</th><th>Score</th><th>Status</th><th>Summary</th></tr></thead>
+        <tbody><tr>
+              <td class="mono">R1</td>
+              <td>llm</td>
+              <td class="mono">94%</td>
+              <td>Draft</td>
+              <td>Refined the UML specification by splitting compounded user stories, adding Corriveau invariants for safety, and incorporating fail-closed transitions.</td>
+            </tr>
+<tr>
+              <td class="mono">R2</td>
+              <td>llm</td>
+              <td class="mono">94%</td>
+              <td>Draft</td>
+              <td>Refined the UML specification by splitting compounded user stories, adding a fail-closed transition, and clarifying invariants for better safety and reliability.</td>
+            </tr>
+<tr>
+              <td class="mono">R3</td>
+              <td>fallback</td>
+              <td class="mono">100%</td>
+              <td>Ratified</td>
+              <td>Spec ratified deterministically at round 3 (score 100%).</td>
+            </tr></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>7. Appendix — LLM-Equivalent Contract (cqnl-llm-contract-v1)</h2>
+      <p class="mono">Canonical machine-readable twin sharing semantic hash 0x21d68b781a25d8d3 (CRC32 0x4242B375).</p>
+      <pre class="mono" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px;white-space:pre-wrap;word-break:break-word;font-size:9px;line-height:1.4;">{
+  &quot;schema&quot;: &quot;cqnl-llm-contract-v1&quot;,
+  &quot;contract_id&quot;: &quot;spec_buildasimple&quot;,
+  &quot;version&quot;: 4,
+  &quot;lifecycle_status&quot;: &quot;open_spec&quot;,
+  &quot;semantic_hash&quot;: &quot;0x21d68b781a25d8d3&quot;,
+  &quot;semantic_crc32&quot;: &quot;0x4242B375&quot;,
+  &quot;title&quot;: &quot;BuildASimple — Specification Document&quot;,
+  &quot;idea_prompt&quot;: &quot;Build a simple tic-tac-toe game&quot;,
+  &quot;executive_summary&quot;: &quot;Specification model synthesized from idea: \&quot;Build a simple tic-tac-toe game\&quot; (ST7789 · 240×240 SPI).&quot;,
+  &quot;grounding_axiom&quot;: &quot;self := student · carrier (*) proposes only; human-ai quorum seals the Software Contract.&quot;,
+  &quot;hardware&quot;: {
+    &quot;chip&quot;: &quot;esp32_s3&quot;,
+    &quot;chipLabel&quot;: &quot;S3&quot;,
+    &quot;profile&quot;: &quot;st7789_240&quot;,
+    &quot;profileLabel&quot;: &quot;ST7789 · 240×240 SPI&quot;,
+    &quot;screenSummary&quot;: &quot;240×240 rect&quot;,
+    &quot;epocEnabled&quot;: true,
+    &quot;epocSummary&quot;: &quot;1/1 EPOC 44:16:4 specialists active&quot;
+  },
+  &quot;stories&quot;: {
+    &quot;story_count&quot;: 10,
+    &quot;compounded_count&quot;: 5,
+    &quot;datum&quot;: [
+      &quot;ct with the push button and RGB LED to drive&quot;,
+      &quot;When reading passes 8, commit the&quot;,
+      &quot;Press the push button to input a value&quot;,
+      &quot;sition when reading exceeds 8&quot;,
+      &quot;Provide immediate feedback for tactile input&quot;,
+      &quot;Press the push button to in&quot;,
+      &quot;When the reading exceeds the threshold&quot;
+    ],
+    &quot;factum&quot;: [
+      &quot;RGB LED to drive \&quot;Build a simple tic-t&quot;,
+      &quot;g passes 8, commit the state transition&quot;,
+      &quot;Show a glanceable, calm rect status readout with subtle indicator feedback and zero lag&quot;,
+      &quot;Commit the state transition&quot;,
+      &quot;value, with RGB LED providing tactile&quot;,
+      &quot;threshold, commit the state transition&quot;
+    ],
+    &quot;qualia&quot;: [
+      &quot;e\&quot; so input feels tactile and immediate&quot;,
+      &quot;rule stays reliable and safe&quot;,
+      &quot;eedback and zero lag&quot;,
+      &quot;View a glanceable status readout on the ST7789 display&quot;,
+      &quot;eedback for tactile input&quot;,
+      &quot;D providing tactile feedback&quot;,
+      &quot;Maintain a calm and reliable system operation with subtle indicators&quot;
+    ],
+    &quot;compounded&quot;: [
+      {
+        &quot;clause&quot;: &quot;interact with the push button and RGB LED to drive \&quot;Build a simple tic-tac-toe game\&quot; so input feels tactile and immediate&quot;,
+        &quot;datum_hint&quot;: &quot;ct with the push button and RGB LED to drive&quot;,
+        &quot;factum_hint&quot;: &quot;RGB LED to drive \&quot;Build a simple tic-t&quot;
+      },
+      {
+        &quot;clause&quot;: &quot;When reading passes 8, commit the state transition and store the event atom in 6NF so the rule stays reliable and safe&quot;,
+        &quot;datum_hint&quot;: &quot;When reading passes 8, commit the&quot;,
+        &quot;factum_hint&quot;: &quot;g passes 8, commit the state transition&quot;
+      },
+      {
+        &quot;clause&quot;: &quot;Commit the state transition when reading exceeds 8&quot;,
+        &quot;datum_hint&quot;: &quot;sition when reading exceeds 8&quot;,
+        &quot;factum_hint&quot;: &quot;Commit the state transition&quot;
+      },
+      {
+        &quot;clause&quot;: &quot;Press the push button to input a value, with RGB LED providing tactile feedback&quot;,
+        &quot;datum_hint&quot;: &quot;Press the push button to in&quot;,
+        &quot;factum_hint&quot;: &quot;value, with RGB LED providing tactile&quot;
+      },
+      {
+        &quot;clause&quot;: &quot;When the reading exceeds the threshold, commit the state transition and display the status on ST7789&quot;,
+        &quot;datum_hint&quot;: &quot;When the reading exceeds the threshold&quot;,
+        &quot;factum_hint&quot;: &quot;threshold, commit the state transition&quot;
+      }
+    ]
+  },
+  &quot;architecture&quot;: {
+    &quot;classes&quot;: [
+      {
+        &quot;name&quot;: &quot;SensorInput&quot;,
+        &quot;stereotype&quot;: &quot;boundary&quot;,
+        &quot;core&quot;: 0,
+        &quot;thread_slot&quot;: 0,
+        &quot;attributes&quot;: [
+          &quot;+reading: int32 = 12&quot;,
+          &quot;+triggered: uint8 = 0&quot;
+        ],
+        &quot;operations&quot;: [
+          &quot;+sample(): int32 =&gt; (+ reading 1) [pre: (&gt;= reading 0)]&quot;
+        ],
+        &quot;invariants&quot;: [
+          &quot;(&gt;= reading 0)&quot;,
+          &quot;(&lt;= reading 100)&quot;
+        ]
+      },
+      {
+        &quot;name&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;stereotype&quot;: &quot;state-machine&quot;,
+        &quot;core&quot;: 0,
+        &quot;thread_slot&quot;: 1,
+        &quot;attributes&quot;: [
+          &quot;+threshold: int32 = 8&quot;,
+          &quot;+score: int32 = 0&quot;
+        ],
+        &quot;operations&quot;: [
+          &quot;+step(): int32 =&gt; (+ score 1) [pre: (&gt;= threshold 0)]&quot;
+        ],
+        &quot;invariants&quot;: [
+          &quot;(&gt;= threshold 0)&quot;,
+          &quot;(&gt;= score 0)&quot;,
+          &quot;(&lt;= threshold 20)&quot;
+        ]
+      },
+      {
+        &quot;name&quot;: &quot;BuildASimpleUI&quot;,
+        &quot;stereotype&quot;: &quot;specialist&quot;,
+        &quot;core&quot;: 1,
+        &quot;thread_slot&quot;: 2,
+        &quot;attributes&quot;: [
+          &quot;+frameSeq: uint32 = 1&quot;,
+          &quot;+alertOn: uint8 = 0&quot;
+        ],
+        &quot;operations&quot;: [
+          &quot;+render(): int32 =&gt; (+ frameSeq 1)&quot;
+        ],
+        &quot;invariants&quot;: [
+          &quot;(&gt;= frameSeq 1)&quot;,
+          &quot;(&lt;= frameSeq 1000)&quot;
+        ]
+      }
+    ],
+    &quot;relations&quot;: [
+      {
+        &quot;from&quot;: &quot;SensorInput&quot;,
+        &quot;to&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;kind&quot;: &quot;message&quot;,
+        &quot;label&quot;: &quot;sensorReading&quot;
+      },
+      {
+        &quot;from&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;to&quot;: &quot;BuildASimpleUI&quot;,
+        &quot;kind&quot;: &quot;composition&quot;,
+        &quot;label&quot;: &quot;stateFrame&quot;
+      }
+    ],
+    &quot;state_transitions&quot;: [
+      {
+        &quot;owner&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;from&quot;: &quot;IDLE&quot;,
+        &quot;event&quot;: &quot;onSample&quot;,
+        &quot;guard&quot;: &quot;(&gt;= reading 0)&quot;,
+        &quot;to&quot;: &quot;ACTIVE&quot;,
+        &quot;action&quot;: &quot;(emit 1)&quot;
+      },
+      {
+        &quot;owner&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;from&quot;: &quot;ACTIVE&quot;,
+        &quot;event&quot;: &quot;onConfirm&quot;,
+        &quot;guard&quot;: &quot;(&gt;= reading threshold)&quot;,
+        &quot;to&quot;: &quot;COMMITTED&quot;,
+        &quot;action&quot;: &quot;(emit 2)&quot;
+      },
+      {
+        &quot;owner&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;from&quot;: &quot;COMMITTED&quot;,
+        &quot;event&quot;: &quot;onReset&quot;,
+        &quot;guard&quot;: &quot;1&quot;,
+        &quot;to&quot;: &quot;IDLE&quot;,
+        &quot;action&quot;: &quot;(emit 0)&quot;
+      },
+      {
+        &quot;owner&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;from&quot;: &quot;IDLE&quot;,
+        &quot;event&quot;: &quot;onFault&quot;,
+        &quot;guard&quot;: &quot;1&quot;,
+        &quot;to&quot;: &quot;FAULT_SAFE&quot;,
+        &quot;action&quot;: &quot;(emit 0)&quot;
+      },
+      {
+        &quot;owner&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;from&quot;: &quot;ACTIVE&quot;,
+        &quot;event&quot;: &quot;onFault&quot;,
+        &quot;guard&quot;: &quot;1&quot;,
+        &quot;to&quot;: &quot;FAULT_SAFE&quot;,
+        &quot;action&quot;: &quot;(emit 0)&quot;
+      },
+      {
+        &quot;owner&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;from&quot;: &quot;COMMITTED&quot;,
+        &quot;event&quot;: &quot;onFault&quot;,
+        &quot;guard&quot;: &quot;1&quot;,
+        &quot;to&quot;: &quot;FAULT_SAFE&quot;,
+        &quot;action&quot;: &quot;(emit 0)&quot;
+      },
+      {
+        &quot;owner&quot;: &quot;BuildASimpleCtrl&quot;,
+        &quot;from&quot;: &quot;ACTIVE&quot;,
+        &quot;event&quot;: &quot;onFault&quot;,
+        &quot;guard&quot;: &quot;1&quot;,
+        &quot;to&quot;: &quot;FAULT_SAFE&quot;,
+        &quot;action&quot;: &quot;(emit 0)&quot;
+      }
+    ]
+  },
+  &quot;bindings&quot;: [
+    {
+      &quot;part_id&quot;: &quot;push_button&quot;,
+      &quot;label&quot;: &quot;SW1&quot;,
+      &quot;hw_kind&quot;: &quot;sensor&quot;,
+      &quot;pins&quot;: &quot;14&quot;,
+      &quot;role&quot;: &quot;QHardwareButton · Digital INPUT_PULLUP&quot;,
+      &quot;datum_source&quot;: &quot;ct with the push button and RGB LED to drive&quot;
+    },
+    {
+      &quot;part_id&quot;: &quot;rgb_led&quot;,
+      &quot;label&quot;: &quot;RGB LED&quot;,
+      &quot;hw_kind&quot;: &quot;display&quot;,
+      &quot;pins&quot;: &quot;38, 41, 42&quot;,
+      &quot;role&quot;: &quot;QRgbLedIndicator · 3× LEDC PWM&quot;,
+      &quot;datum_source&quot;: &quot;RGB LED to drive \&quot;Build a simple tic-t&quot;
+    },
+    {
+      &quot;part_id&quot;: &quot;st7789_240&quot;,
+      &quot;label&quot;: &quot;ST7789&quot;,
+      &quot;hw_kind&quot;: &quot;display&quot;,
+      &quot;pins&quot;: &quot;11, 12, 10, 9, 8&quot;,
+      &quot;role&quot;: &quot;QSpiTftDisplay · SPI2_HOST DMA RGB565&quot;,
+      &quot;datum_source&quot;: &quot;RGB LED to drive \&quot;Build a simple tic-t&quot;
+    }
+  ],
+  &quot;verification&quot;: {
+    &quot;all_contracts_pass&quot;: true,
+    &quot;contract_count&quot;: 7,
+    &quot;passed_count&quot;: 7,
+    &quot;vm_output&quot;: [
+      &quot;13&quot;,
+      &quot;1&quot;,
+      &quot;2&quot;,
+      &quot;(asm uml scheme)&quot;,
+      &quot;7&quot;
+    ],
+    &quot;vm_cycles&quot;: 104,
+    &quot;asm_ops&quot;: 59,
+    &quot;boundary_checks&quot;: [
+      &quot;Gate A boundary byte strictly separates 1 -&gt; ALLOW, 0 -&gt; DENY, else DEFER.&quot;,
+      &quot;All malformed inputs fail closed with zero state/buffer mutation.&quot;,
+      &quot;Integer/Q16.16 arithmetic only in freestanding ESP32 VM logic (no heap/malloc/GC).&quot;
+    ],
+    &quot;non_claims&quot;: [
+      &quot;Host browser/WASM preview simulates ESP32 GPIO, ST7789, and Qt&lt;T&gt; widgets.&quot;,
+      &quot;No physical flash verification, native Qt 6 binary parity, or sky130 DRC claimed.&quot;
+    ]
+  },
+  &quot;quorum&quot;: {
+    &quot;human_approved&quot;: false,
+    &quot;human_signer&quot;: null,
+    &quot;ai_approved&quot;: false,
+    &quot;ai_signer&quot;: null,
+    &quot;quorum_reached&quot;: false,
+    &quot;basis&quot;: &quot;human-ai-quorum&quot;
+  },
+  &quot;contract_seal&quot;: null
+}
+</pre>
+    </section>
+
+    <footer class="doc-footer">
+      <span>CQNL Open Working Spec · 4dOS=0x34644F53 · HQ6T=0x48513654</span>
+      <span>SEMANTIC-CRC32=0x4242B375</span>
+    </footer>
+  </main>
+</body>
+</html>

@@ -15,6 +15,7 @@ import { getEsp32Chip, getEsp32Profile, type Esp32BoardConfig } from './esp32s3'
 import type { CompiledUmlScheme, UmlClassNode, UmlModel, UmlRelation, UmlStereotype } from './uml_to_scheme';
 import {
   aggregateUmlUserStories,
+  truncateWordSafe,
   type AggregatedStoryAnnotations,
   type UmlUserStoryAnnotation,
 } from './uml_user_stories';
@@ -1086,7 +1087,7 @@ export function renderSpecificationMarkdown(spec: SpecificationDocument): string
   } else {
     lines.push(`| Part | Kind | Pins | Qt<T> / Bus | Grounding |`, `| --- | --- | --- | --- | --- |`);
     for (const b of spec.bindings) {
-      lines.push(`| ${b.label} (\`${b.partId}\`) | ${b.hwKind} | ${b.pins} | ${b.role} | ${b.datumSource.slice(0, 48)} |`);
+      lines.push(`| ${b.label} (\`${b.partId}\`) | ${b.hwKind} | ${b.pins} | ${b.role} | ${truncateWordSafe(b.datumSource, 56)} |`);
     }
   }
 
@@ -1152,35 +1153,40 @@ export function synthesizeUmlDraftFromIdea(
   const profile = getEsp32Profile(config.profile);
 
   const isGame = /tic[\s-]?tac|game|pong|snake|quiz|dice|board/i.test(lower);
-  const usesDial = /dial|pot|knob|rotary|slider|encoder/i.test(lower);
+  const isBoardGame = /tic[\s-]?tac|board\s*game|connect\s*4|checkers/i.test(lower);
+  const usesDial = isBoardGame || /dial|pot|knob|rotary|slider|encoder/i.test(lower);
   const usesTemp = /temp|thermo|heat|ntc|climate|fan/i.test(lower);
   const usesLight = /light|lux|ldr|lamp|brightness|solar/i.test(lower);
   const usesDist = /dist|sonar|ultra|prox|range|radar/i.test(lower);
-  const usesButton = /button|press|tap|click|switch|place|confirm/i.test(lower);
+  const usesButton = isBoardGame || /button|press|tap|click|switch|place|confirm/i.test(lower);
   const usesAudio = /beep|buzzer|alarm|chime|audio|sound|tone/i.test(lower);
-  const usesRgb = /rgb|led|glow|beacon|lamp|pulse|color/i.test(lower);
+  const usesRgb = !isBoardGame && /rgb|led|glow|beacon|lamp|pulse|color/i.test(lower);
 
-  const inputLabel = usesDial
-    ? 'DialInput'
-    : usesTemp
-      ? 'TempSensor'
-      : usesLight
-        ? 'LightSensor'
-        : usesDist
-          ? 'RangeSensor'
-          : 'SensorInput';
+  const inputLabel = isBoardGame
+    ? 'BoardCellInput'
+    : usesDial
+      ? 'DialInput'
+      : usesTemp
+        ? 'TempSensor'
+        : usesLight
+          ? 'LightSensor'
+          : usesDist
+            ? 'RangeSensor'
+            : 'SensorInput';
 
-  const inputAttr = usesDial
-    ? { name: 'dialPos', type: 'uint16', init: '0' }
-    : usesTemp
-      ? { name: 'tempC', type: 'int16', init: '24' }
-      : usesLight
-        ? { name: 'luxPct', type: 'uint8', init: '50' }
-        : usesDist
-          ? { name: 'distCm', type: 'uint16', init: '40' }
-          : { name: 'reading', type: 'int32', init: '12' };
+  const inputAttr = isBoardGame
+    ? { name: 'cellIndex', type: 'uint8', init: '0' }
+    : usesDial
+      ? { name: 'dialPos', type: 'uint16', init: '0' }
+      : usesTemp
+        ? { name: 'tempC', type: 'int16', init: '24' }
+        : usesLight
+          ? { name: 'luxPct', type: 'uint8', init: '50' }
+          : usesDist
+            ? { name: 'distCm', type: 'uint16', init: '40' }
+            : { name: 'reading', type: 'int32', init: '12' };
 
-  const thresholdVal = usesTemp ? '30' : usesLight ? '40' : usesDist ? '20' : isGame ? '8' : '50';
+  const thresholdVal = isBoardGame ? '8' : usesTemp ? '30' : usesLight ? '40' : usesDist ? '20' : isGame ? '8' : '50';
 
   const classes: UmlClassNode[] = [
     {
@@ -1230,29 +1236,36 @@ export function synthesizeUmlDraftFromIdea(
         },
       ],
       invariants: [`(>= threshold 0)`, `(>= score 0)`],
-      states: [
-        {
-          from: 'IDLE',
-          event: usesDial ? 'onDialTurn' : usesButton ? 'onPress' : 'onSample',
-          guard: `(>= ${inputAttr.name} 0)`,
-          to: 'ACTIVE',
-          action: '(emit 1)',
-        },
-        {
-          from: 'ACTIVE',
-          event: 'onConfirm',
-          guard: `(>= ${inputAttr.name} threshold)`,
-          to: 'COMMITTED',
-          action: '(emit 2)',
-        },
-        {
-          from: 'COMMITTED',
-          event: 'onReset',
-          guard: '1',
-          to: 'IDLE',
-          action: '(emit 0)',
-        },
-      ],
+      states: isBoardGame
+        ? [
+            { from: 'PLAYER_X', event: 'onPlace', guard: `(<= ${inputAttr.name} 8)`, to: 'PLAYER_O', action: '(emit 1)' },
+            { from: 'PLAYER_O', event: 'onPlace', guard: `(<= ${inputAttr.name} 8)`, to: 'PLAYER_X', action: '(emit 2)' },
+            { from: 'PLAYER_X', event: 'onWin', guard: '(>= score 1)', to: 'GAME_OVER', action: '(emit 3)' },
+            { from: 'GAME_OVER', event: 'onReset', guard: '1', to: 'PLAYER_X', action: '(emit 0)' },
+          ]
+        : [
+            {
+              from: 'IDLE',
+              event: usesDial ? 'onDialTurn' : usesButton ? 'onPress' : 'onSample',
+              guard: `(>= ${inputAttr.name} 0)`,
+              to: 'ACTIVE',
+              action: '(emit 1)',
+            },
+            {
+              from: 'ACTIVE',
+              event: 'onConfirm',
+              guard: `(>= ${inputAttr.name} threshold)`,
+              to: 'COMMITTED',
+              action: '(emit 2)',
+            },
+            {
+              from: 'COMMITTED',
+              event: 'onReset',
+              guard: '1',
+              to: 'IDLE',
+              action: '(emit 0)',
+            },
+          ],
     },
     {
       id: 'cls_view',
@@ -1305,28 +1318,49 @@ export function synthesizeUmlDraftFromIdea(
   if (usesRgb || !usesAudio) hwParts.push('RGB LED');
   if (usesAudio) hwParts.push('buzzer');
 
-  const userStories: UmlUserStoryAnnotation[] = [
-    {
-      id: 'story_idea_1',
-      actor: isGame ? 'player' : 'operator',
-      targetClassId: 'cls_input',
-      text: `As a ${isGame ? 'player' : 'operator'}, I want to interact with the ${hwParts.slice(0, 2).join(' and ') || 'controls'} to drive "${cleaned}" so input feels tactile and immediate.`,
-    },
-    {
-      id: 'story_idea_2',
-      actor: isGame ? 'player' : 'operator',
-      targetClassId: 'cls_ctrl',
-      text: `When ${inputAttr.name} passes ${thresholdVal}, commit the state transition and store the event atom in 6NF so the rule stays reliable and safe.`,
-    },
-    {
-      id: 'story_idea_3',
-      actor: 'user',
-      targetClassId: 'cls_view',
-      text: profile.hasScreen
-        ? `Show a glanceable, calm ${profile.shape} status readout with subtle ${usesRgb ? 'RGB glow' : 'indicator'} feedback and zero lag.`
-        : `Emit crisp serial telemetry and ${usesAudio ? 'subtle buzzer chime' : 'LED status'} on every committed transition.`,
-    },
-  ];
+  const userStories: UmlUserStoryAnnotation[] = isBoardGame
+    ? [
+        {
+          id: 'story_idea_1',
+          actor: 'player',
+          targetClassId: 'cls_input',
+          text: 'Select a cell from 0 to 8 with the dial and tap Place to mark X or O so turns feel crisp and immediate.',
+        },
+        {
+          id: 'story_idea_2',
+          actor: 'player',
+          targetClassId: 'cls_ctrl',
+          text: 'Prevent overwriting an occupied cell, detect 3-in-a-row win or draw, and switch turns deterministically.',
+        },
+        {
+          id: 'story_idea_3',
+          actor: 'player',
+          targetClassId: 'cls_view',
+          text: 'Show the 3x3 board, active turn indicator, and a Reset button clearly on the screen with zero lag.',
+        },
+      ]
+    : [
+        {
+          id: 'story_idea_1',
+          actor: isGame ? 'player' : 'operator',
+          targetClassId: 'cls_input',
+          text: `Interact with the ${hwParts.slice(0, 2).join(' and ') || 'controls'} to drive ${appName} so input feels tactile and immediate.`,
+        },
+        {
+          id: 'story_idea_2',
+          actor: isGame ? 'player' : 'operator',
+          targetClassId: 'cls_ctrl',
+          text: `When ${inputAttr.name} exceeds ${thresholdVal}, commit the state transition and store the event atom in 6NF so the rule stays reliable and safe.`,
+        },
+        {
+          id: 'story_idea_3',
+          actor: 'user',
+          targetClassId: 'cls_view',
+          text: profile.hasScreen
+            ? `Show a glanceable, calm ${profile.shape} status readout with subtle ${usesRgb ? 'RGB glow' : 'indicator'} feedback and zero lag.`
+            : `Emit crisp serial telemetry and ${usesAudio ? 'subtle buzzer chime' : 'LED status'} on every committed transition.`,
+        },
+      ];
 
   return {
     id: `uml_${sanitizeIdent(appName, 'app')}`,
@@ -1537,7 +1571,7 @@ export function deterministicCritiqueAndRefine(
     resolvedIssues.push('Added baseline Datum/Factum/Qualia user story');
   } else if (agg.compoundedCount > 0 && round === 1) {
     const first = agg.compounded[0];
-    resolvedIssues.push(`Flagged compounded clause "${first.clause.slice(0, 38)}" into datum/factum`);
+    resolvedIssues.push(`Flagged compounded clause "${truncateWordSafe(first.clause, 48)}" into datum/factum`);
     openQuestions.push('Confirm fail-closed behavior when sensor frame is stale or out of range.');
   }
 
@@ -1610,6 +1644,10 @@ export function applyLlmUmlCritique(
 
   const stateAdds = Array.isArray(data.statesToAdd) ? data.statesToAdd : [];
   const classesWithStates = nextClasses.map((cls) => {
+    const existingStates = cls.states ?? [];
+    const seenKeys = new Set(
+      existingStates.map((s) => `${s.from.toUpperCase()}|${s.event.toLowerCase()}|${s.to.toUpperCase()}`)
+    );
     const matching = stateAdds
       .filter((entry) => {
         const e = (entry ?? {}) as Record<string, unknown>;
@@ -1624,10 +1662,16 @@ export function applyLlmUmlCritique(
           to: String(e.to ?? 'FAULT_SAFE').trim() || 'FAULT_SAFE',
           action: String(e.action ?? '(emit 0)').trim() || '(emit 0)',
         };
+      })
+      .filter((s) => {
+        const key = `${s.from.toUpperCase()}|${s.event.toLowerCase()}|${s.to.toUpperCase()}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
       });
     if (matching.length === 0) return cls;
     addedStates += matching.length;
-    return { ...cls, states: [...(cls.states ?? []), ...matching] };
+    return { ...cls, states: [...existingStates, ...matching] };
   });
 
   const existingStories = [...(model.userStories ?? [])];
@@ -1663,7 +1707,8 @@ export function applyLlmUmlCritique(
   const baseScore = deriveSpecScore(nextModel, compiled, aggregateUmlUserStories(existingStories), openQuestions.length);
   const llmScore = typeof data.score === 'number' && Number.isFinite(data.score) ? Math.round(data.score) : baseScore;
   const score = Math.max(0, Math.min(100, Math.max(baseScore, llmScore)));
-  const ratified = Boolean(data.ratified) || (score >= DEFAULT_SPEC_THRESHOLD && openQuestions.length === 0);
+  // Enforce CQNL quorum rule strictly: ratified only when score >= threshold AND openQuestions is empty.
+  const ratified = score >= DEFAULT_SPEC_THRESHOLD && openQuestions.length === 0;
 
   return {
     model: nextModel,

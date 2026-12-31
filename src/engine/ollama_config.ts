@@ -9,13 +9,22 @@ import {
   type OllamaHardwareProfile,
   type OllamaTierId,
 } from './ollama_hardware';
-import { sanitizeCustomContextBlock } from './cqnl_llm_spec';
+import {
+  DEFAULT_SELECTED_SPEC_SECTIONS,
+  resolveCqnlSpecMode,
+  sanitizeCustomContextBlock,
+  sanitizeSelectedSpecSections,
+  type CqnlSpecMode,
+  type CqnlSpecSectionId,
+} from './cqnl_llm_spec';
 
 export interface StageRecursionConfig {
   uml_draft: number;
   uml_critique: number;
+  ux_plan: number;
   ui_synthesize: number;
   logic_synthesize: number;
+  ux_polish: number;
   data_synthesize: number;
   visual_verify: number;
 }
@@ -23,8 +32,10 @@ export interface StageRecursionConfig {
 export const STAGE_RECURSION_KEYS: ReadonlyArray<keyof StageRecursionConfig> = [
   'uml_draft',
   'uml_critique',
+  'ux_plan',
   'ui_synthesize',
   'logic_synthesize',
+  'ux_polish',
   'data_synthesize',
   'visual_verify',
 ];
@@ -32,8 +43,10 @@ export const STAGE_RECURSION_KEYS: ReadonlyArray<keyof StageRecursionConfig> = [
 export const DEFAULT_STAGE_STEPS: StageRecursionConfig = {
   uml_draft: 1,
   uml_critique: 2,
+  ux_plan: 1,
   ui_synthesize: 1,
   logic_synthesize: 1,
+  ux_polish: 1,
   data_synthesize: 1,
   visual_verify: 1,
 };
@@ -49,8 +62,10 @@ export function normalizeStageSteps(
   return {
     uml_draft: clampStageStep(raw?.uml_draft, DEFAULT_STAGE_STEPS.uml_draft),
     uml_critique: clampStageStep(raw?.uml_critique, DEFAULT_STAGE_STEPS.uml_critique),
+    ux_plan: clampStageStep(raw?.ux_plan, DEFAULT_STAGE_STEPS.ux_plan),
     ui_synthesize: clampStageStep(raw?.ui_synthesize, DEFAULT_STAGE_STEPS.ui_synthesize),
     logic_synthesize: clampStageStep(raw?.logic_synthesize, DEFAULT_STAGE_STEPS.logic_synthesize),
+    ux_polish: clampStageStep(raw?.ux_polish, DEFAULT_STAGE_STEPS.ux_polish),
     data_synthesize: clampStageStep(raw?.data_synthesize, DEFAULT_STAGE_STEPS.data_synthesize),
     visual_verify: clampStageStep(raw?.visual_verify, DEFAULT_STAGE_STEPS.visual_verify),
   };
@@ -64,9 +79,13 @@ export interface OllamaStudioConfig {
   visualModel?: string;
   /** Stream live reasoning/thinking tokens into the progress modal. */
   enableThinkingStream?: boolean;
-  /** Attach the stage-appropriate canonical CQNL system spec to every LLM request. */
+  /** CQNL System Spec mode: 'stage' (+user), 'selected' (+user), or 'none' (no spec/user text). */
+  cqnlSpecMode?: CqnlSpecMode;
+  /** Selected CQNL spec modules used when `cqnlSpecMode === 'selected'`. */
+  selectedSpecSections?: CqnlSpecSectionId[];
+  /** Legacy boolean kept synchronized (`cqnlSpecMode !== 'none'`) for backward compatibility. */
   sendCqnlSpec?: boolean;
-  /** Optional user-defined context block appended to every LLM request. */
+  /** Optional user-defined context block appended when `cqnlSpecMode !== 'none'`. */
   customContextBlock?: string;
   /** Recursive passes executed per pipeline stage (1–5 each). */
   stageSteps?: StageRecursionConfig;
@@ -84,6 +103,8 @@ export const DEFAULT_OLLAMA_CONFIG: OllamaStudioConfig = {
   model: 'qwen2.5-coder:7b',
   visualModel: '',
   enableThinkingStream: true,
+  cqnlSpecMode: 'stage',
+  selectedSpecSections: [...DEFAULT_SELECTED_SPEC_SECTIONS],
   sendCqnlSpec: true,
   customContextBlock: '',
   stageSteps: { ...DEFAULT_STAGE_STEPS },
@@ -111,6 +132,8 @@ export function loadOllamaConfig(): OllamaStudioConfig {
       parsed.activeTier === 'plan' || parsed.activeTier === 'max' || parsed.activeTier === 'default'
         ? parsed.activeTier
         : 'default';
+    const cqnlSpecMode = resolveCqnlSpecMode(parsed.cqnlSpecMode, parsed.sendCqnlSpec);
+    const selectedSpecSections = sanitizeSelectedSpecSections(parsed.selectedSpecSections);
     return {
       baseUrl:
         typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim()
@@ -123,10 +146,9 @@ export function loadOllamaConfig(): OllamaStudioConfig {
         typeof parsed.enableThinkingStream === 'boolean'
           ? parsed.enableThinkingStream
           : true,
-      sendCqnlSpec:
-        typeof parsed.sendCqnlSpec === 'boolean'
-          ? parsed.sendCqnlSpec
-          : true,
+      cqnlSpecMode,
+      selectedSpecSections,
+      sendCqnlSpec: cqnlSpecMode !== 'none',
       customContextBlock: sanitizeCustomContextBlock(parsed.customContextBlock),
       stageSteps: normalizeStageSteps(parsed.stageSteps),
       keepAlive:
@@ -149,18 +171,25 @@ export function loadOllamaConfig(): OllamaStudioConfig {
           : DEFAULT_HARDWARE_PROFILE,
     };
   } catch {
-    return { ...DEFAULT_OLLAMA_CONFIG, stageSteps: { ...DEFAULT_STAGE_STEPS } };
+    return {
+      ...DEFAULT_OLLAMA_CONFIG,
+      selectedSpecSections: [...DEFAULT_SELECTED_SPEC_SECTIONS],
+      stageSteps: { ...DEFAULT_STAGE_STEPS },
+    };
   }
 }
 
 export function saveOllamaConfig(cfg: OllamaStudioConfig): void {
   try {
+    const cqnlSpecMode = resolveCqnlSpecMode(cfg.cqnlSpecMode, cfg.sendCqnlSpec);
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
         ...cfg,
         baseUrl: normalizeOllamaBaseUrl(cfg.baseUrl),
-        sendCqnlSpec: cfg.sendCqnlSpec !== false,
+        cqnlSpecMode,
+        selectedSpecSections: sanitizeSelectedSpecSections(cfg.selectedSpecSections),
+        sendCqnlSpec: cqnlSpecMode !== 'none',
         customContextBlock: sanitizeCustomContextBlock(cfg.customContextBlock),
       })
     );
