@@ -98,6 +98,7 @@ interface VoxelMinecraftStageProps {
   onExplodeBlock?: (coord: ExplodedBlockCoord) => void;
   onSelectBlock?: (coord: ExplodedBlockCoord | null) => void;
   onDoubleClickBlock?: (coord: ExplodedBlockCoord) => void;
+  onContextMenuBlock?: (coord: ExplodedBlockCoord, clientX: number, clientY: number) => void;
   onDropHolon?: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, item: HolonToolboxItem) => void;
   onSelectHolon?: (coord: { t: 0 | 1 | 2 | 3; x: number; y: number; z: number } | null) => void;
 }
@@ -696,6 +697,7 @@ export function VoxelMinecraftStage({
   onExplodeBlock,
   onSelectBlock,
   onDoubleClickBlock,
+  onContextMenuBlock,
   onDropHolon,
   onSelectHolon,
 }: VoxelMinecraftStageProps) {
@@ -717,9 +719,13 @@ export function VoxelMinecraftStage({
     onExplodeBlock,
     onSelectBlock,
     onDoubleClickBlock,
+    onContextMenuBlock,
     onDropHolon,
     onSelectHolon,
     activeHolonBrush,
+    liveUiLabel,
+    liveLispSnippet,
+    liveAsmSnippet,
     world,
     theme,
   });
@@ -737,9 +743,13 @@ export function VoxelMinecraftStage({
     onExplodeBlock,
     onSelectBlock,
     onDoubleClickBlock,
+    onContextMenuBlock,
     onDropHolon,
     onSelectHolon,
     activeHolonBrush,
+    liveUiLabel,
+    liveLispSnippet,
+    liveAsmSnippet,
     world,
     theme,
   };
@@ -1287,7 +1297,24 @@ export function VoxelMinecraftStage({
           return;
         }
 
-        if (button === 2 || shiftKey || tool === 0) {
+        if (button === 2) {
+          if (ud.kind === 'block' && ud.blockId && ud.blockId > 0) {
+            if (propsRef.current.onContextMenuBlock) {
+              propsRef.current.onContextMenuBlock(
+                { t: ud.t, x: ud.x, y: ud.y, z: ud.z, blockId: ud.blockId },
+                e.clientX,
+                e.clientY
+              );
+              return;
+            }
+            breakFn(ud.t, ud.x, ud.y, ud.z);
+            selectHolonFn?.(null);
+            selectBlockFn?.(null);
+          }
+          return;
+        }
+
+        if (shiftKey || tool === 0) {
           if (ud.kind === 'block') {
             breakFn(ud.t, ud.x, ud.y, ud.z);
             selectHolonFn?.(null);
@@ -1822,7 +1849,14 @@ export function VoxelMinecraftStage({
                   (holon.linkedPartId && w.partId === holon.linkedPartId) ||
                   (holon.linkedQtClass && w.qtClass === holon.linkedQtClass && w.label === holon.holonName)
               );
-              const faceTex = makeHolonSelfStateTexture(holon, maxAniso, linkedWidget);
+              const faceTex = makeHolonSelfStateTexture(holon, maxAniso, linkedWidget, {
+                blockId: id,
+                epochT: t,
+                coordTag: holonCoordKey(t, x, y, z),
+                lispSnippet: propsRef.current.liveLispSnippet,
+                asmSnippet: propsRef.current.liveAsmSnippet,
+                appName: propsRef.current.liveUiLabel,
+              });
               const pickUd = { kind: 'block', t, x, y, z, blockId: id, isHolon: true };
               const grp = buildHolonMorphGroup(
                 holon,

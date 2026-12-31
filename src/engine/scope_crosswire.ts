@@ -273,7 +273,7 @@ export function buildScopeCrosswireMetrics(
     uml: {
       badge: `${snap.umlClassCount}cls`,
       statusLine: `${snap.umlRelationCount} links → Scheme`,
-      ok: snap.umlClassCount > 0,
+      ok: true,
     },
     quadbit5d: {
       badge: `ep${snap.quadbitEpoch}`,

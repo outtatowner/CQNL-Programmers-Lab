@@ -39,7 +39,7 @@ export type UmlRelationKind =
   | 'message'
   | 'dependency';
 
-export type UmlPresetId = 'sat_net' | 'eclipse_scheme' | 'reactor_fsm';
+export type UmlPresetId = 'empty' | 'sat_net' | 'eclipse_scheme' | 'reactor_fsm';
 
 export interface UmlAttribute {
   visibility: '+' | '-' | '#';
@@ -168,6 +168,17 @@ function parseNumericInit(raw: string, fallback = 0): number {
  * Built-in presets demonstrating contract-guided OOP, Scheme AST evaluation, and mesh quorum deployments.
  */
 export function createUmlPreset(preset: UmlPresetId): UmlModel {
+  if (preset === 'empty') {
+    return {
+      id: 'uml_empty',
+      preset: 'empty',
+      name: 'Untitled ()',
+      description: 'Empty () UML model — add a class, edit DSL, or load a preset.',
+      classes: [],
+      relations: [],
+    };
+  }
+
   if (preset === 'eclipse_scheme') {
     return {
       id: 'uml_eclipse_scheme',
@@ -712,8 +723,8 @@ export function parseUmlTextDsl(source: string, fallback: UmlModel): {
     errors.push(`Line ${idx + 1}: Could not parse "${line}"`);
   });
 
-  if (classes.length === 0) {
-    return { model: fallback, errors: errors.length ? errors : ['Model must define at least one UML class.'] };
+  if (classes.length === 0 && errors.length > 0) {
+    return { model: fallback, errors };
   }
 
   return {
@@ -1022,15 +1033,24 @@ export function compileUmlToScheme(
   const attrTotal = model.classes.reduce((acc, c) => acc + c.attributes.length, 0);
   const legacyClosures = model.classes.length * 4 + totalOps * 3 + attrTotal * 2 + model.relations.length * 2;
   const legacyHeapBytes = legacyClosures * 128 + model.classes.length * 512; // Dynamic closure heap estimate
-  const epocStaticBytes = Math.max(64, Math.min(4, model.classes.length) * 64);
+  const epocStaticBytes =
+    model.classes.length === 0 ? 0 : Math.max(64, Math.min(4, model.classes.length) * 64);
   const usedCores = new Set(model.classes.map((c) => c.core)).size;
-  const parallelCores = chip.cores > 1 ? Math.max(1, usedCores) : 1;
-  const legacyCycles = Math.max(240, (vmCycles || 80) * 6 * parallelCores + legacyClosures * 18);
-  const speedupFactor = Number((legacyCycles / Math.max(1, vmCycles || 60)).toFixed(1));
-  const ramReductionPct = Math.max(
-    1,
-    Math.min(99, Math.round((1 - epocStaticBytes / Math.max(epocStaticBytes + 1, legacyHeapBytes)) * 100))
-  );
+  const parallelCores =
+    model.classes.length === 0 ? 0 : chip.cores > 1 ? Math.max(1, usedCores) : 1;
+  const legacyCycles =
+    model.classes.length === 0
+      ? 0
+      : Math.max(240, (vmCycles || 80) * 6 * parallelCores + legacyClosures * 18);
+  const speedupFactor =
+    model.classes.length === 0 ? 1 : Number((legacyCycles / Math.max(1, vmCycles || 60)).toFixed(1));
+  const ramReductionPct =
+    model.classes.length === 0
+      ? 0
+      : Math.max(
+          1,
+          Math.min(99, Math.round((1 - epocStaticBytes / Math.max(epocStaticBytes + 1, legacyHeapBytes)) * 100))
+        );
 
   return {
     r5rsScheme,

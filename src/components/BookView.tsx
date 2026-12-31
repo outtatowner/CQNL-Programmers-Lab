@@ -32,7 +32,19 @@ interface BookViewProps {
   legacyCalcReadIds: string[];
   initialChapterId?: string;
   onToggleChapterRead: (chapterId: string) => void;
-  onOpenIdeAtTab: (ideTab: 'studio' | 'oscilloscope' | GuideIdeTab | 'guide') => void;
+  onOpenIdeAtTab: (
+    ideTab:
+      | 'studio'
+      | 'oscilloscope'
+      | 'epoc'
+      | 'uml'
+      | 'quadbit5d'
+      | 'narrative'
+      | 'cqnlnet'
+      | GuideIdeTab
+      | 'guide'
+  ) => void;
+  onLoadCqnlNetPreset?: (mode: 'node_a' | 'node_b' | 'workbench') => void;
   onOpenWorkbench: (code: string, mode: 'lisp' | 'asm') => void;
   onOpenLab: () => void;
   onOpenFb0: () => void;
@@ -403,6 +415,171 @@ function BookDiagram({ id }: { id: BookDiagramId }) {
           <text x="300" y="116" textAnchor="middle" className={muted}>18 deterministic files packed in-browser · pio run -t upload</text>
         </svg>
       );
+
+    case 'cqnlnet-overview':
+      return (
+        <svg viewBox="0 0 600 132" className={frame} aria-label="CQNL_NET A and B dual-node architecture">
+          <rect x="20" y="24" width="160" height="80" rx="8" className={skyBox} strokeWidth="1.6" />
+          <text x="100" y="48" textAnchor="middle" className={mono} fontWeight="700">Node A · Display Hub</text>
+          <text x="100" y="66" textAnchor="middle" className={muted}>ESP32-S3 + ST7789 240×240</text>
+          <text x="100" y="82" textAnchor="middle" className={muted}>/dev/fb1 HUD · 6NF Store</text>
+          <text x="100" y="96" textAnchor="middle" className={muted}>4 EPOC lanes · node_id 26</text>
+
+          <line x1="180" y1="54" x2="245" y2="54" className="stroke-emerald-500" strokeWidth="1.6" />
+          <polygon points="180,54 188,49 188,59" className="fill-emerald-500" />
+          <line x1="355" y1="54" x2="420" y2="54" className="stroke-emerald-500" strokeWidth="1.6" />
+          <polygon points="420,54 412,49 412,59" className="fill-emerald-500" />
+
+          <rect x="245" y="30" width="110" height="68" rx="8" className={violetBox} strokeWidth="1.6" />
+          <text x="300" y="53" textAnchor="middle" className={mono} fontWeight="700">cqnl_net</text>
+          <text x="300" y="69" textAnchor="middle" className={muted}>Wi-Fi CH6 + BLE 37</text>
+          <text x="300" y="85" textAnchor="middle" className={muted}>64B (44:16:4)</text>
+
+          <rect x="420" y="24" width="160" height="80" rx="8" className={emBox} strokeWidth="1.6" />
+          <text x="500" y="48" textAnchor="middle" className={mono} fontWeight="700">Node B · Headless Edge</text>
+          <text x="500" y="66" textAnchor="middle" className={muted}>ESP32-S3 · profile: headless</text>
+          <text x="500" y="82" textAnchor="middle" className={muted}>/dev/fb0 · HTTP :80 /status</text>
+          <text x="500" y="96" textAnchor="middle" className={muted}>4 EPOC lanes · node_id 43</text>
+
+          <text x="300" y="122" textAnchor="middle" className={muted}>Both projects start cleanly from Untitled () inside Studio 5D</text>
+        </svg>
+      );
+
+    case 'cqnlnet-node-a-ui':
+      return (
+        <svg viewBox="0 0 600 136" className={frame} aria-label="Node A nested ST7789 240x240 Qt<T> layout">
+          <rect x="190" y="8" width="220" height="118" rx="10" className={box} strokeWidth="1.8" />
+          <rect x="202" y="18" width="196" height="22" rx="4" className={violetBox} strokeWidth="1.2" />
+          <text x="275" y="33" textAnchor="middle" className={muted}>QLabel · NM2 · CQNL_NET_A</text>
+          <circle cx="384" cy="29" r="5" className="fill-emerald-500" />
+
+          <rect x="202" y="46" width="95" height="22" rx="4" className={skyBox} strokeWidth="1.1" />
+          <text x="249" y="61" textAnchor="middle" className={muted}>Wi-Fi CH6</text>
+          <rect x="303" y="46" width="95" height="22" rx="4" className={violetBox} strokeWidth="1.1" />
+          <text x="350" y="61" textAnchor="middle" className={muted}>BLE 0x4351</text>
+
+          <rect x="202" y="72" width="95" height="22" rx="4" className={emBox} strokeWidth="1.1" />
+          <text x="249" y="87" textAnchor="middle" className={muted}>SNR · 94%</text>
+          <rect x="303" y="72" width="95" height="22" rx="4" className={amberBox} strokeWidth="1.1" />
+          <text x="350" y="87" textAnchor="middle" className={muted}>Frags 0005</text>
+
+          <rect x="202" y="99" width="95" height="19" rx="4" className={skyBox} strokeWidth="1.2" />
+          <text x="249" y="112" textAnchor="middle" className={muted}>[Beacon]</text>
+          <rect x="303" y="99" width="95" height="19" rx="4" className={emBox} strokeWidth="1.2" />
+          <text x="350" y="112" textAnchor="middle" className={muted}>[Sync 6NF]</text>
+
+          <text x="102" y="34" textAnchor="middle" className={muted}>nm2_hdr (QHBoxLayout)</text>
+          <text x="102" y="70" textAnchor="middle" className={muted}>nm2_stats_grid (2×2)</text>
+          <text x="102" y="111" textAnchor="middle" className={muted}>nm2_btn_row (QHBoxLayout)</text>
+          <text x="502" y="64" textAnchor="middle" className={mono} fontWeight="600">240×240</text>
+          <text x="502" y="80" textAnchor="middle" className={muted}>/dev/fb1 · RGB565</text>
+        </svg>
+      );
+
+    case 'cqnlnet-fsm':
+      return (
+        <svg viewBox="0 0 600 130" className={frame} aria-label="CQNL_NET FSM transitions and 6NF writes">
+          <rect x="24" y="36" width="128" height="58" rx="8" className={box} strokeWidth="1.5" />
+          <text x="88" y="62" textAnchor="middle" className={mono} fontWeight="700">BOOT</text>
+          <text x="88" y="80" textAnchor="middle" className={muted}>0 faults · () ready</text>
+
+          <line x1="152" y1="65" x2="220" y2="65" className="stroke-sky-500" strokeWidth="1.6" />
+          <polygon points="220,65 212,60 212,70" className="fill-sky-500" />
+          <text x="186" y="55" textAnchor="middle" className={muted}>Beacon</text>
+          <text x="186" y="82" textAnchor="middle" className={muted}>emit 64</text>
+
+          <rect x="220" y="32" width="165" height="66" rx="8" className={skyBox} strokeWidth="1.6" />
+          <text x="302" y="60" textAnchor="middle" className={mono} fontWeight="700">JOINED_CQNL_NET</text>
+          <text x="302" y="79" textAnchor="middle" className={muted}>db_put link_state</text>
+
+          <line x1="385" y1="65" x2="452" y2="65" className="stroke-emerald-500" strokeWidth="1.6" />
+          <polygon points="452,65 444,60 444,70" className="fill-emerald-500" />
+          <text x="418" y="55" textAnchor="middle" className={muted}>Sync 6NF</text>
+          <text x="418" y="82" textAnchor="middle" className={muted}>emit 168</text>
+
+          <rect x="452" y="36" width="126" height="58" rx="8" className={emBox} strokeWidth="1.5" />
+          <text x="515" y="62" textAnchor="middle" className={mono} fontWeight="700">REPORT_RX</text>
+          <text x="515" y="80" textAnchor="middle" className={muted}>CRC_OK_168B</text>
+        </svg>
+      );
+
+    case 'cqnlnet-node-b-http':
+      return (
+        <svg viewBox="0 0 600 130" className={frame} aria-label="Node B headless edge architecture">
+          <rect x="24" y="28" width="150" height="74" rx="8" className={emBox} strokeWidth="1.6" />
+          <text x="99" y="54" textAnchor="middle" className={mono} fontWeight="700">Headless ESP32-S3</text>
+          <text x="99" y="72" textAnchor="middle" className={muted}>No SPI LCD pins used</text>
+          <text x="99" y="88" textAnchor="middle" className={muted}>node_id 43 · 0 heap</text>
+
+          <line x1="174" y1="45" x2="232" y2="45" className="stroke-sky-500" strokeWidth="1.5" />
+          <line x1="174" y1="84" x2="232" y2="84" className="stroke-violet-500" strokeWidth="1.5" />
+
+          <rect x="232" y="20" width="155" height="44" rx="7" className={skyBox} strokeWidth="1.4" />
+          <text x="309" y="40" textAnchor="middle" className={mono} fontWeight="600">/dev/fb0 Heartbeat</text>
+          <text x="309" y="55" textAnchor="middle" className={muted}>State provenance pixels</text>
+
+          <rect x="232" y="70" width="155" height="44" rx="7" className={violetBox} strokeWidth="1.4" />
+          <text x="309" y="90" textAnchor="middle" className={mono} fontWeight="600">HTTP :80 /status</text>
+          <text x="309" y="105" textAnchor="middle" className={muted}>Browser · curl · LAN JSON</text>
+
+          <line x1="387" y1="65" x2="430" y2="65" className="stroke-amber-500" strokeWidth="1.5" />
+          <polygon points="430,65 422,60 422,70" className="fill-amber-500" />
+
+          <rect x="430" y="28" width="146" height="74" rx="8" className={amberBox} strokeWidth="1.5" />
+          <text x="503" y="54" textAnchor="middle" className={mono} fontWeight="700">44:16:4 TX Slicer</text>
+          <text x="503" y="72" textAnchor="middle" className={muted}>168B → 5 × 64B frames</text>
+          <text x="503" y="88" textAnchor="middle" className={muted}>Wi-Fi CH6 + BLE CH37</text>
+        </svg>
+      );
+
+    case 'cqnlnet-frame-64':
+      return (
+        <svg viewBox="0 0 600 130" className={frame} aria-label="64-byte EPOC 44:16:4 frame layout">
+          <rect x="24" y="26" width="90" height="58" rx="6" className={amberBox} strokeWidth="1.5" />
+          <text x="69" y="51" textAnchor="middle" className={mono} fontWeight="700">4B Hdr</text>
+          <text x="69" y="68" textAnchor="middle" className={muted}>id/idx/tot/len</text>
+
+          <rect x="118" y="26" width="236" height="58" rx="6" className={skyBox} strokeWidth="1.5" />
+          <text x="236" y="51" textAnchor="middle" className={mono} fontWeight="700">40B UTF-8 Chunk</text>
+          <text x="236" y="68" textAnchor="middle" className={muted}>44B Workspace Total (chunkUtf8[40])</text>
+
+          <rect x="358" y="26" width="144" height="58" rx="6" className={violetBox} strokeWidth="1.5" />
+          <text x="430" y="51" textAnchor="middle" className={mono} fontWeight="700">16B Quorum</text>
+          <text x="430" y="68" textAnchor="middle" className={muted}>selfState16[16]</text>
+
+          <rect x="506" y="26" width="70" height="58" rx="6" className={emBox} strokeWidth="1.5" />
+          <text x="541" y="51" textAnchor="middle" className={mono} fontWeight="700">4B</text>
+          <text x="541" y="68" textAnchor="middle" className={muted}>bind4[4]</text>
+
+          <rect x="24" y="92" width="552" height="26" rx="6" className={box} strokeWidth="1.2" />
+          <text x="300" y="109" textAnchor="middle" className={mono}>static_assert(sizeof(CqnlNetFrame64) == 64) · 168B report = 5 × 64B (320B on wire) · CCITT CRC-16</text>
+        </svg>
+      );
+
+    case 'cqnlnet-dual-export':
+      return (
+        <svg viewBox="0 0 600 130" className={frame} aria-label="Dual-node ZIP export and flashing flow">
+          {[
+            ['1. Dual Proof', 'RF ≤ 35m · CRC16', 20, violetBox],
+            ['2. Node A ZIP', 'src/cqnl_net_ab.h', 165, skyBox],
+            ['3. Node B ZIP', 'HTTP + wire bridge', 310, emBox],
+            ['4. 2× ESP32-S3', 'pio run -t upload', 455, amberBox],
+          ].map(([t, s, x, cls], i) => (
+            <g key={String(t)}>
+              <rect x={Number(x)} y="30" width="125" height="66" rx="8" className={String(cls)} strokeWidth="1.5" />
+              <text x={Number(x) + 62} y="57" textAnchor="middle" className={mono} fontWeight="600">{String(t)}</text>
+              <text x={Number(x) + 62} y="76" textAnchor="middle" className={muted}>{String(s)}</text>
+              {i < 3 && (
+                <>
+                  <line x1={Number(x) + 125} y1="63" x2={Number(x) + 145} y2="63" className="stroke-slate-400" strokeWidth="1.5" />
+                  <polygon points={`${Number(x) + 145},63 ${Number(x) + 138},58 ${Number(x) + 138},68`} className="fill-slate-400" />
+                </>
+              )}
+            </g>
+          ))}
+          <text x="300" y="116" textAnchor="middle" className={muted}>Flash Node B first so CH6/CH37 beacons are live when Node A joins</text>
+        </svg>
+      );
   }
 }
 
@@ -412,6 +589,7 @@ export function BookView({
   initialChapterId,
   onToggleChapterRead,
   onOpenIdeAtTab,
+  onLoadCqnlNetPreset,
   onOpenWorkbench,
   onOpenLab,
   onOpenFb0,
@@ -424,6 +602,14 @@ export function BookView({
   });
   const [query, setQuery] = useState('');
   const [copied, setCopied] = useState(false);
+  const [checkedWalkSteps, setCheckedWalkSteps] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem('cqnl_book_walkthrough_checks_v1');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [runResult, setRunResult] = useState<{
     chapterId: string;
     output: string[];
@@ -431,6 +617,18 @@ export function BookView({
     cycles: number;
     passed: boolean;
   } | null>(null);
+
+  const toggleWalkStep = (key: string) => {
+    setCheckedWalkSteps((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem('cqnl_book_walkthrough_checks_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (initialChapterId && BOOK_CHAPTERS.some((c) => c.id === initialChapterId)) {
@@ -499,7 +697,10 @@ export function BookView({
 
   const handleFollowLink = (link: BookTargetLink) => {
     if (link.kind === 'ide') onOpenIdeAtTab(link.ideTab);
-    else if (link.kind === 'workbench') onOpenWorkbench(chapter.example.code, chapter.example.mode);
+    else if (link.kind === 'cqnlnet') {
+      if (onLoadCqnlNetPreset) onLoadCqnlNetPreset(link.mode);
+      else onOpenIdeAtTab(link.mode === 'workbench' ? 'cqnlnet' : 'studio');
+    } else if (link.kind === 'workbench') onOpenWorkbench(chapter.example.code, chapter.example.mode);
     else if (link.kind === 'lab') onOpenLab();
     else onOpenFb0();
   };
@@ -568,7 +769,7 @@ export function BookView({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter 16 chapters..."
+              placeholder={`Filter ${BOOK_CHAPTERS.length} chapters...`}
               className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
             />
           </div>
@@ -735,6 +936,68 @@ export function BookView({
               </p>
             </section>
           </div>
+
+          {/* Optional Hands-On Studio 5D Walkthrough Checklist */}
+          {chapter.walkthroughSteps && chapter.walkthroughSteps.length > 0 && (() => {
+            const steps = chapter.walkthroughSteps;
+            const doneCount = steps.filter((_, idx) => Boolean(checkedWalkSteps[`${chapter.id}:${idx}`])).length;
+            return (
+              <section className="rounded-lg border border-sky-200/80 bg-sky-50/40 p-3.5 dark:border-sky-500/30 dark:bg-sky-500/5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-sky-900 dark:text-sky-300">
+                    <Sparkles className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                    <span>Studio 5D Step-by-Step Walkthrough</span>
+                  </h3>
+                  <span className="font-mono text-[10.5px] font-semibold text-sky-700 tabular-nums dark:text-sky-300">
+                    {doneCount}/{steps.length} complete
+                  </span>
+                </div>
+                <ol className="mt-2.5 space-y-2">
+                  {steps.map((step, idx) => {
+                    const key = `${chapter.id}:${idx}`;
+                    const checked = Boolean(checkedWalkSteps[key]);
+                    return (
+                      <li key={key}>
+                        <button
+                          type="button"
+                          onClick={() => toggleWalkStep(key)}
+                          className={`flex w-full items-start gap-2.5 rounded-md border p-2.5 text-left transition-colors ${
+                            checked
+                              ? 'border-emerald-300/80 bg-emerald-50/70 dark:border-emerald-500/35 dark:bg-emerald-500/10'
+                              : 'border-slate-200 bg-white hover:border-sky-300 dark:border-slate-800 dark:bg-[#0B0F17] dark:hover:border-sky-500/40'
+                          }`}
+                        >
+                          <span className="mt-0.5 shrink-0">
+                            {checked ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Circle className="h-4 w-4 text-slate-300 dark:text-slate-600" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1 space-y-0.5">
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[10px] font-bold text-slate-400 tabular-nums">
+                                Step {idx + 1}
+                              </span>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                {step.tool}
+                              </span>
+                            </span>
+                            <span className="block text-xs font-medium text-slate-900 dark:text-slate-100">
+                              {step.action}
+                            </span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                              Verify: {step.verify}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </section>
+            );
+          })()}
 
           {/* Runnable Example Card */}
           <section className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">

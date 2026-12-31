@@ -1,21 +1,22 @@
 /**
  * CQNL Era Textbook: Programming with Studio 5D (the TOOL) & Everyday Dev Tools
  *
- * A clean, student-ready 16-chapter how-to organized into 4 congruent parts:
+ * A clean, student-ready 22-chapter how-to organized into 5 congruent parts:
  *   Part I   — Core CQNL Model & Everyday Workflow
  *   Part II  — Studio 5D (TOOL) & Multi-Dimensional Projection
  *   Part III — Typed UI, Hardware Bindings & 6NF State
  *   Part IV  — Verification, Firmware & Day-to-Day Shipping
+ *   Part V   — CQNL_NET A|B Walkthrough (From Untitled ())
  *
  * Every chapter connects the Studio 5D TOOL and its interactive teaching lenses
  * directly to standard day-to-day engineering tools (Git, VS Code, PlatformIO,
  * C++17, browser DevTools, curl, serial monitors, and CI pipelines).
+ *
+ * Single source of truth for the entire CQNL Era Textbook (all legacy
+ * companion and calculator chapter IDs are preserved in `legacyIds`).
  */
 
-import { CALC_TEXTBOOK_CHAPTERS } from './calc_textbook';
-import { TEXTBOOK_CHAPTERS } from './textbook';
-
-export type BookPartId = 'part-1' | 'part-2' | 'part-3' | 'part-4';
+export type BookPartId = 'part-1' | 'part-2' | 'part-3' | 'part-4' | 'part-5';
 
 export type BookDiagramId =
   | 'empty-stas'
@@ -33,7 +34,13 @@ export type BookDiagramId =
   | 'calculator-loop'
   | 'calc-spi-wave'
   | 'calc-dma-ram'
-  | 'calc-flash-pkg';
+  | 'calc-flash-pkg'
+  | 'cqnlnet-overview'
+  | 'cqnlnet-node-a-ui'
+  | 'cqnlnet-fsm'
+  | 'cqnlnet-node-b-http'
+  | 'cqnlnet-frame-64'
+  | 'cqnlnet-dual-export';
 
 export type BookTargetLink =
   | {
@@ -42,6 +49,11 @@ export type BookTargetLink =
       ideTab:
         | 'studio'
         | 'oscilloscope'
+        | 'epoc'
+        | 'uml'
+        | 'quadbit5d'
+        | 'narrative'
+        | 'cqnlnet'
         | 'hwa'
         | 'tensor'
         | 'idea'
@@ -56,9 +68,19 @@ export type BookTargetLink =
         | 'package'
         | 'guide';
     }
+  | { label: string; kind: 'cqnlnet'; mode: 'node_a' | 'node_b' | 'workbench' }
   | { label: string; kind: 'lab'; lessonId: string }
   | { label: string; kind: 'workbench' }
   | { label: string; kind: 'fb0' };
+
+export interface BookWalkthroughStep {
+  /** Short Studio 5D control or panel label where this step happens. */
+  tool: string;
+  /** Exact action the student performs in Studio 5D or a teaching lens. */
+  action: string;
+  /** Observable state proving the step succeeded before moving on. */
+  verify: string;
+}
 
 export interface BookPartMeta {
   id: BookPartId;
@@ -92,6 +114,8 @@ export interface BookChapter {
   dailyTools: string[];
   /** Practical guidance for using this CQNL pattern inside normal day-to-day workflows. */
   dailyWorkflowTip: string;
+  /** Optional ordered hands-on checklist walking students through Studio 5D. */
+  walkthroughSteps?: ReadonlyArray<BookWalkthroughStep>;
   example: BookChapterExample;
   links: BookTargetLink[];
   /** Optional legacy chapter ID preserved for reading-progress continuity. */
@@ -129,20 +153,14 @@ export const BOOK_PARTS: ReadonlyArray<BookPartMeta> = [
     subtitle: 'End-to-end app slices, SPI/DMA inspection, Git-friendly exports, and flashing real boards.',
     accent: 'amber',
   },
+  {
+    id: 'part-5',
+    roman: 'V',
+    title: 'CQNL_NET A|B Walkthrough',
+    subtitle: 'Step-by-step Studio 5D build of both Node A (Display Hub) and Node B (Headless Edge) from Untitled ().',
+    accent: 'emerald',
+  },
 ];
-
-const t0 = TEXTBOOK_CHAPTERS[0];
-const t1 = TEXTBOOK_CHAPTERS[1];
-const t2 = TEXTBOOK_CHAPTERS[2];
-const t3 = TEXTBOOK_CHAPTERS[3];
-const t4 = TEXTBOOK_CHAPTERS[4];
-const t5 = TEXTBOOK_CHAPTERS[5];
-const t6 = TEXTBOOK_CHAPTERS[6];
-
-const c4 = CALC_TEXTBOOK_CHAPTERS[4];
-const c5 = CALC_TEXTBOOK_CHAPTERS[5];
-const c6 = CALC_TEXTBOOK_CHAPTERS[6];
-const c7 = CALC_TEXTBOOK_CHAPTERS[7];
 
 export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
   // ── PART I: CQNL Foundations ───────────────────────────────────────────
@@ -179,17 +197,18 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     dailyWorkflowTip:
       'Initialize a normal Git repo, export your clean () baseline ZIP from Studio 5D as your first commit, and review every subsequent feature as a small, readable diff.',
     example: {
-      title: t0.example.title,
-      mode: t0.example.mode,
-      code: t0.example.code,
-      expectedOutput: t0.example.expectedOutput,
-      caption: t0.example.caption,
+      title: 'Verify zero-allocation ()',
+      mode: 'lisp',
+      code: `; Chapter 01 — stasis base
+(emit ())`,
+      expectedOutput: ['()'],
+      caption: 'Runs LOADN, prints (), and leaves heap usage at 0 cells.',
     },
     links: [
       { label: 'Open Studio 5D (TOOL)', kind: 'ide', ideTab: 'studio' },
       { label: 'Practice Lesson 01', kind: 'lab', lessonId: 'empty-unit-stas' },
     ],
-    legacyIds: [t0.id],
+    legacyIds: ['ch01-empty-stas'],
     guideLabId: 'lab-01-empty-hwa',
   },
   {
@@ -225,17 +244,21 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     dailyWorkflowTip:
       'Keep your core domain rules as pure S-expressions in logic/app.lisp and run them in the browser VM or CI before compiling C++ firmware.',
     example: {
-      title: t1.example.title,
-      mode: t1.example.mode,
-      code: t1.example.code,
-      expectedOutput: t1.example.expectedOutput,
-      caption: t1.example.caption,
+      title: 'Inspect head and tail of (. asm (. lisp ()))',
+      mode: 'lisp',
+      code: `; Chapter 02 — cons spine decomposition
+Be <> := (. asm (. lisp ()))
+(emit <>)
+(emit (car <>))
+(emit (cdr <>))`,
+      expectedOutput: ['(asm lisp)', 'asm', '(lisp)'],
+      caption: 'Allocates 2 linked cells and decomposes the head and tail.',
     },
     links: [
       { label: 'Open Studio 5D (TOOL)', kind: 'ide', ideTab: 'studio' },
       { label: 'Inspect in Workbench', kind: 'workbench' },
     ],
-    legacyIds: [t1.id],
+    legacyIds: ['ch02-cons-spines'],
   },
   {
     id: 'book-03-asm-q16',
@@ -270,17 +293,23 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     dailyWorkflowTip:
       'Write small boundary tests at -0x7000, 0, and +0x7000 in your test suite so fixed-point math regressions are caught locally in milliseconds.',
     example: {
-      title: t2.example.title,
-      mode: t2.example.mode,
-      code: t2.example.code,
-      expectedOutput: t2.example.expectedOutput,
-      caption: t2.example.caption,
+      title: 'Hand-assemble (. asm ())',
+      mode: 'asm',
+      code: `; Chapter 03 — raw register assembly
+      LOADN
+      MOV R1, R0
+      LOADS R0, sym:"asm"
+      CONS R0, R0, R1
+      PRINT R0
+      HALT`,
+      expectedOutput: ['(asm)'],
+      caption: 'Directly emits one heap cell containing (asm) without the Lisp compiler.',
     },
     links: [
       { label: 'Open ASM Debugger', kind: 'ide', ideTab: 'debug' },
       { label: 'Practice Lesson 03', kind: 'lab', lessonId: 'build-asm-pair' },
     ],
-    legacyIds: [t2.id],
+    legacyIds: ['ch03-asm-q16'],
   },
   {
     id: 'book-04-asp-lowering',
@@ -315,17 +344,21 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     dailyWorkflowTip:
       'Treat Studio 5D exports like generated SDK headers: commit them alongside logic/*.lisp and run `pio run` in CI to verify clean C++17 builds on every push.',
     example: {
-      title: t4.example.title,
-      mode: t4.example.mode,
-      code: t4.example.code,
-      expectedOutput: t4.example.expectedOutput,
-      caption: t4.example.caption,
+      title: 'Bind lowering chain & /dev/fb0 surface',
+      mode: 'lisp',
+      code: `; Chapter 05 — vertical lowering slice
+chain := (. ASP (. C (. C++ ())))
+surface := (. Qt<T> (. /dev/fb0 ()))
+(emit chain)
+(emit surface)`,
+      expectedOutput: ['(ASP C C++)', '(Qt<T> /dev/fb0)'],
+      caption: 'Verifies both the lowering spine and the Qt<T>-wrapped /dev/fb0 target.',
     },
     links: [
       { label: 'Inspect Code Lens', kind: 'ide', ideTab: 'logic' },
       { label: 'Inspect /dev/fb0', kind: 'fb0' },
     ],
-    legacyIds: [t4.id],
+    legacyIds: ['ch05-asp-lowering'],
   },
 
   // ── PART II: Studio 5D (TOOL) ──────────────────────────────────────────
@@ -362,17 +395,21 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     dailyWorkflowTip:
       'Design and click-test your screen layout in Qt<T> and /dev/fb1 inside the browser first, then flash the exact generated C++ layout header to your SPI display.',
     example: {
-      title: t3.example.title,
-      mode: t3.example.mode,
-      code: t3.example.code,
-      expectedOutput: t3.example.expectedOutput,
-      caption: t3.example.caption,
+      title: 'Interpose Qt<T> inside HWA',
+      mode: 'lisp',
+      code: `; Chapter 04 — 3-cell HWA with Qt<T>
+HWA := (. asm (. Qt<T> (. lisp ())))
+(emit HWA)
+(emit (car (cdr HWA)))
+(emit (cdr (cdr HWA)))`,
+      expectedOutput: ['(asm Qt<T> lisp)', 'Qt<T>', '(lisp)'],
+      caption: 'Prints the full spine, isolates Qt<T> at cadr, and inspects (lisp).',
     },
     links: [
       { label: 'Open Qt<T> Designer', kind: 'ide', ideTab: 'wysiwyg' },
       { label: 'Open Studio 5D (TOOL)', kind: 'ide', ideTab: 'studio' },
     ],
-    legacyIds: [t3.id],
+    legacyIds: ['ch04-hwa-qt'],
   },
   {
     id: 'book-06-hwa-cascade',
@@ -506,17 +543,22 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     dailyWorkflowTip:
       'Whenever you add a new external input (sensor, HTTP response, or user event), initialize its state to U (Unknown) rather than 0 so your UI clearly shows "awaiting data".',
     example: {
-      title: t6.example.title,
-      mode: t6.example.mode,
-      code: t6.example.code,
-      expectedOutput: t6.example.expectedOutput,
-      caption: t6.example.caption,
+      title: 'Bounded *→self→* wildcard fold',
+      mode: 'lisp',
+      code: `; Chapter 07 — self-referential fold
+*->self->*
+emit *
+*:=self
+self:=(. self (. * ()))
+(emit self)`,
+      expectedOutput: ['(* self *)', '(self self)'],
+      caption: 'Executes the wildcard echo loop and emits (* self *) followed by (self self).',
     },
     links: [
       { label: 'Practice Wildcard Lesson', kind: 'lab', lessonId: 'wildcard-continuum-loop' },
       { label: 'Open /dev/fb0 View', kind: 'fb0' },
     ],
-    legacyIds: [t6.id],
+    legacyIds: ['ch07-self-manifold'],
   },
 
   // ── PART III: UI, Hardware & 6NF ───────────────────────────────────────
@@ -668,29 +710,45 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     id: 'book-12-pinouts',
     partId: 'part-3',
     number: '12',
-    title: c4.title,
-    subtitle: c4.subtitle,
-    readTime: c4.readTime,
-    formula: c4.formula,
+    title: 'ESP32-S3 Pinout & Safe SPI Wiring',
+    subtitle: 'Choosing collision-free GPIOs for ST7789, ILI9341, SSD1306, or Headless.',
+    readTime: '5 min',
+    formula: 'FSPI: MOSI=11 · SCLK=12 · CS=10 · DC=9 · RST=8 · BL=7',
     diagram: 'calc-pinout',
     diagramCaption: 'Default ESP32-S3 FSPI pins keep USB CDC, Flash, PSRAM, and boot strapping lines untouched.',
-    sections: c4.sections,
-    keyTakeaways: c4.keyPoints,
+    sections: [
+      {
+        heading: 'Pins you must never hijack on ESP32-S3',
+        body: 'GPIO19 and GPIO20 carry native USB D-/D+ (breaking Serial flashing if overridden). GPIO26–32 wire to internal SPI Flash, and GPIO33–37 are reserved for Octal PSRAM on N16R8 boards. Strapping pins (0, 3, 45, 46) affect boot mode and should be avoided.',
+      },
+      {
+        heading: 'Going screen-free with Headless mode',
+        body: 'Students without an SPI screen simply select Headless mode: zero SPI pins are claimed, display RAM drops to 0.0 KB, and the calculator transmits results over USB CDC Serial at 115200 baud while blinking GPIO48.',
+      },
+    ],
+    keyTakeaways: [
+      'Always power SPI logic displays from 3V3 and share common GND.',
+      'Use the IDE pinout validator before wiring physical jumpers.',
+      'Default FSPI pins 7–12 are safe on standard ESP32-S3-DevKitC-1 boards.',
+    ],
     dailyTools: ['ESP32-S3 Pinout Chart', 'Multimeter', 'Sim Pinout Tracer', 'platformio.ini'],
     dailyWorkflowTip:
       'Lock your board variant and pin assignments in Studio 5D before soldering or wiring; double-check that GPIO 19–20 (USB) and GPIO 33–37 (Octal PSRAM) stay free.',
     example: {
-      title: c4.example.title,
-      mode: c4.example.mode,
-      code: c4.example.code,
-      expectedOutput: c4.example.expectedOutput,
-      caption: c4.example.explanation,
+      title: 'Check headless vs display target binding',
+      mode: 'lisp',
+      code: `; Ch.05 — bind display target
+(define board 'ESP32_S3)
+(define display 'ST7789_240x240)
+(emit (. board (. display ())))`,
+      expectedOutput: ['(ESP32_S3 ST7789_240x240)'],
+      caption: 'Encodes the selected board and SPI display pair as a Lisp spine.',
     },
     links: [
       { label: 'Open Sim Pinout Tracer', kind: 'ide', ideTab: 'trace' },
       { label: 'Open Hands-On Labs', kind: 'ide', ideTab: 'guide' },
     ],
-    legacyIds: [c4.id],
+    legacyIds: ['calc-ch05-pinout'],
     guideLabId: 'lab-07-sim-trace',
   },
 
@@ -706,84 +764,131 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     diagram: 'calculator-loop',
     diagramCaption: 'A complete interactive app stays small enough to read, trace, and verify in one sitting.',
     sections: [
-      ...t5.paragraphs.map((body, i) => ({
-        heading: ['Declarative Input Data', 'Live VM Dispatch Loop', 'Explicit Fault Guards'][i] ?? `Step ${i + 1}`,
-        body,
-      })),
+      {
+        heading: 'Declarative Input Data',
+        body: 'A UI-based HWA declares a widget tree (display, buttons, sliders, toggles) alongside its symbolic HWA spine. Each interactive event emits a concise Lisp action expression that flows through the exact same compiler and register machine you studied in Chapters 2 and 3.',
+      },
+      {
+        heading: 'Live VM Dispatch Loop',
+        body: 'In the Simple Calculator preset, tapping 6, ×, 7, = builds (* 6 7), wraps it inside HWA := (. asm (. Qt<T> (. lisp ()))), compiles it to ASM, runs it on the VM, and writes the returned result (42) back into the Qt<T> display slot.',
+      },
+      {
+        heading: 'Explicit Fault Guards',
+        body: 'Division by zero is explicitly guarded and surfaces ERR: /0 cleanly instead of crashing the runtime. Try customizing widgets or exporting C++/C/ASP code directly inside the UI Builder tab.',
+      },
     ],
-    keyTakeaways: t5.keyTakeaways,
+    keyTakeaways: [
+      'UI widgets are declarative data — just another Lisp list bound inside HWA.',
+      'Every button press compiles cleanly down to register-machine ops with cycle counts.',
+      'Students can export any custom UI HWA straight to Lisp, ASM, C++17, C ABI, or ASP.',
+    ],
     dailyTools: ['Studio 5D (TOOL)', 'Code Lens', 'Qt<T> Designer', 'Browser DevTools'],
     dailyWorkflowTip:
       'Build every new project as a thin vertical slice first: one input widget, one Lisp handler, one 6NF atom, and one output display verified end-to-end before expanding scope.',
     example: {
-      title: t5.example.title,
-      mode: t5.example.mode,
-      code: t5.example.code,
-      expectedOutput: t5.example.expectedOutput,
-      caption: t5.example.caption,
+      title: 'Calculator expression inside HWA',
+      mode: 'lisp',
+      code: `; Chapter 06 — calculator VM dispatch
+HWA := (. asm (. Qt<T> (. lisp ())))
+(define result (+ (* 6 7) 0))
+(emit HWA)
+(emit result)`,
+      expectedOutput: ['(asm Qt<T> lisp)', '42'],
+      caption: 'Evaluates (* 6 7) and emits both the HWA spine and 42.',
     },
     links: [
       { label: 'Open Studio 5D (TOOL)', kind: 'ide', ideTab: 'studio' },
       { label: 'Inspect Code Lens', kind: 'ide', ideTab: 'logic' },
     ],
-    legacyIds: [t5.id, 'calc-ch01-arch', 'calc-ch02-lisp', 'calc-ch03-asm', 'calc-ch04-qt-hwa'],
+    legacyIds: ['ch06-ui-calculator', 'calc-ch01-arch', 'calc-ch02-lisp', 'calc-ch03-asm', 'calc-ch04-qt-hwa'],
   },
   {
     id: 'book-14-spi-tracing',
     partId: 'part-4',
     number: '14',
-    title: c5.title,
-    subtitle: c5.subtitle,
-    readTime: c5.readTime,
-    formula: c5.formula,
+    title: 'Deep Debugging with Signal & Data Tracing',
+    subtitle: 'Reading CS, SCLK, MOSI, DC, and hex packets without touching hardware.',
+    readTime: '6 min',
+    formula: 'CS=0 → DC=0 (0x2A/0x2C) → DC=1 (DMA pixels) → CS=1',
     diagram: 'calc-spi-wave',
     diagramCaption: 'Interactive timing waveforms separate 0x2A/0x2C commands (DC=0) from DMA pixel payloads (DC=1).',
-    sections: c5.sections,
-    keyTakeaways: c5.keyPoints,
+    sections: [
+      {
+        heading: 'How an SPI display knows commands from pixels',
+        body: 'SPI displays use a dedicated Data/Command (DC) wire. After pulling CS LOW, the ESP32-S3 pulls DC=0 to send window commands like CASET (0x2A) and RAMWR (0x2C). It then pulls DC=1 and clocks RGB565 pixel bytes across MOSI before returning CS HIGH.',
+      },
+      {
+        heading: 'Using the IDE Logic Analyzer & Wire Tracer',
+        body: 'Click any step in the IDE Data Trace table to freeze time: the matching jumper wire illuminates on the SVG board-to-screen diagram while the timing strip displays exact high/low logic levels across CS, SCLK, MOSI, DC, and LED.',
+      },
+    ],
+    keyTakeaways: [
+      'CS is active-low: LOW means the display is actively listening.',
+      'DC=0 means command byte (e.g., 0x2C RAMWR); DC=1 means pixel data.',
+      'Headless mode replaces SPI packets with USB CDC ASCII bytes + 0x0A.',
+    ],
     dailyTools: ['Logic Analyzer', 'curl / HTTP Client', 'Browser Network Tab', 'HTTP / fb1 Lens'],
     dailyWorkflowTip:
       'Use the built-in HTTP /dev/fb0 & /dev/fb1 server with `curl` or a browser tab on your LAN to inspect live screens remotely—even on headless boards with no physical LCD attached.',
     example: {
-      title: c5.example.title,
-      mode: c5.example.mode,
-      code: c5.example.code,
-      expectedOutput: c5.example.expectedOutput,
-      caption: c5.example.explanation,
+      title: 'Encode SPI command constants',
+      mode: 'lisp',
+      code: `; Ch.06 — SPI RAMWR packet trace
+(define caset 42)   ; 0x2A
+(define ramwr 44)   ; 0x2C
+(emit (. caset (. ramwr ())))`,
+      expectedOutput: ['(42 44)'],
+      caption: 'Stores decimal equivalents of CASET (0x2A) and RAMWR (0x2C).',
     },
     links: [
       { label: 'Open Sim Logic Analyzer', kind: 'ide', ideTab: 'trace' },
       { label: 'Open HTTP / fb1', kind: 'ide', ideTab: 'http' },
     ],
-    legacyIds: [c5.id],
+    legacyIds: ['calc-ch06-tracing'],
     guideLabId: 'lab-07-sim-trace',
   },
   {
     id: 'book-15-sram-dma',
     partId: 'part-4',
     number: '15',
-    title: c6.title,
-    subtitle: c6.subtitle,
-    readTime: c6.readTime,
-    formula: c6.formula,
+    title: 'SRAM Budgets, Strip DMA & Q16.16 Parity',
+    subtitle: 'Fitting smooth UI rendering comfortably inside 512 KB internal SRAM.',
+    readTime: '5 min',
+    formula: '240×16×2 B = 7.5 KB (vs 115.2 KB full frame)',
     diagram: 'calc-dma-ram',
     diagramCaption: '16-row Strip DMA reduces display SRAM usage by over 85% while keeping frame rendering smooth.',
-    sections: c6.sections,
-    keyTakeaways: c6.keyPoints,
+    sections: [
+      {
+        heading: 'Why full RGB565 framebuffers hurt SRAM',
+        body: 'A full 320×240 RGB565 framebuffer consumes 153.6 KB — nearly a third of the ESP32-S3 internal 512 KB SRAM before Wi-Fi or stacks. Streaming in 16-row DMA strips cuts RAM to just 10.0 KB (7.5 KB for ST7789 240×240) with zero visual tearing.',
+      },
+      {
+        heading: 'Bit-identical math with Q16.16 ASR',
+        body: 'For scaled calculations and standing waves, `q16_mul_asr` uses arithmetic shift right (`>> 16`). Repeating `0.5` three times on `1.0` produces exact golden `0x00002000` (8192 = 0.125) on both the browser VM and ESP32-S3 silicon.',
+      },
+    ],
+    keyTakeaways: [
+      '16-row Strip DMA cuts display SRAM usage by over 93%.',
+      'SSD1306 monochrome OLED needs only 1.0 KB for the entire 128×64 screen.',
+      'Q16.16 arithmetic eliminates cross-platform floating-point drift.',
+    ],
     dailyTools: ['pio run -t size', 'ESP32 Heap Tracer', 'HWA Edit Lens', 'Workbench'],
     dailyWorkflowTip:
       'Always check the SRAM budget bar in Studio 5D alongside `pio run -t size` in your terminal so Wi-Fi, 6NF storage, and DMA strips leave at least 25% safety headroom.',
     example: {
-      title: c6.example.title,
-      mode: c6.example.mode,
-      code: c6.example.code,
-      expectedOutput: c6.example.expectedOutput,
-      caption: c6.example.explanation,
+      title: 'Verify damp.qcnl golden contraction',
+      mode: 'lisp',
+      code: `; Ch.07 — exact 0x10000 -> 0x2000 check
+(define (smul x s) (/ (* x s) 65536))
+(emit (smul (smul (smul 65536 32768) 32768) 32768))`,
+      expectedOutput: ['8192'],
+      caption: 'Produces 8192 (0x00002000), matching the ESP32-S3 serial oracle.',
     },
     links: [
       { label: 'Open HWA Edit Lens', kind: 'ide', ideTab: 'hwa' },
       { label: 'Run in Workbench', kind: 'workbench' },
     ],
-    legacyIds: [c6.id],
+    legacyIds: ['calc-ch07-dma'],
   },
   {
     id: 'book-16-flash-zip',
@@ -791,38 +896,486 @@ export const BOOK_CHAPTERS: ReadonlyArray<BookChapter> = [
     number: '16',
     title: 'Shipping Daily: Export ZIP, Git, CI & USB Flashing',
     subtitle: 'Handing off a clean Studio 5D build to PlatformIO, VS Code, Git, and physical ESP32-S3 hardware.',
-    readTime: c7.readTime,
+    readTime: '4 min',
     formula: 'Studio 5D ZIP → unzip → git commit → pio run -t upload → pio device monitor',
     diagram: 'calc-flash-pkg',
     diagramCaption: 'One click packs a deterministic PlatformIO project with C++17 firmware, Lisp/ASM, 6NF data, and 5D trace.',
     sections: [
-      ...c7.sections,
+      {
+        heading: 'What goes inside the flash ZIP',
+        body: 'Clicking Download Flash Package (.zip) in the IDE builds a real PKZIP archive containing src/main.cpp, platformio.ini, CMakeLists.txt, partitions.csv, logic/app.lisp, logic/app.asm, docs/wiring.txt, and README.md.',
+      },
+      {
+        heading: 'Going from browser simulator to silicon',
+        body: 'Unzip the archive, connect your ESP32-S3 over USB, run `pio run -t upload`, and open the serial monitor at 115200 baud. Type `damp` or `status` to verify bit-exact parity with everything you just traced in the browser.',
+      },
       {
         heading: 'Closing the loop with everyday engineering tools',
         body: 'Unzip the exported bundle into your Git workspace, open it in VS Code with the PlatformIO extension, run `pio run -t upload`, and watch boot telemetry on `pio device monitor` (115200 baud) or the built-in Web Serial dialog. When requirements evolve, update the design in Studio 5D and re-export cleanly.',
       },
     ],
     keyTakeaways: [
-      ...c7.keyPoints,
+      'Always double-check GPIO assignments in docs/wiring.txt before applying power.',
+      'Use USB CDC baud 115200 to inspect STAS, HQ6T, and BAN3 boot messages.',
+      'Iterate safely in the IDE trace view first, then re-export and flash.',
       'Studio 5D complements—rather than replaces—Git, VS Code, PlatformIO, and CI.',
     ],
     dailyTools: ['VS Code', 'PlatformIO CLI', 'Git & CI', 'USB Serial Monitor (115200)'],
     dailyWorkflowTip:
       'Run `pio run -t upload && pio device monitor -b 115200` right after unzipping your Studio 5D package, and verify that the serial boot checksum matches Studio 5D.',
     example: {
-      title: c7.example.title,
-      mode: c7.example.mode,
-      code: c7.example.code,
-      expectedOutput: c7.example.expectedOutput,
-      caption: c7.example.explanation,
+      title: 'Final calculator parity check',
+      mode: 'lisp',
+      code: `; Ch.08 — ready-to-flash sanity check
+HWA := (. asm (. Qt<T> (. lisp ())))
+(emit HWA)
+(emit (* 6 7))
+(emit 8192)`,
+      expectedOutput: ['(asm Qt<T> lisp)', '42', '8192'],
+      caption: 'Confirms HWA spine, calculator math, and golden Q16.16 contraction.',
     },
     links: [
       { label: 'Open Flash ZIP Inspector', kind: 'ide', ideTab: 'package' },
       { label: 'Open Studio 5D (TOOL)', kind: 'ide', ideTab: 'studio' },
       { label: 'Complete Lab 08', kind: 'ide', ideTab: 'guide' },
     ],
-    legacyIds: [c7.id],
+    legacyIds: ['calc-ch08-flash'],
     guideLabId: 'lab-08-kit-flash',
+  },
+
+  // ── PART V: CQNL_NET A|B Walkthrough (From Untitled ()) ────────────────
+  {
+    id: 'book-17-cqnlnet-boot',
+    partId: 'part-5',
+    number: '17',
+    title: 'Start at Untitled (): Planning the CQNL_NET A|B Split',
+    subtitle: 'Reset Studio 5D to empty () stasis and map out two cooperating ESP32-S3 projects.',
+    readTime: '5 min',
+    formula: 'Untitled ()  →  Node A (Display Hub · fb1)  ↔  Node B (Headless Edge · fb0 + HTTP)',
+    diagram: 'cqnlnet-overview',
+    diagramCaption: 'Two independent Studio 5D projects communicate over Wi-Fi CH6 + BLE CH37 using fixed 64-byte EPOC 44:16:4 frames.',
+    sections: [
+      {
+        heading: 'Why two small projects beat one monolith',
+        body: 'In a traditional networked lab, one box carries a heavy OS, relational database, scripting runtime, and web server. With CQNL_NET A|B, you build two separate zero-heap Studio 5D projects starting from the exact same Untitled () floor: Node A handles the ST7789 240×240 operator HUD and 6NF store, while Node B runs headless with an HTTP /status console and variable status reporter.',
+      },
+      {
+        heading: 'Always establish a clean () baseline first',
+        body: 'Before placing a single Qt<T> widget or Lisp definition, click New () in the Studio 5D header. Confirm the left rail reports 0 Qt<T>, 0 Sensors, 0 Handlers, and 0 6NF Atoms, and verify the chip selector is set to S3. Starting clean ensures every pin, atom, and byte in your final PlatformIO ZIP exists on purpose.',
+      },
+    ],
+    keyTakeaways: [
+      'Both CQNL_NET_A and CQNL_NET_B begin from the exact same Untitled () zero-allocation baseline.',
+      'Node A targets the ST7789 240×240 display (/dev/fb1); Node B targets Headless (/dev/fb0 + HTTP).',
+      'Both nodes share one strict 64-byte EPOC 44:16:4 frame contract over Wi-Fi CH6 and BLE CH37.',
+    ],
+    dailyTools: ['Studio 5D (TOOL)', 'Git Branches', 'VS Code Workspace', 'Projects Modal'],
+    dailyWorkflowTip:
+      'Keep both nodes inside one Git monorepo as `nodes/cqnl_net_a/` and `nodes/cqnl_net_b/` so a single pull request can update the shared 64-byte frame header and verify both firmware builds together.',
+    walkthroughSteps: [
+      {
+        tool: 'Studio 5D Header',
+        action: 'Click "New ()" to reset the workspace to Untitled () stasis.',
+        verify: 'Left rail counts show Qt<T>: 0, Sensors: 0, Handlers: 0, and 6NF Atoms: 0.',
+      },
+      {
+        tool: 'Header Selectors',
+        action: 'Confirm the chip dropdown reads "S3" and the display dropdown reads "ST7789" (for Node A).',
+        verify: 'Right dock fb1 preview shows a clean 240×240 empty surface with no pin warnings.',
+      },
+      {
+        tool: 'Block Palette',
+        action: 'Select "Select (S / 0)" so clicking blocks in the 3D stage inspects them instead of placing voxels.',
+        verify: 'The Select button is highlighted blue and clicking the floor never adds unwanted blocks.',
+      },
+      {
+        tool: 'Header Expression',
+        action: 'Click inside (. asm (. lisp (. idea "Untitled ()"))) and rename it to "CQNL_NET_A · Display Hub".',
+        verify: 'The top expression updates live to reflect Node A’s app identity.',
+      },
+    ],
+    example: {
+      title: 'Verify baseline () and 64-byte frame budget',
+      mode: 'lisp',
+      code: `; Ch.17 — Baseline () and 64-byte frame budget
+(define frame_b (+ 44 (+ 16 4)))
+(emit ())
+(emit frame_b)`,
+      expectedOutput: ['()', '64'],
+      caption: 'Confirms empty () emits cleanly and the EPOC 44:16:4 frame sums to exactly 64 bytes.',
+    },
+    links: [
+      { label: 'Open Studio 5D (TOOL)', kind: 'ide', ideTab: 'studio' },
+      { label: 'Open CQNL_NET A|B Proof', kind: 'cqnlnet', mode: 'workbench' },
+    ],
+  },
+  {
+    id: 'book-18-cqnlnet-node-a-ui',
+    partId: 'part-5',
+    number: '18',
+    title: 'Node A UI: Nested Qt<T> Layout & Live Block Faces',
+    subtitle: 'Compose the ST7789 240×240 Display Hub screen with radio widgets, gauges, and action buttons.',
+    readTime: '6 min',
+    formula: 'QVBoxLayout(228×228) → [QHBoxLayout hdr · QGridLayout 2×2 stats · QHBoxLayout actions]',
+    diagram: 'cqnlnet-node-a-ui',
+    diagramCaption: 'Every container and widget in Node A maps 1:1 to zero-moc C++17 layout structs and /dev/fb1 pixels.',
+    sections: [
+      {
+        heading: 'Nest static containers instead of magic pixel coordinates',
+        body: 'In the Qt<T>. lens, start with a root QVBoxLayout (`nm2_root`, 228×228). Nest three clean bands inside it: a top QHBoxLayout header (`QLabel` title + `QStatusLed` link indicator), a 2×2 QGridLayout (`QWiFiClient` CH6, `QBleGatt` CH37 `0x4351`, `QProgressBar` link SNR, `QLCDNumber` 64B fragment counter), and a bottom QHBoxLayout button row (`Beacon`, `Sync 6NF`).',
+      },
+      {
+        heading: 'Validate live on Studio 5D block faces and /dev/fb1',
+        body: 'Return to Studio 5D and notice every Qt<T> and sensor block renders a live preview card right on its 3D face. Double-click a container block to step into its internal 5D floor, or click `/dev/fb*` in the header to compare the `/dev/fb0` provenance heartbeat side by side against your `/dev/fb1` Display Hub screen.',
+      },
+    ],
+    keyTakeaways: [
+      'A 3-band nested layout fits 240×240 ST7789 screens cleanly with zero clipping or manual overlap.',
+      'Binding `hw_wifi_sta` and `hw_ble_gatt` directly to Qt<T> widgets enables automatic pin-safety checks.',
+      'Strip DMA (16 rows of RGB565) uses only 7,680 bytes per buffer, preserving SRAM for Wi-Fi and 6NF.',
+    ],
+    dailyTools: ['Qt<T>. Lens', 'Studio 5D Block Faces', '/dev/fb* Modal', 'Browser DevTools'],
+    dailyWorkflowTip:
+      'Keep your container hierarchy shallow (2–3 levels max) so both the generated `src/qt_layout.h` header and the physical ST7789 redraw pass stay fast and easy to read.',
+    walkthroughSteps: [
+      {
+        tool: 'Qt<T>. Lens',
+        action: 'Add root QVBoxLayout "Display Hub Root" (id: nm2_root, 228×228, pad: 4, gap: 4) on ST7789.',
+        verify: 'The 240×240 canvas frames the root container neatly inside the screen bezel.',
+      },
+      {
+        tool: 'Qt<T>. Lens',
+        action: 'Nest QHBoxLayout "NM2 Header" with QLabel "NM2 · CQNL_NET_A" and QStatusLed "CQNL OK".',
+        verify: 'Header bar renders cleanly at the top with a green link LED.',
+      },
+      {
+        tool: 'Qt<T>. Lens',
+        action: 'Nest 2×2 QGridLayout "RF & Puddle Stats" with QWiFiClient (CH6), QBleGatt (CH37), QProgressBar (94), and QLCDNumber (0005).',
+        verify: 'All four tiles align in a crisp 2×2 grid with zero overlapping labels.',
+      },
+      {
+        tool: 'Qt<T>. Lens',
+        action: 'Nest QHBoxLayout "Beacon Actions" with two QPushButtons: "Beacon" (id: nm2_btn_beacon) and "Sync 6NF" (id: nm2_btn_sync).',
+        verify: 'Applying to IDE updates the live App View in Studio 5D’s right-hand "fb1" dock tab.',
+      },
+      {
+        tool: '/dev/fb* Modal',
+        action: 'Click "/dev/fb*" in the Studio 5D header to validate both /dev/fb0 (state heartbeat) and /dev/fb1 (Display Hub UI).',
+        verify: 'Both framebuffers render cleanly with zero clipped widgets or reserved-pin errors.',
+      },
+    ],
+    example: {
+      title: 'Compute ST7789 pixel area & 16-row DMA strip size',
+      mode: 'lisp',
+      code: `; Ch.18 — ST7789 240x240 display & 16-row DMA strip (RGB565)
+(define w 240)
+(define h 240)
+(define strip_rows 16)
+(define strip_bytes (* (* w strip_rows) 2))
+(emit (* w h))
+(emit strip_bytes)`,
+      expectedOutput: ['57600', '7680'],
+      caption: '57,600 total pixels rendered through compact 7,680-byte RGB565 DMA strips.',
+    },
+    links: [
+      { label: 'Load Node A in Studio 5D', kind: 'cqnlnet', mode: 'node_a' },
+      { label: 'Open Qt<T>. Lens', kind: 'ide', ideTab: 'wysiwyg' },
+    ],
+  },
+  {
+    id: 'book-19-cqnlnet-node-a-logic',
+    partId: 'part-5',
+    number: '19',
+    title: 'Node A Logic, FSM Handlers & 6NF Atom Store',
+    subtitle: 'Wire Beacon/Sync buttons to compiled Lisp handlers and seed zero-NULL temporal telemetry.',
+    readTime: '6 min',
+    formula: 'BOOT --[Beacon]--> JOINED_CQNL_NET --[Sync 6NF]--> REPORT_RX  ⇒  8 × 6NF atoms',
+    diagram: 'cqnlnet-fsm',
+    diagramCaption: 'Every Node A button click runs compiled VM bytecode, advances the FSM, and writes an atomic 6NF fact.',
+    sections: [
+      {
+        heading: 'Write deterministic Node A logic right inside Studio 5D',
+        body: 'In Studio 5D’s resizable right-hand Code dock (Lisp tab), enter Node A’s identity (`node_id 26`), radio channels (`wifi_ch 6`, `ble_ch 37`), SNR (`snr_db 26`), and frame math (`frame_bytes 64`, `frags_rx 5`, `report_bytes 168`). Clicking Run compiles the code live into ASM and updates the `fb0` checksum immediately.',
+      },
+      {
+        heading: 'Attach two FSM transitions and seed 8 atomic 6NF facts',
+        body: 'Open the FSM lens to wire `Beacon` (`BOOT → JOINED_CQNL_NET`, emits `64`, logs `cqnl_peer.link_state`) and `Sync 6NF` (`JOINED_CQNL_NET → REPORT_RX`, emits `168`, logs `nm2_report.crc_status = CRC_OK_168B`). Then seed the 8 baseline 6NF atoms (`cqnl_node`, `cqnl_link`, `cqnl_report`) so every attribute lives in its own irreducible tuple with zero NULL columns.',
+      },
+    ],
+    keyTakeaways: [
+      'One Lisp program drives both the browser VM trace and Node A’s exported firmware logic.',
+      'FSM handlers connect UI buttons directly to state transitions and 6NF writes with zero boilerplate.',
+      'Seeding 8 atomic 6NF tuples replaces wide relational tables and keeps history replayable.',
+    ],
+    dailyTools: ['Studio 5D Code Dock', 'FSM Lens', '6NF Lens', 'Git Diff'],
+    dailyWorkflowTip:
+      'Test both FSM transitions in the browser (`Beacon` then `Sync 6NF`) and verify the 6NF atom count climbs before exporting `data/dataset.6nf.json` to your repo.',
+    walkthroughSteps: [
+      {
+        tool: 'Studio 5D · Code Dock',
+        action: 'Open the right-hand "Code" → "Lisp" tab, paste the Node A Lisp snippet below, and click "Run".',
+        verify: 'Console prints OUT 26 · 64 · 320 · 168 · (cqnl_net hub joined) with 0 errors.',
+      },
+      {
+        tool: 'FSM Lens',
+        action: 'Add handler "Wi-Fi/BLE Beacon Join" on `nm2_btn_beacon` (onClick): BOOT → JOINED_CQNL_NET, emit 64, db_put `cqnl_peer / CQNL_NET_B / link_state`.',
+        verify: 'State diagram shows BOOT transitioning cleanly into JOINED_CQNL_NET.',
+      },
+      {
+        tool: 'FSM Lens',
+        action: 'Add handler "Sync 6NF Report" on `nm2_btn_sync` (onClick): JOINED_CQNL_NET → REPORT_RX, emit 168, db_put `nm2_report / msg_101 / crc_status`.',
+        verify: 'Clicking Fire advances FSM to REPORT_RX and writes `CRC_OK_168B` to 6NF.',
+      },
+      {
+        tool: '6NF Lens',
+        action: 'Verify/add the 8 atoms for `cqnl_node` (role, wifi_ch, ble_adv_ch), `cqnl_link` (protocol, rssi_dbm, snr_db), and `cqnl_report` (bytes, crc_ok).',
+        verify: '6NF table shows 8 active datums with validToEpoch = null and 0 NULL cells.',
+      },
+    ],
+    example: {
+      title: 'CQNL_NET_A · Display Hub Lisp program',
+      mode: 'lisp',
+      code: `; Ch.19 — CQNL_NET_A · Display Hub (ESP32-S3 + ST7789)
+(define node_id 26)
+(define wifi_ch 6)
+(define ble_ch 37)
+(define snr_db 26)
+(define frame_bytes (+ 44 (+ 16 4)))
+(define frags_rx 5)
+(define report_bytes 168)
+(emit node_id)
+(emit frame_bytes)
+(emit (* frags_rx frame_bytes))
+(emit report_bytes)
+(emit (if (>= snr_db 12) (list 'cqnl_net 'hub 'joined) (list 'adv 'scan)))`,
+      expectedOutput: ['26', '64', '320', '168', '(cqnl_net hub joined)'],
+      caption: 'Exact Node A Lisp logic matching buildCqnlNetProjectBundle("node_a").',
+    },
+    links: [
+      { label: 'Load Node A in Studio 5D', kind: 'cqnlnet', mode: 'node_a' },
+      { label: 'Open FSM Lens', kind: 'ide', ideTab: 'handlers' },
+      { label: 'Open 6NF Lens', kind: 'ide', ideTab: 'datastore' },
+    ],
+  },
+  {
+    id: 'book-20-cqnlnet-node-b-headless',
+    partId: 'part-5',
+    number: '20',
+    title: 'Node B (Headless Edge): Building Without a Screen',
+    subtitle: 'Create a second clean Untitled () project configured for Headless + HTTP /status telemetry.',
+    readTime: '6 min',
+    formula: 'New ()  →  profile: headless  →  /dev/fb0 provenance + HTTP :80 /status + 44:16:4 TX',
+    diagram: 'cqnlnet-node-b-http',
+    diagramCaption: 'With no physical LCD attached, Node B stays visible via /dev/fb0 heartbeat provenance and its HTTP /status console.',
+    sections: [
+      {
+        heading: 'Save Node A, then start fresh at New () for Node B',
+        body: 'Open Projects in the top bar and save your finished Node A snapshot as `CQNL_NET_A · Display Hub`. Next, click `New ()`, switch the display profile selector from `ST7789` to **`Headless`**, and rename the header expression to `CQNL_NET_B · Headless Edge`. Notice Studio 5D automatically re-binds display output to `/dev/fb0` provenance so nothing expects SPI display pins.',
+      },
+      {
+        heading: 'Three headless bindings replace an entire rack stack',
+        body: 'Node B only needs three virtual/network widgets: `QWiFiClient` (`sra_wifi_ap`, CH6), `QBleGatt` (`sra_ble_adv`, CH37 `0x4351`), and `QHttpRequest` (`sra_webmin_http`, `/status` on port 80). Pair them with Node B’s Lisp reporter (`node_id 43`, `http_port 80`, `payload_bytes 168`, `chunk_cap 40`, `frags_tx 5`) and FSM transitions `BOOT → JOINED_CQNL_NET → REPORT_TX`.',
+      },
+    ],
+    keyTakeaways: [
+      'Switching to the `headless` profile saves full display SRAM and frees SPI pins safely.',
+      '`/dev/fb0` stays active even on headless boards as a live cryptographic heartbeat mirror.',
+      'Any browser or `curl http://<node-b>/status` call inspects Node B without an attached LCD.',
+    ],
+    dailyTools: ['Projects Modal', 'HTTP / fb1 Lens', 'curl', 'Browser Network Tab'],
+    dailyWorkflowTip:
+      'On real bench setups, keep `curl -s http://<node-b-ip>/status | jq` open in a terminal while you walk Node A around the room to watch RSSI and packet counts respond live.',
+    walkthroughSteps: [
+      {
+        tool: 'Projects Modal',
+        action: 'Save Node A first, then click "New ()" to return to a clean Untitled () canvas.',
+        verify: 'Node A appears in Saved Projects; active workspace is empty again.',
+      },
+      {
+        tool: 'Header Selectors',
+        action: 'Change display profile to "Headless" and rename the header expression to "CQNL_NET_B · Headless Edge".',
+        verify: 'Header status changes to headless and bind target shifts to /dev/fb0.',
+      },
+      {
+        tool: 'Qt<T>. Lens',
+        action: 'Add three bindings: QWiFiClient ("Edge Wi-Fi CH6"), QBleGatt ("Edge BLE CH37"), and QHttpRequest ("HTTP /status").',
+        verify: 'All three appear in the widget list with zero SPI display pin warnings.',
+      },
+      {
+        tool: 'Studio 5D · Code Dock',
+        action: 'Paste the Node B Lisp program below into the Code → Lisp tab and click "Run".',
+        verify: 'Console prints OUT 43 · 80 · 64 · 5 · (edge http cqnl_net_tx).',
+      },
+      {
+        tool: 'FSM Lens',
+        action: 'Wire `sra_wifi_ap` (BOOT → JOINED_CQNL_NET) and `sra_webmin_http` (JOINED_CQNL_NET → REPORT_TX, emit 200).',
+        verify: 'Firing both transitions logs `tx_frames = 5x64B` into the 6NF store.',
+      },
+    ],
+    example: {
+      title: 'CQNL_NET_B · Headless Edge Lisp program',
+      mode: 'lisp',
+      code: `; Ch.20 — CQNL_NET_B · Headless Edge + HTTP
+(define node_id 43)
+(define http_port 80)
+(define payload_bytes 168)
+(define chunk_cap 40)
+(define frame_bytes (+ 44 (+ 16 4)))
+(define frags_tx (+ (/ payload_bytes chunk_cap) 1))
+(emit node_id)
+(emit http_port)
+(emit frame_bytes)
+(emit frags_tx)
+(emit (list 'edge 'http 'cqnl_net_tx))`,
+      expectedOutput: ['43', '80', '64', '5', '(edge http cqnl_net_tx)'],
+      caption: 'Exact Node B Lisp logic matching buildCqnlNetProjectBundle("node_b").',
+    },
+    links: [
+      { label: 'Load Node B in Studio 5D', kind: 'cqnlnet', mode: 'node_b' },
+      { label: 'Open HTTP / fb1 Lens', kind: 'ide', ideTab: 'http' },
+    ],
+  },
+  {
+    id: 'book-21-cqnlnet-epoc-frame',
+    partId: 'part-5',
+    number: '21',
+    title: 'EPOC 44:16:4 Wire Frame & Dual-Core Specialists',
+    subtitle: 'Promote both nodes from single () scope to Planet (4/4) and seal the exact 64-byte packet layout.',
+    readTime: '6 min',
+    formula: 'sizeof(CqnlNetFrame64) == 44B (4B hdr + 40B UTF-8) + 16B selfState + 4B bind  =  64B',
+    diagram: 'cqnlnet-frame-64',
+    diagramCaption: 'Every byte of the 64-byte EPOC frame has a fixed role, verified at compile time with static_assert.',
+    sections: [
+      {
+        heading: 'Map each node onto 4 parallel EPOC specialists',
+        body: 'Switch the Scope dropdown in the IDE bar from `()` to **`Planet (4/4)`** and open the **`EPOC`** lens. Node A splits work across Core 0 (`Hub_WifiBle`, `Hub_44_16_4`) and Core 1 (`Hub_6nfDB`, `Hub_BeaconUI`). Node B mirrors it cleanly with Core 0 (`Edge_WifiBle`, `Edge_ReportGen`) and Core 1 (`Edge_44_16_4`, `Edge_HttpUI`).',
+      },
+      {
+        heading: 'Why fixed 44:16:4 fragmentation stays zero-heap',
+        body: 'Variable-length status reports (up to 320 bytes) never allocate with `malloc`. Node B slices the UTF-8 payload into 40-byte chunks prefixed by a 4-byte fragmentation header (`msgIdLo`, `fragIdx`, `fragTotal`, `chunkLen`) inside the 44-byte workspace lane. Adding the 16-byte quorum state lane and 4-byte thread-bind mask produces an exact 64-byte cache-aligned frame.',
+      },
+    ],
+    keyTakeaways: [
+      'A 168-byte report slices into 4 full 40-byte chunks plus an 8-byte tail: 5 frames × 64B = 320B.',
+      'EPOC isolates radio, framing, storage, and UI tasks into 4 clear dual-core lanes.',
+      '`static_assert(sizeof(CqnlNetFrame64) == 64)` catches ABI drift at C++17 compile time.',
+    ],
+    dailyTools: ['EPOC Lens', 'UML→Scheme Lens', 'C++17 static_assert', 'Unit Tests'],
+    dailyWorkflowTip:
+      'Whenever you change a frame field in either node, re-run your unit tests and verify `static_assert(sizeof(CqnlNetFrame64) == 64)` passes for both ESP32-S3 targets.',
+    walkthroughSteps: [
+      {
+        tool: 'IDE Scope Bar',
+        action: 'Switch the Scope selector from "()" to "Planet (4/4)" so EPOC schedules all four specialist lanes.',
+        verify: 'The badge reads Planet (4/4) with quorum policy set to majority.',
+      },
+      {
+        tool: 'EPOC Lens',
+        action: 'Configure Core 0 (Radio + Framer/ReportGen) and Core 1 (6NF/Bridge + Display/HTTP) specialist slots.',
+        verify: 'All 4 specialist lanes compile green and display their assigned core/slot indices.',
+      },
+      {
+        tool: 'UML→Scheme Lens',
+        action: 'Inspect the 4-class model (WifiBleRadio, CqnlNetFramer, Store/ReportGen, Surface/HTTP) and verify the invariant `(== (+ wsBytes (+ stateBytes bindBytes)) 64)`.',
+        verify: 'Contract checks report all invariants passing with zero violations.',
+      },
+      {
+        tool: 'Scope 5D→() Lens',
+        action: 'Step one frame pulse downward from 5D Planet through 3D radio, 2D UI, 1D Lisp, down to the 64B seal.',
+        verify: 'Oscilloscope trace stays locked and confirms deterministic propagation.',
+      },
+    ],
+    example: {
+      title: 'Verify 168B → 5 × 64B fragmentation math',
+      mode: 'lisp',
+      code: `; Ch.21 — EPOC 44:16:4 fragmentation math
+(define payload 168)
+(define chunk_cap 40)
+(define full_chunks (/ payload chunk_cap))
+(define tail_bytes (- payload (* full_chunks chunk_cap)))
+(define frags (+ full_chunks (if (> tail_bytes 0) 1 0)))
+(emit full_chunks)
+(emit tail_bytes)
+(emit frags)
+(emit (* frags 64))`,
+      expectedOutput: ['4', '8', '5', '320'],
+      caption: '168 bytes split cleanly into 4 full chunks + 8-byte tail = 5 wire frames (320 bytes total).',
+    },
+    links: [
+      { label: 'Open EPOC Lens', kind: 'ide', ideTab: 'epoc' },
+      { label: 'Open UML→Scheme Lens', kind: 'ide', ideTab: 'uml' },
+      { label: 'Open Scope 5D→()', kind: 'ide', ideTab: 'oscilloscope' },
+    ],
+  },
+  {
+    id: 'book-22-cqnlnet-proof-export',
+    partId: 'part-5',
+    number: '22',
+    title: 'Dual-Node Proof, Export ZIPs & Flashing Two Boards',
+    subtitle: 'Prove Node A and Node B together under RF distance and CRC tests, then export and flash both.',
+    readTime: '6 min',
+    formula: 'Proof (RF ≤ 35m · CRC16 OK)  →  2× PlatformIO ZIP  →  pio run -t upload',
+    diagram: 'cqnlnet-dual-export',
+    diagramCaption: 'Validate both nodes side by side in CQNL_NET A|B Proof before flashing two physical ESP32-S3 boards.',
+    sections: [
+      {
+        heading: 'Exercise the live dual-node proof before touching hardware',
+        body: 'Open **`More ▾ → CQNL_NET A|B`** to run Node A and Node B side by side in the same view. Drag the RF distance slider from `2m` to `60m` (auto-join engages at `≤ 35m`), switch report verbosity between `short`, `standard`, and `diagnostic`, fire a **Stress Burst ×5**, and test CRC tamper rejection. Every report is fragmented into 64-byte 44:16:4 frames, reassembled on Node A, and verified byte-for-byte.',
+      },
+      {
+        heading: 'Export both PlatformIO bundles and flash side by side',
+        body: 'When both projects are named `CQNL_NET_*`, clicking **`ZIP`** automatically appends `src/cqnl_net_ab.h` (the shared zero-heap framing header) and `scripts/sra_cqnl_bridge.pl` (a compact 64-byte host relay bridge) alongside `src/main.cpp`, `logic/app.lisp`, `data/dataset.6nf.json`, and `docs/trace_5d.json`. Unzip each archive into its own folder and flash both ESP32-S3 boards over USB.',
+      },
+    ],
+    keyTakeaways: [
+      'Both nodes share identical wire framing (`src/cqnl_net_ab.h`) generated directly from Studio 5D.',
+      'RF range gating (`<= 35m`), variable fragmentation, and CRC-16 checks are testable before hardware arrives.',
+      'Standard `pio run -t upload && pio device monitor -b 115200` closes the loop on physical boards.',
+    ],
+    dailyTools: ['CQNL_NET A|B Proof', 'PlatformIO CLI', 'Git Monorepo', 'USB Serial Monitor'],
+    dailyWorkflowTip:
+      'Flash Node B first so its HTTP `/status` console is already advertising on CH6/CH37 when Node A powers on; watch Node A’s ST7789 beacon LED turn green as soon as the handshake seals.',
+    walkthroughSteps: [
+      {
+        tool: 'More ▾ → CQNL_NET A|B',
+        action: 'Open the dual-node proof panel and confirm Node A (Display Hub) and Node B (Headless Edge) are both online.',
+        verify: 'Phase badge shows JOINED_CQNL_NET at 16m with green CRC-16 verification.',
+      },
+      {
+        tool: 'RF Range & Burst',
+        action: 'Drag distance past 35m to watch nodes drop to ADVERTISING, return to 16m, and click "Stress Burst ×5".',
+        verify: 'TX and RX frame/byte counters match exactly across all 5 variable-length reports.',
+      },
+      {
+        tool: 'ZIP Export (Both Nodes)',
+        action: 'Load Node A in Studio 5D → click "ZIP". Repeat for Node B → click "ZIP".',
+        verify: 'Both archives contain `src/cqnl_net_ab.h`, `scripts/sra_cqnl_bridge.pl`, and `docs/trace_5d.json`.',
+      },
+      {
+        tool: 'Terminal / PlatformIO',
+        action: 'Unzip each bundle and run `pio run -t upload && pio device monitor -b 115200` on each ESP32-S3.',
+        verify: 'Both boards advertise Wi-Fi CH6 + BLE CH37 and match the browser simulation checksums.',
+      },
+    ],
+    example: {
+      title: 'Verify RF range join gate (<= 35m, SNR >= 12 dB)',
+      mode: 'lisp',
+      code: `; Ch.22 — RF range join gate (<= 35m, SNR >= 12dB)
+(define dist_m 16)
+(define max_range 35)
+(define snr_db 26)
+(define joined (if (<= dist_m max_range) (if (>= snr_db 12) 'JOINED_CQNL_NET 'ADVERTISING) 'ADVERTISING))
+(emit dist_m)
+(emit joined)`,
+      expectedOutput: ['16', 'JOINED_CQNL_NET'],
+      caption: 'Matches estimateRadioMetrics() inside src/engine/cqnl_net_ab.ts.',
+    },
+    links: [
+      { label: 'Open CQNL_NET A|B Proof', kind: 'cqnlnet', mode: 'workbench' },
+      { label: 'Load Node A in Studio 5D', kind: 'cqnlnet', mode: 'node_a' },
+      { label: 'Load Node B in Studio 5D', kind: 'cqnlnet', mode: 'node_b' },
+      { label: 'Inspect ZIP Bundle', kind: 'ide', ideTab: 'package' },
+    ],
   },
 ];
 

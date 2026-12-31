@@ -124,6 +124,12 @@ import {
   type EpocPlanet,
 } from '../engine/epoc_planet';
 import type { ActiveTab } from './TopBar';
+import {
+  buildBlockSexprLines,
+  clearBlockMorph,
+  createForcedMorphMeta,
+} from '../engine/block_morph';
+import { BlockContextMenu } from './BlockContextMenu';
 import { BlockInternalsModal } from './BlockInternalsModal';
 import { HolonToolboxDrawer } from './HolonToolboxDrawer';
 import { StudentSelfBadge } from './StudentSelfBadge';
@@ -216,6 +222,11 @@ export interface Mc5dFlowStudioProps {
   onStepEpoch?: () => void;
   quadbitLattice?: QuadbitLattice5D;
   onSyncToQuadbit?: (nextLattice: QuadbitLattice5D) => void;
+  onReverseEngineerCpp?: (
+    filePath: string,
+    source: string
+  ) => import('../engine/cpp_reverse_engineer').ReverseEngineeredResult;
+  cppIntellisenseSymbols?: string[];
 }
 
 type StudioPanelTarget = IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope';
@@ -357,6 +368,8 @@ export function Mc5dFlowStudio({
   liveSummary,
   onStepEpoch,
   onSyncToQuadbit,
+  onReverseEngineerCpp,
+  cppIntellisenseSymbols,
 }: Mc5dFlowStudioProps) {
   const [studioMode, setStudioMode] = useState<StudioMode>('idea');
   const [dockTab, setDockTab] = useState<'block' | StudioDockTab>('code');
@@ -368,6 +381,11 @@ export function Mc5dFlowStudio({
   useEffect(() => subscribeStudentSelf(setStudentSelf), []);
   const [selectedTool, setSelectedTool] = useState<VoxelBlockId>(2);
   const [selectedBlock, setSelectedBlock] = useState<SelectedBlockCoord | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    coord: ExplodedBlockCoord;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
   const [inspectorWidth, setInspectorWidth] = useState<number>(INSPECTOR_DEFAULT_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
   const [showOverlays, setShowOverlays] = useState(true);
@@ -675,6 +693,124 @@ export function Mc5dFlowStudio({
       handleDropHolon(activeT, 1, 1, 1, item);
     },
     [activeT, handleDropHolon, world]
+  );
+
+  const firstAtomSummary = useMemo(() => {
+    const a = disk6nf.atoms[0];
+    if (!a) return undefined;
+    return `(${a.entityType}:${a.entityId} ${a.attr} ${String(a.value).slice(0, 8)})`;
+  }, [disk6nf.atoms]);
+
+  const handleForceMorphBlock = useCallback(
+    (coord: SelectedBlockCoord, shape?: HolonMorphShape) => {
+      if (isInternalView) return;
+      const existing = getHolonAt(world, coord.t, coord.x, coord.y, coord.z);
+      const linkedWidget =
+        widgets.find(
+          (w) =>
+            (existing?.linkedWidgetId && w.id === existing.linkedWidgetId) ||
+            (existing?.linkedPartId && w.partId === existing.linkedPartId) ||
+            (existing?.linkedQtClass && w.qtClass === existing.linkedQtClass)
+        ) ?? (coord.blockId === 2 ? widgets[0] : undefined);
+      const linkedHandler =
+        handlers.find((h) => existing?.linkedHandlerId && h.id === existing.linkedHandlerId) ??
+        (coord.blockId === 3 ? handlers[0] : undefined);
+      const meta = createForcedMorphMeta(world, coord.t, coord.x, coord.y, coord.z, coord.blockId, {
+        appName,
+        lispSnippet: lispCode.split('\n').find((l) => l.trim().length > 0) || '()',
+        asmSnippet: asmCode.split('\n').find((l) => l.trim().length > 0) || 'LOADN',
+        linkedWidget,
+        linkedHandler,
+        atomSummary: firstAtomSummary,
+        shapeOverride: shape,
+      });
+      onChangeWorld(setVoxelWithHolon(world, coord.t, coord.x, coord.y, coord.z, coord.blockId, meta));
+      setSelectedBlock(coord);
+      setSelectedHolonCoord({ t: coord.t, x: coord.x, y: coord.y, z: coord.z });
+    },
+    [appName, asmCode, firstAtomSummary, handlers, isInternalView, lispCode, onChangeWorld, widgets, world]
+  );
+
+  const handleResetBlockMorph = useCallback(
+    (coord: SelectedBlockCoord) => {
+      if (isInternalView) return;
+      onChangeWorld(clearBlockMorph(world, coord.t, coord.x, coord.y, coord.z));
+      setSelectedHolonCoord(null);
+    },
+    [isInternalView, onChangeWorld, world]
+  );
+
+  const handleDuplicateBlockAbove = useCallback(
+    (coord: SelectedBlockCoord) => {
+      if (isInternalView || coord.y >= 3) return;
+      const ny = coord.y + 1;
+      const existing = getHolonAt(world, coord.t, coord.x, coord.y, coord.z);
+      if (existing) {
+        onChangeWorld(setVoxelWithHolon(world, coord.t, coord.x, ny, coord.z, coord.blockId, { ...existing }));
+      } else {
+        onChangeWorld(setVoxel(world, coord.t, coord.x, ny, coord.z, coord.blockId));
+      }
+      setSelectedBlock({ ...coord, y: ny });
+    },
+    [isInternalView, onChangeWorld, world]
+  );
+
+  const handleConvertBlockType = useCallback(
+    (coord: SelectedBlockCoord, nextId: VoxelBlockId) => {
+      if (isInternalView || nextId === 0) return;
+      const existing = getHolonAt(world, coord.t, coord.x, coord.y, coord.z);
+      if (existing) {
+        const meta = createForcedMorphMeta(world, coord.t, coord.x, coord.y, coord.z, nextId, {
+          appName,
+          lispSnippet: lispCode.split('\n').find((l) => l.trim().length > 0) || '()',
+          asmSnippet: asmCode.split('\n').find((l) => l.trim().length > 0) || 'LOADN',
+          atomSummary: firstAtomSummary,
+        });
+        onChangeWorld(setVoxelWithHolon(world, coord.t, coord.x, coord.y, coord.z, nextId, meta));
+      } else {
+        onChangeWorld(setVoxel(world, coord.t, coord.x, coord.y, coord.z, nextId));
+      }
+      setSelectedBlock({ ...coord, blockId: nextId });
+    },
+    [appName, asmCode, firstAtomSummary, isInternalView, lispCode, onChangeWorld, world]
+  );
+
+  const handleTriggerBlockLogic = useCallback(
+    (coord: SelectedBlockCoord) => {
+      const existing = getHolonAt(world, coord.t, coord.x, coord.y, coord.z);
+      if (existing) {
+        const nextVal =
+          existing.selfState.value === '1'
+            ? '0'
+            : existing.selfState.value === '0'
+              ? '1'
+              : `${existing.selfState.onChangeCount + 1}`;
+        handleTriggerHolonOnChange(coord, nextVal);
+        if (existing.linkedWidgetId) {
+          onTriggerWidgetEvent(existing.linkedWidgetId, 'onClick');
+        }
+      } else if (coord.blockId === 2 && widgets[0]) {
+        onTriggerWidgetEvent(widgets[0].id, 'onClick');
+      } else {
+        handleRunVm();
+      }
+    },
+    [handleRunVm, handleTriggerHolonOnChange, onTriggerWidgetEvent, widgets, world]
+  );
+
+  const handleCopyBlockInfo = useCallback(
+    (coord: SelectedBlockCoord) => {
+      const sexpr = buildBlockSexprLines(coord.blockId, {
+        epochT: coord.t,
+        coordTag: `${coord.t}:${coord.x}:${coord.y}:${coord.z}`,
+        lispSnippet: lispCode.split('\n').find((l) => l.trim().length > 0) || '()',
+        asmSnippet: asmCode.split('\n').find((l) => l.trim().length > 0) || 'LOADN',
+        atomSummary: firstAtomSummary,
+      });
+      const text = `(${coord.t},${coord.x},${coord.y},${coord.z}) ${sexpr.lines.join(' ')}`;
+      navigator.clipboard?.writeText(text).catch(() => undefined);
+    },
+    [asmCode, firstAtomSummary, lispCode]
   );
 
   const stageStatuses = useMemo(
@@ -1249,6 +1385,11 @@ export function Mc5dFlowStudio({
                 if (coord) setDockTab('block');
               }}
               onDoubleClickBlock={handleEnterBlockCoord}
+              onContextMenuBlock={(coord, clientX, clientY) => {
+                if (isInternalView) return;
+                setSelectedBlock(coord);
+                setCtxMenu({ coord, clientX, clientY });
+              }}
               onExplodeBlock={(coord) => setExplodedBlock(coord)}
               onDropHolon={(t, x, y, z, item) => {
                 if (isInternalView) return;
@@ -1597,6 +1738,8 @@ export function Mc5dFlowStudio({
                     setInteractionMode('select');
                     setActiveHolonBrush(null);
                   }}
+                  onForceMorph={handleForceMorphBlock}
+                  onResetMorph={handleResetBlockMorph}
                 />
               )}
 
@@ -1622,6 +1765,8 @@ export function Mc5dFlowStudio({
                   onInsertAtom={handleInsert6nfSnippet}
                   onSyncToQuadbit={onSyncToQuadbit}
                   onCommitHwaHolon={onCommitHwaHolon}
+                  onReverseEngineerCpp={onReverseEngineerCpp}
+                  intellisenseSymbols={cppIntellisenseSymbols}
                 />
               )}
 
@@ -1886,10 +2031,72 @@ export function Mc5dFlowStudio({
         </main>
       </div>
 
+      {/* Right-Click Block Context Menu */}
+      {ctxMenu && (() => {
+        const holonMeta = getHolonAt(
+          world,
+          ctxMenu.coord.t,
+          ctxMenu.coord.x,
+          ctxMenu.coord.y,
+          ctxMenu.coord.z
+        );
+        const match = resolveFlowNodeForVoxel(flowRoot, ctxMenu.coord, holonMeta);
+        const subBlocks = match
+          ? match.node.children.filter((c) => !c.isTerminalOrigin)
+          : [];
+        const cls = classifyVoxelBlock(ctxMenu.coord.blockId);
+        return (
+          <BlockContextMenu
+            coord={ctxMenu.coord}
+            clientX={ctxMenu.clientX}
+            clientY={ctxMenu.clientY}
+            holonMeta={holonMeta}
+            subBlockCount={subBlocks.length}
+            canDuplicateAbove={
+              !isInternalView &&
+              ctxMenu.coord.y < 3 &&
+              getVoxel(world, ctxMenu.coord.t, ctxMenu.coord.x, ctxMenu.coord.y + 1, ctxMenu.coord.z) === 0
+            }
+            onClose={() => setCtxMenu(null)}
+            onSelect={() => {
+              setSelectedBlock(ctxMenu.coord);
+              setDockTab('block');
+            }}
+            onEnterFloor={subBlocks.length > 0 ? () => handleEnterBlockCoord(ctxMenu.coord) : undefined}
+            onOpenModal={() => setExplodedBlock(ctxMenu.coord)}
+            onOpenFullRoom={
+              cls.linkedIdeTab !== 'voxel' ? () => onOpenIdeTab(cls.linkedIdeTab) : undefined
+            }
+            onForceMorph={(shape) => handleForceMorphBlock(ctxMenu.coord, shape)}
+            onResetMorph={() => handleResetBlockMorph(ctxMenu.coord)}
+            onTriggerLogic={() => handleTriggerBlockLogic(ctxMenu.coord)}
+            onApplyGroundSupport={() => onChangeWorld(applyPhysicalSupport(world, config))}
+            onApplyTautSeal={() => onChangeWorld(applyTautologySeal(world))}
+            onDuplicateAbove={() => handleDuplicateBlockAbove(ctxMenu.coord)}
+            onConvertType={(nextId) => handleConvertBlockType(ctxMenu.coord, nextId)}
+            onCopyInfo={() => handleCopyBlockInfo(ctxMenu.coord)}
+            onDelete={() => {
+              onChangeWorld(
+                setVoxel(world, ctxMenu.coord.t, ctxMenu.coord.x, ctxMenu.coord.y, ctxMenu.coord.z, 0)
+              );
+              setSelectedBlock(null);
+              setSelectedHolonCoord(null);
+            }}
+          />
+        );
+      })()}
+
       {/* Block Internals Exploded Modal */}
       {explodedBlock && (() => {
         const holonMeta = getHolonAt(world, explodedBlock.t, explodedBlock.x, explodedBlock.y, explodedBlock.z);
         const match = resolveFlowNodeForVoxel(flowRoot, explodedBlock, holonMeta);
+        const modalWidget =
+          widgets.find(
+            (w) =>
+              (holonMeta?.linkedWidgetId && w.id === holonMeta.linkedWidgetId) ||
+              (holonMeta?.linkedPartId && w.partId === holonMeta.linkedPartId) ||
+              (holonMeta?.linkedQtClass && w.qtClass === holonMeta.linkedQtClass)
+          ) ?? (explodedBlock.blockId === 2 ? widgets[0] : undefined);
         return (
           <BlockInternalsModal
             exploded={explodedBlock}
@@ -1902,6 +2109,11 @@ export function Mc5dFlowStudio({
             disk6nf={disk6nf}
             lispCode={lispCode}
             asmCode={asmCode}
+            liveWidget={modalWidget}
+            atomSummary={firstAtomSummary}
+            onForceMorph={!isInternalView ? (shape) => handleForceMorphBlock(explodedBlock, shape) : undefined}
+            onResetMorph={!isInternalView ? () => handleResetBlockMorph(explodedBlock) : undefined}
+            onPulseButton={() => handleTriggerBlockLogic(explodedBlock)}
             childCount={match?.node.children.length ?? 0}
             explodeLabel={match ? `Explode → ${match.node.shortLabel} (${match.node.children.length})` : undefined}
             onExplodeChildren={

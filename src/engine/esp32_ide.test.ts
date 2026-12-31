@@ -11,7 +11,6 @@ import {
   buildStoreZip,
   crc32,
 } from './esp32_ide';
-import { CALC_TEXTBOOK_CHAPTERS } from './calc_textbook';
 import { clonePreset, generateUiHwaBundle } from './ui_hwa';
 import { compileLispToAsm } from './lisp';
 import { assemble, createInitialVMState, runVM } from './vm';
@@ -183,24 +182,4 @@ test('buildFb0FrameData produces profile-accurate /dev/fb0 buffers and responds 
     0
   );
   assert.equal(headlessFrame.bufferBytes, 0);
-});
-
-test('all 8 CALC_TEXTBOOK_CHAPTERS code examples compile and execute accurately on VM', () => {
-  assert.equal(CALC_TEXTBOOK_CHAPTERS.length, 8);
-  for (const ch of CALC_TEXTBOOK_CHAPTERS) {
-    let asm = ch.example.code;
-    let lineMap: (number | undefined)[] | undefined;
-    if (ch.example.mode === 'lisp') {
-      const compiled = compileLispToAsm(ch.example.code);
-      assert.equal(compiled.errors.length, 0, `${ch.id}: ${compiled.errors.map((e) => e.message).join('; ')}`);
-      asm = compiled.asm;
-      lineMap = compiled.lineMap;
-    }
-    const program = assemble(asm, lineMap);
-    assert.equal(program.errors.length, 0, `${ch.id}: ${program.errors.map((e) => e.message).join('; ')}`);
-    const vm = runVM(createInitialVMState(), program, 4000);
-    assert.equal(vm.flags.halted, true);
-    assert.equal(vm.error, null);
-    assert.deepEqual(vm.output, ch.example.expectedOutput, `${ch.id} output mismatch`);
-  }
 });

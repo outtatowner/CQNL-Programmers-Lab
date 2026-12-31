@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowRight,
   Check,
   Copy,
@@ -7,7 +8,14 @@ import {
   PlayCircle,
   RefreshCw,
   Repeat,
+  RotateCcw,
+  X,
 } from 'lucide-react';
+import {
+  LEGACY_CPP_SAMPLES,
+  reverseEngineerCppToStudio5d,
+  type ReverseEngineeredResult,
+} from '../engine/cpp_reverse_engineer';
 import type { Esp32BoardConfig } from '../engine/esp32s3';
 import type { HwaConsStore } from '../engine/hwa_cons';
 import {
@@ -23,6 +31,7 @@ import {
   exportEpochToQuadbitLattice,
   type VoxelWorld,
 } from '../engine/voxel_world';
+import { CodeEditor } from './CodeEditor';
 import { StudioCodePane } from './StudioCodePane';
 
 export type StudioCodeSubTab = 'lisp' | 'asm' | '6nf' | 'mc5d' | 'cpp' | 'hwa';
@@ -48,6 +57,8 @@ export interface StudioMc5dCodeDeckProps {
   onInsertAtom: (jsonSnippet: string) => void;
   onSyncToQuadbit?: (nextLattice: QuadbitLattice5D) => void;
   onCommitHwaHolon?: (input: { tag: string; layer: string; payload: string }) => void;
+  onReverseEngineerCpp?: (filePath: string, source: string) => ReverseEngineeredResult;
+  intellisenseSymbols?: string[];
 }
 
 /**
@@ -76,12 +87,17 @@ export function StudioMc5dCodeDeck({
   onInsertAtom,
   onSyncToQuadbit,
   onCommitHwaHolon,
+  onReverseEngineerCpp,
+  intellisenseSymbols = [],
 }: StudioMc5dCodeDeckProps) {
   const [lispDraft, setLispDraft] = useState('');
   const [lispDirty, setLispDirty] = useState(false);
   const [parseFeedback, setParseFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [selfCycles, setSelfCycles] = useState(0);
-  const [cppKind, setCppKind] = useState<'self' | 'voxel4d'>('self');
+  const [cppKind, setCppKind] = useState<'self' | 'voxel4d' | 'legacy'>('self');
+  const [selectedLegacyId, setSelectedLegacyId] = useState<string>(LEGACY_CPP_SAMPLES[0].id);
+  const [cppDrafts, setCppDrafts] = useState<Partial<Record<'self' | 'voxel4d' | 'legacy', string>>>({});
+  const [cppSyncResult, setCppSyncResult] = useState<ReverseEngineeredResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [syncedMsg, setSyncedMsg] = useState(false);
   const [committedHwa, setCommittedHwa] = useState(false);
@@ -90,12 +106,44 @@ export function StudioMc5dCodeDeck({
   const hwaSlots = useMemo(() => buildHwaMc5dArray(world, config, hwaStore), [world, config, hwaStore]);
   const selfCppHeader = useMemo(() => emitMc5dSelfHeader(world, config, hwaStore), [world, config, hwaStore]);
   const voxelCppHeader = useMemo(() => emitVoxelWorldHeader(world, config), [world, config]);
+  const activeLegacySample = useMemo(
+    () => LEGACY_CPP_SAMPLES.find((s) => s.id === selectedLegacyId) ?? LEGACY_CPP_SAMPLES[0],
+    [selectedLegacyId]
+  );
+
+  const baseCppSource =
+    cppKind === 'self'
+      ? selfCppHeader
+      : cppKind === 'voxel4d'
+        ? voxelCppHeader
+        : activeLegacySample.code;
+  const activeCppPath =
+    cppKind === 'self'
+      ? 'include/mc5d_self.hpp'
+      : cppKind === 'voxel4d'
+        ? 'include/esp32_cqnl_voxel4d.hpp'
+        : activeLegacySample.filename;
+  const activeCppSource = cppDrafts[cppKind] ?? baseCppSource;
+  const isCppDirty = cppDrafts[cppKind] !== undefined;
 
   useEffect(() => {
     if (!lispDirty) {
       setLispDraft(selfVerify.lispExpr);
     }
   }, [selfVerify.lispExpr, lispDirty]);
+
+  const handleSyncCppToStudio = () => {
+    const res = onReverseEngineerCpp
+      ? onReverseEngineerCpp(activeCppPath, activeCppSource)
+      : reverseEngineerCppToStudio5d(activeCppPath, activeCppSource, {
+          profile: config.profile,
+          fallbackAppName: world.name,
+        });
+    if (res.voxelWorld && !onReverseEngineerCpp) {
+      onChangeWorld(res.voxelWorld);
+    }
+    setCppSyncResult(res);
+  };
 
   const handleRebuildFromDraft = () => {
     const parsed = parseMc5dSelfToWorld(lispDraft, world.name);
@@ -290,69 +338,181 @@ export function StudioMc5dCodeDeck({
         </div>
       )}
 
-      {/* C++17 Firmware Header Emitters + Sync to Quadbit */}
+      {/* Editable Bi-Directional C++17 Editor + Legacy C/C++ Reverse-Engineer */}
       {subTab === 'cpp' && (
-        <div className="flex min-h-0 flex-1 flex-col gap-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-1">
             <div className="flex items-center gap-0.5 rounded bg-slate-100 p-0.5 dark:bg-[#0B0F17]">
+              {(
+                [
+                  { id: 'self', label: 'self.hpp' },
+                  { id: 'voxel4d', label: 'voxel4d.hpp' },
+                  { id: 'legacy', label: 'Legacy C++' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setCppKind(opt.id);
+                    setCppSyncResult(null);
+                  }}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
+                    cppKind === opt.id
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1">
+              {isCppDirty && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCppDrafts((prev) => {
+                      const next = { ...prev };
+                      delete next[cppKind];
+                      return next;
+                    })
+                  }
+                  title="Revert edits back to generated source"
+                  className="inline-flex items-center gap-0.5 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  <span>Revert</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setCppKind('self')}
-                className={`rounded px-2 py-0.5 font-mono text-[9.5px] font-semibold ${
-                  cppKind === 'self'
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
+                onClick={() => handleCopy(cppKind, activeCppSource)}
+                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
               >
-                mc5d_self.hpp
-              </button>
-              <button
-                type="button"
-                onClick={() => setCppKind('voxel4d')}
-                className={`rounded px-2 py-0.5 font-mono text-[9.5px] font-semibold ${
-                  cppKind === 'voxel4d'
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                voxel4d.hpp
+                {copiedKey === cppKind ? (
+                  <Check className="h-2.5 w-2.5 text-emerald-500" />
+                ) : (
+                  <Copy className="h-2.5 w-2.5" />
+                )}
+                <span>{copiedKey === cppKind ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                handleCopy(cppKind, cppKind === 'self' ? selfCppHeader : voxelCppHeader)
-              }
-              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-            >
-              {copiedKey === cppKind ? (
-                <Check className="h-3 w-3 text-emerald-500" />
-              ) : (
-                <Copy className="h-3 w-3" />
-              )}
-              <span>{copiedKey === cppKind ? 'Copied' : 'Copy'}</span>
-            </button>
           </div>
 
-          <pre className="min-h-[200px] flex-1 overflow-auto rounded-md border border-slate-200 bg-white p-2 font-mono text-[10px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200">
-            {cppKind === 'self' ? selfCppHeader : voxelCppHeader}
-          </pre>
+          {cppKind === 'legacy' && (
+            <div className="flex items-center gap-1">
+              <select
+                aria-label="Choose legacy C/C++ sample"
+                value={selectedLegacyId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedLegacyId(id);
+                  setCppDrafts((prev) => {
+                    const next = { ...prev };
+                    delete next.legacy;
+                    return next;
+                  });
+                  setCppSyncResult(null);
+                }}
+                className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-[10px] text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+              >
+                {LEGACY_CPP_SAMPLES.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label} ({s.filename})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-          {onSyncToQuadbit && (
+          <div className="min-h-[190px] flex-1 overflow-hidden rounded-md border border-slate-200 dark:border-slate-800">
+            <CodeEditor
+              value={activeCppSource}
+              onChange={(next) =>
+                setCppDrafts((prev) => ({
+                  ...prev,
+                  [cppKind]: next,
+                }))
+              }
+              lang="cpp"
+              variant="dark"
+              intellisense
+              intellisenseSymbols={intellisenseSymbols}
+              ariaLabel={`Edit ${activeCppPath}`}
+              heightClass="h-full min-h-[190px]"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={handleSyncQuadbit}
-              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded border border-sky-500/40 bg-sky-50 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold text-sky-900 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200"
+              onClick={handleSyncCppToStudio}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded bg-emerald-600 px-2.5 py-1.5 font-mono text-[10px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
             >
-              {syncedMsg ? (
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
-              ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {syncedMsg ? `Synced t=${activeT} → 5D→1D` : `Sync t=${activeT} to 5D→1D Lattice`}
-              </span>
+              <ArrowLeftRight className="h-3 w-3" />
+              <span>Sync → Studio 5D</span>
             </button>
+            {onSyncToQuadbit && (
+              <button
+                type="button"
+                onClick={handleSyncQuadbit}
+                className="inline-flex items-center justify-center gap-1 rounded border border-sky-500/40 bg-sky-50 px-2 py-1.5 font-mono text-[10px] font-semibold text-sky-900 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200"
+              >
+                {syncedMsg ? (
+                  <Check className="h-3 w-3 text-emerald-500" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                <span>{syncedMsg ? `t=${activeT} OK` : `5D→1D`}</span>
+              </button>
+            )}
+          </div>
+
+          {cppSyncResult && (
+            <div className="max-h-[140px] shrink-0 overflow-y-auto rounded-md border border-emerald-500/30 bg-emerald-50/70 p-2 font-mono text-[9.5px] dark:border-emerald-500/30 dark:bg-emerald-950/30">
+              <div className="mb-1 flex items-start justify-between gap-2">
+                <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                  {cppSyncResult.summary}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Dismiss migration findings"
+                  onClick={() => setCppSyncResult(null)}
+                  className="shrink-0 text-emerald-700 hover:text-emerald-950 dark:text-emerald-300 dark:hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+              {cppSyncResult.findings.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  {cppSyncResult.findings.slice(0, 6).map((f, idx) => (
+                    <div
+                      key={`${f.line}-${idx}`}
+                      className="rounded border border-slate-200/80 bg-white/80 px-1.5 py-1 text-slate-700 dark:border-slate-800 dark:bg-[#0B0F17]/90 dark:text-slate-300"
+                    >
+                      <div className="flex flex-wrap items-center gap-1 font-semibold">
+                        <span className="text-slate-500">Ln {f.line}</span>
+                        <span
+                          className={
+                            f.severity === 'warning'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : f.severity === 'refactor'
+                                ? 'text-sky-600 dark:text-sky-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                          }
+                        >
+                          {f.severity}
+                        </span>
+                        <span className="text-rose-600 dark:text-rose-400">{f.oldPattern}</span>
+                        <span className="text-slate-400">→</span>
+                        <span className="text-emerald-700 dark:text-emerald-300">{f.newPattern}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}

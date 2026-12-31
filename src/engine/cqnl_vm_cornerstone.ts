@@ -102,7 +102,7 @@ export function createStudioPeerId(): CqnlPeerId {
     (typeof crypto !== 'undefined' && 'getRandomValues' in crypto
       ? crypto.getRandomValues(new Uint32Array(1))[0]
       : (Date.now() & 0xffffffff)) >>> 0;
-  return { node: node || 0x5tud10, epoch: 1 };
+  return { node: node || 0x570d10, epoch: 1 };
 }
 
 export function createCornerstoneState(): Studio5dCornerstoneState {

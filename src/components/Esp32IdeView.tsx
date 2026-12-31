@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   BookOpen,
   Box,
@@ -18,12 +19,15 @@ import {
   Monitor,
   Moon,
   PenTool,
+  Plus,
   Radio,
   RotateCcw,
   Sparkles,
   Sun,
   Terminal,
+  Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_ESP32_CONFIG,
@@ -138,7 +142,6 @@ import {
   type UmlModel,
 } from '../engine/uml_to_scheme';
 import {
-  NAPKIN_PRESETS,
   cloneNapkinDoc,
   compileNapkinToReality,
   type NapkinCompiledReality,
@@ -167,6 +170,14 @@ import {
   buildVoxelWorldFromAiApp,
   type NormalizedAiAppBundle,
 } from '../engine/mc5d_block_modal';
+import {
+  LEGACY_CPP_SAMPLES,
+  hydrateReverseAtoms,
+  mergeReverseEpocPlanet,
+  reverseEngineerCppToStudio5d,
+  type LegacyCppSample,
+  type ReverseEngineeredResult,
+} from '../engine/cpp_reverse_engineer';
 import { compileLispToAsm } from '../engine/lisp';
 import {
   createSeededHwaStore,
@@ -252,6 +263,7 @@ interface Esp32IdeViewProps {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   initialIdeTab?: IdeTab;
+  initialCqnlNetRole?: 'node_a' | 'node_b';
   onNavigate: (tab: Exclude<ActiveTab, 'esp32ide'>) => void;
   onOpenBookChapter?: (chapterId?: string) => void;
   completedGuideLabIds: string[];
@@ -262,7 +274,17 @@ interface Esp32IdeViewProps {
 }
 
 function filePathToLang(path: string): CodeLang {
-  if (path.endsWith('.cpp') || path.endsWith('.h') || path.endsWith('.hpp')) return 'cpp';
+  if (
+    path.endsWith('.cpp') ||
+    path.endsWith('.cc') ||
+    path.endsWith('.cxx') ||
+    path.endsWith('.c') ||
+    path.endsWith('.h') ||
+    path.endsWith('.hpp') ||
+    path.endsWith('.ino')
+  ) {
+    return 'cpp';
+  }
   if (path.endsWith('.lisp')) return 'lisp';
   if (path.endsWith('.asm')) return 'asm';
   if (path.endsWith('.ini') || path.endsWith('.csv')) return 'ini';
@@ -322,6 +344,7 @@ export function Esp32IdeView({
   theme,
   onToggleTheme,
   initialIdeTab = 'studio',
+  initialCqnlNetRole,
   onNavigate,
   onOpenBookChapter,
   completedGuideLabIds,
@@ -356,7 +379,15 @@ export function Esp32IdeView({
   const [calc, setCalc] = useState<CalcState>(INITIAL_CALC);
   const [activeTraceStep, setActiveTraceStep] = useState<number>(3);
   const [selectedFilePath, setSelectedFilePath] = useState<string>('src/main.cpp');
+  const [fileOverrides, setFileOverrides] = useState<Record<string, string>>({});
+  const [customFiles, setCustomFiles] = useState<Array<{ path: string; content: string }>>([]);
+  const [addingCustomFile, setAddingCustomFile] = useState(false);
+  const [newCustomFilePath, setNewCustomFilePath] = useState('src/custom_hook.hpp');
   const [copiedFile, setCopiedFile] = useState(false);
+  const [lastReverseSync, setLastReverseSync] = useState<{
+    filePath: string;
+    result: ReverseEngineeredResult;
+  } | null>(null);
   const [handlers, setHandlers] = useState<QtLispHandler[]>([]);
   const [focusHandlerWidgetId, setFocusHandlerWidgetId] = useState<string | null>(null);
   const [focusHandlerId, setFocusHandlerId] = useState<string | null>(null);
@@ -367,7 +398,7 @@ export function Esp32IdeView({
   const [disk6nf, setDisk6nf] = useState<Datastore6nfDiskState>(() => createDiskFromDataset('empty'));
   const [hwaStore, setHwaStore] = useState<HwaConsStore>(() => createSeededHwaStore(64));
   const [quadbitLattice, setQuadbitLattice] = useState<QuadbitLattice5D>(() =>
-    createQuadbitLattice('mesh_wave', EMPTY_APP_NAME, 0)
+    createQuadbitLattice('vacuum', EMPTY_APP_NAME, 0)
   );
   const [voxelWorld, setVoxelWorld] = useState<VoxelWorld>(() =>
     createVoxelWorld('flat_world')
@@ -375,15 +406,19 @@ export function Esp32IdeView({
   const [epocPlanet, setEpocPlanet] = useState<EpocPlanet>(() =>
     createEpocPlanet('empty', EMPTY_APP_NAME)
   );
-  const [umlModel, setUmlModel] = useState<UmlModel>(() => createUmlPreset('sat_net'));
+  const [umlModel, setUmlModel] = useState<UmlModel>(() => createUmlPreset('empty'));
   const [projectScope, setProjectScope] = useState<EpocPlanetScope>('single');
   const [toasts, setToasts] = useState<ValidationToastItem[]>([]);
   const lastValidationSigRef = useRef<string>('');
   const hadValidationErrRef = useRef<boolean>(false);
   const [activeKitProjectId, setActiveKitProjectId] = useState<string | null>(null);
-  const [napkinDoc, setNapkinDoc] = useState<NapkinSketchDoc>(() =>
-    cloneNapkinDoc(NAPKIN_PRESETS[0].doc)
-  );
+  const [napkinDoc, setNapkinDoc] = useState<NapkinSketchDoc>(() => ({
+    title: EMPTY_APP_NAME,
+    note: '',
+    strokes: [],
+    stamps: [],
+    wires: [],
+  }));
   const [savedProjects, setSavedProjects] = useState<Esp32ProjectSnapshot[]>(() =>
     listSavedProjects()
   );
@@ -928,6 +963,13 @@ export function Esp32IdeView({
     [handleLoadCqnlNetBundle]
   );
 
+  const initialCqnlAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!initialCqnlNetRole || initialCqnlAppliedRef.current) return;
+    initialCqnlAppliedRef.current = true;
+    handleLoadCqnlNetBundle(buildCqnlNetProjectBundle(initialCqnlNetRole), 'studio');
+  }, [initialCqnlNetRole, handleLoadCqnlNetBundle]);
+
   const handleLiveWidgetsMirror = useCallback(
     (next: QtCanvasWidget[]) => {
       const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
@@ -942,7 +984,7 @@ export function Esp32IdeView({
     [wysiwygAppName, config.profile]
   );
 
-  const flashFiles = useMemo(() => {
+  const baseFlashFiles = useMemo(() => {
     const base = buildFlashPackageFiles(config, effectiveLisp, effectiveAsm, uiSpec, liveSummary, qtLayoutCpp, {
       datastoreHeaderCpp,
       datastoreDatasetJson,
@@ -1002,7 +1044,259 @@ export function Esp32IdeView({
     appliedAppName,
   ]);
 
+  const baseFileMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of baseFlashFiles) map.set(f.path, f.content);
+    return map;
+  }, [baseFlashFiles]);
+
+  const customFilePathSet = useMemo(
+    () => new Set(customFiles.map((cf) => cf.path)),
+    [customFiles]
+  );
+
+  const flashFiles = useMemo(() => {
+    const merged = baseFlashFiles.map((f) => {
+      const override = fileOverrides[f.path];
+      return override !== undefined ? { ...f, content: override } : f;
+    });
+    const existing = new Set(merged.map((f) => f.path));
+    for (const cf of customFiles) {
+      if (!existing.has(cf.path)) {
+        merged.push({
+          path: cf.path,
+          content: fileOverrides[cf.path] ?? cf.content,
+        });
+      }
+    }
+    return merged;
+  }, [baseFlashFiles, fileOverrides, customFiles]);
+
+  const editedFileCount = useMemo(() => {
+    let count = customFiles.length;
+    for (const path of Object.keys(fileOverrides)) {
+      if (!customFilePathSet.has(path) && baseFileMap.has(path)) count += 1;
+    }
+    return count;
+  }, [fileOverrides, customFiles.length, customFilePathSet, baseFileMap]);
+
+  const libFileOverrides = useMemo(() => {
+    const prefix = 'lib/ESP32_CQNL_QT/';
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(fileOverrides)) {
+      if (k.startsWith(prefix)) out[k.slice(prefix.length)] = v;
+    }
+    return out;
+  }, [fileOverrides]);
+
+  const cppIntellisenseSymbols = useMemo(() => {
+    const syms = new Set<string>();
+    const clean = (raw: string) => raw.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '');
+    if (appliedAppName) {
+      const appSym = clean(appliedAppName);
+      if (appSym) syms.add(appSym);
+    }
+    for (const w of appliedWidgets) {
+      const id = clean(w.id);
+      if (id) syms.add(`kWidget_${id}`);
+      const label = clean(w.label ?? '');
+      if (label) syms.add(label);
+    }
+    for (const h of handlers) {
+      const fn = clean(h.id || h.event);
+      if (fn) syms.add(`on_${fn}`);
+    }
+    for (const sp of epocPlanet.specialists) {
+      if (sp.entrySymbol) syms.add(sp.entrySymbol);
+    }
+    return Array.from(syms).slice(0, 64);
+  }, [appliedAppName, appliedWidgets, handlers, epocPlanet.specialists]);
+
+  const handleEditPackageFile = useCallback(
+    (path: string, nextContent: string) => {
+      const baseContent = baseFileMap.get(path);
+      setFileOverrides((prev) => {
+        if (baseContent !== undefined && nextContent === baseContent) {
+          if (!(path in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[path];
+          return copy;
+        }
+        return { ...prev, [path]: nextContent };
+      });
+    },
+    [baseFileMap]
+  );
+
+  const handleRevertPackageFile = useCallback((path: string) => {
+    setFileOverrides((prev) => {
+      if (!(path in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[path];
+      return copy;
+    });
+  }, []);
+
+  const handleResetAllFileOverrides = useCallback(() => {
+    setFileOverrides({});
+    setCustomFiles([]);
+  }, []);
+
+  const handleCreateCustomFile = () => {
+    const normalized = newCustomFilePath.trim().replace(/^\/+/, '').replace(/\\/g, '/');
+    if (!normalized) return;
+    const isCpp = filePathToLang(normalized) === 'cpp';
+    const isHeader = normalized.endsWith('.h') || normalized.endsWith('.hpp');
+    const starter = isCpp
+      ? isHeader
+        ? `#pragma once\n\n#include <stdint.h>\n#include "esp32_cqnl_qt.hpp"\n#include "epoc_planet.h"\n\n// Custom C++17 hook — press Ctrl+Space for Qt<T> & CQNL/Ebbe IntelliSense\ninline void custom_hook_step() {\n  \n}\n`
+        : `#include <stdint.h>\n#include "esp32_cqnl_qt.hpp"\n#include "epoc_planet.h"\n\n// Custom C++17 translation unit — press Ctrl+Space for IntelliSense\nvoid custom_unit_init() {\n  \n}\n`
+      : '';
+    if (!baseFileMap.has(normalized) && !customFilePathSet.has(normalized)) {
+      setCustomFiles((prev) => [...prev, { path: normalized, content: starter }]);
+    }
+    setSelectedFilePath(normalized);
+    setAddingCustomFile(false);
+    setNewCustomFilePath('src/custom_hook.hpp');
+  };
+
+  const handleDeleteCustomFile = (path: string) => {
+    setCustomFiles((prev) => prev.filter((cf) => cf.path !== path));
+    setFileOverrides((prev) => {
+      if (!(path in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[path];
+      return copy;
+    });
+    if (selectedFilePath === path) setSelectedFilePath('src/main.cpp');
+  };
+
+  const handleReverseEngineerCpp = useCallback(
+    (filePath: string, source: string): ReverseEngineeredResult => {
+      const result = reverseEngineerCppToStudio5d(filePath, source, {
+        profile: config.profile,
+        fallbackAppName: wysiwygAppName || appliedAppName || 'Reverse App',
+      });
+
+      const targetAppName = result.appName || wysiwygAppName || appliedAppName;
+      const targetProfile = result.profile ?? config.profile;
+
+      if (result.appName) {
+        setWysiwygAppName(result.appName);
+        setAppliedAppName(result.appName);
+        setUiSpec((prev) => ({ ...prev, name: result.appName! }));
+      }
+      if (result.chip && result.chip !== config.chip) {
+        handleChipChange(result.chip);
+      }
+      if (result.profile && result.profile !== config.profile) {
+        handleProfileChange(result.profile);
+      }
+      if (result.ledGpio !== undefined) {
+        const ledPin = result.ledGpio;
+        setConfig((prev) => ({
+          ...prev,
+          pins: { ...prev.pins, led: ledPin },
+        }));
+      }
+      if (result.widgets && result.widgets.length > 0) {
+        const nextWidgets = result.widgets.map((w) => ({ ...w }));
+        const code = generateWysiwygCode(nextWidgets, targetAppName || 'App', targetProfile);
+        setWysiwygWidgets(nextWidgets);
+        setAppliedWidgets(nextWidgets.map((w) => ({ ...w })));
+        setQtLayoutCpp(code.cpp);
+        setCustomOutOverride(null);
+      }
+      if (result.handlers && result.handlers.length > 0) {
+        setHandlers(result.handlers);
+      }
+      if (result.atoms && result.atoms.length > 0) {
+        const incoming = hydrateReverseAtoms(result.atoms, 1);
+        updateDisk((prev) => {
+          const nowIso = new Date().toISOString();
+          if (result.sourceKind === 'main_cpp') {
+            const existingKeys = new Set(
+              prev.atoms.map((a) => `${a.entityType}:${a.entityId}:${a.attr}:${a.value}`)
+            );
+            const nextAtoms = [...prev.atoms];
+            let nextId = prev.nextId;
+            for (const atom of incoming) {
+              const key = `${atom.entityType}:${atom.entityId}:${atom.attr}:${atom.value}`;
+              if (!existingKeys.has(key)) {
+                nextAtoms.push({ ...atom, id: nextId });
+                nextId += 1;
+              }
+            }
+            return {
+              ...prev,
+              atoms: nextAtoms,
+              nextId,
+              currentEpoch: Math.max(prev.currentEpoch, result.atomEpoch ?? prev.currentEpoch),
+              lastWriteIso: nowIso,
+            };
+          }
+          return {
+            activeDatasetId: result.datasetId || prev.activeDatasetId || 'reverse_cpp',
+            partitionBytes: prev.partitionBytes,
+            currentEpoch: result.atomEpoch ?? Math.max(1, prev.currentEpoch),
+            nextId: incoming.length + 1,
+            atoms: incoming,
+            lastWriteIso: nowIso,
+          };
+        });
+      }
+      if (result.epocPlanet && result.epocPlanet.specialists.length > 0) {
+        const incomingEpoc = result.epocPlanet;
+        setEpocPlanet((prev) => mergeReverseEpocPlanet(prev, incomingEpoc));
+        if (incomingEpoc.specialists.length > 1) {
+          setProjectScope('planet');
+        }
+      }
+      if (result.voxelWorld) {
+        setVoxelWorld(result.voxelWorld);
+      }
+      if (result.lispCode) {
+        setLogicMode('lisp');
+        setLispCode(result.lispCode);
+        setCustomOutOverride(null);
+      }
+
+      setFb0Epoch((e) => e + 1);
+      setHandlerFireLog((prev) =>
+        [`[REV ${filePath}] ${result.summary}`, ...prev].slice(0, 24)
+      );
+      setLastReverseSync({ filePath, result });
+      return result;
+    },
+    [appliedAppName, config.chip, config.profile, updateDisk, wysiwygAppName]
+  );
+
+  const handleLoadLegacySample = useCallback(
+    (sample: LegacyCppSample) => {
+      setCustomFiles((prev) => {
+        if (prev.some((cf) => cf.path === sample.filename)) {
+          return prev.map((cf) =>
+            cf.path === sample.filename ? { path: sample.filename, content: sample.code } : cf
+          );
+        }
+        return [...prev, { path: sample.filename, content: sample.code }];
+      });
+      setFileOverrides((prev) => {
+        if (!(sample.filename in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[sample.filename];
+        return copy;
+      });
+      setSelectedFilePath(sample.filename);
+      handleReverseEngineerCpp(sample.filename, sample.code);
+    },
+    [handleReverseEngineerCpp]
+  );
+
   const activeFile = flashFiles.find((f) => f.path === selectedFilePath) ?? flashFiles[0];
+  const isActiveFileCustom = customFilePathSet.has(activeFile.path);
+  const isActiveFileModified = fileOverrides[activeFile.path] !== undefined || isActiveFileCustom;
+  const activeFileLang = filePathToLang(activeFile.path);
   const sramPct = Math.min(100, budget.sramPercent);
 
   const liveScopeTrace = useMemo(
@@ -1400,7 +1694,14 @@ export function Esp32IdeView({
     setAsmCode(emptyBundle.asm);
     setQtLayoutCpp(emptyBundle.cpp);
     setCustomOutOverride(null);
+    setVoxelWorld(createVoxelWorld('flat_world'));
+    setEpocPlanet(createEpocPlanet('empty', EMPTY_APP_NAME));
+    setUmlModel(createUmlPreset('empty'));
+    setQuadbitLattice(createQuadbitLattice('vacuum', EMPTY_APP_NAME, 0));
+    setNapkinDoc({ title: EMPTY_APP_NAME, note: '', strokes: [], stamps: [], wires: [] });
     updateDisk(() => createDiskFromDataset('empty'));
+    setFileOverrides({});
+    setCustomFiles([]);
     setFb0Epoch((e) => e + 1);
     setHandlerFireLog(['Reset to empty () app at BOOT.']);
   };
@@ -1459,6 +1760,8 @@ export function Esp32IdeView({
     activeKitProjectId,
     epocPlanet,
     projectScope,
+    fileOverrides: Object.keys(fileOverrides).length > 0 ? fileOverrides : undefined,
+    customFiles: customFiles.length > 0 ? customFiles : undefined,
   });
 
   const handleSaveProject = (name: string) => {
@@ -1486,6 +1789,8 @@ export function Esp32IdeView({
     setActiveKitProjectId(proj.activeKitProjectId);
     setEpocPlanet(proj.epocPlanet ?? createEpocPlanet('empty', proj.appName));
     setProjectScope(proj.projectScope ?? (proj.epocPlanet && proj.epocPlanet.specialists.length > 1 ? 'planet' : 'single'));
+    setFileOverrides(proj.fileOverrides ? { ...proj.fileOverrides } : {});
+    setCustomFiles(proj.customFiles ? proj.customFiles.map((cf) => ({ ...cf })) : []);
     setCustomOutOverride(null);
     setFb0Epoch((e) => e + 1);
     setHandlerFireLog([`[project] Loaded "${proj.name}".`]);
@@ -1536,9 +1841,13 @@ export function Esp32IdeView({
     setHandlerFireLog([]);
     setVoxelWorld(createVoxelWorld('flat_world'));
     setEpocPlanet(createEpocPlanet('empty', CLEAN_STUDIO_APP_NAME));
-    setQuadbitLattice(createQuadbitLattice('mesh_wave', CLEAN_STUDIO_APP_NAME, 0));
+    setUmlModel(createUmlPreset('empty'));
+    setQuadbitLattice(createQuadbitLattice('vacuum', CLEAN_STUDIO_APP_NAME, 0));
+    setNapkinDoc({ title: CLEAN_STUDIO_APP_NAME, note: '', strokes: [], stamps: [], wires: [] });
     setUiSpec({ ...EMPTY_UI_SPEC, widgets: [] });
     updateDisk(() => createDiskFromDataset('empty'));
+    setFileOverrides({});
+    setCustomFiles([]);
     setFb0Epoch((e) => e + 1);
   };
 
@@ -1730,6 +2039,8 @@ export function Esp32IdeView({
             setQuadbitLattice(nextLattice);
             setFb0Epoch((e) => e + 1);
           }}
+          onReverseEngineerCpp={handleReverseEngineerCpp}
+          cppIntellisenseSymbols={cppIntellisenseSymbols}
         />
         {projectModalTab && (
           <Esp32ProjectModal
@@ -2845,6 +3156,7 @@ export function Esp32IdeView({
             model={umlModel}
             onChangeModel={setUmlModel}
             onMaterializeToStudio={handleMaterializeUml}
+            onBackToStudio={() => setIdeTab('studio')}
           />
         </ScopePanelFrame>
       )}
@@ -2871,6 +3183,13 @@ export function Esp32IdeView({
           appName={appliedAppName}
           widgets={appliedWidgets}
           hwaStore={hwaStore}
+          fileOverrides={libFileOverrides}
+          onEditLibFile={(path, next) => handleEditPackageFile(`lib/ESP32_CQNL_QT/${path}`, next)}
+          onRevertLibFile={(path) => handleRevertPackageFile(`lib/ESP32_CQNL_QT/${path}`)}
+          onSyncToStudio5d={(path, content) =>
+            handleReverseEngineerCpp(`lib/ESP32_CQNL_QT/${path}`, content)
+          }
+          intellisenseSymbols={cppIntellisenseSymbols}
           onSelectChip={handleChipChange}
           onApplyMaxConfig={() => {
             setConfig((prev) => applyMaxCapabilityConfig(prev));
@@ -2887,18 +3206,30 @@ export function Esp32IdeView({
         />
       )}
 
-      {/* TAB 3: Flash Package Explorer + Pure-TS PKZIP Download */}
+      {/* TAB 3: Flash Package Explorer + Direct C/C++ Editor + Pure-TS PKZIP Download */}
       {ideTab === 'package' && (
-        <div className="grid min-w-0 gap-1.5 lg:grid-cols-[248px_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-1.5 lg:grid-cols-[268px_minmax(0,1fr)]">
           <aside className="flex min-w-0 flex-col gap-1.5 rounded-md border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#0F141F]">
             <div className="flex flex-col gap-1.5 border-b border-slate-200 pb-2 dark:border-slate-800">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-1">
                 <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  Flash Bundle ({flashFiles.length} files)
+                  Flash Bundle ({flashFiles.length})
                 </span>
-                <span className="font-mono text-[10px] text-emerald-700 tabular-nums dark:text-emerald-400">
-                  ${bomReport.estimatedTotalUsd.toFixed(0)} est.
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {editedFileCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetAllFileOverrides}
+                      title="Revert all hand-tuned file edits and remove custom files"
+                      className="font-mono text-[10px] font-semibold text-amber-700 hover:underline dark:text-amber-300"
+                    >
+                      {editedFileCount} edited · Reset
+                    </button>
+                  )}
+                  <span className="font-mono text-[10px] text-emerald-700 tabular-nums dark:text-emerald-400">
+                    ${bomReport.estimatedTotalUsd.toFixed(0)}
+                  </span>
+                </div>
               </div>
               <div className="grid grid-cols-4 gap-1">
                 {(
@@ -2926,24 +3257,111 @@ export function Esp32IdeView({
                   );
                 })}
               </div>
+
+              {addingCustomFile ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleCreateCustomFile();
+                  }}
+                  className="flex items-center gap-1 pt-0.5"
+                >
+                  <input
+                    type="text"
+                    value={newCustomFilePath}
+                    onChange={(e) => setNewCustomFilePath(e.target.value)}
+                    aria-label="New package file path"
+                    placeholder="src/custom_hook.hpp"
+                    autoFocus
+                    className="min-w-0 flex-1 rounded border border-sky-400 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-900 focus:outline-none dark:bg-[#0B0F17] dark:text-slate-100"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded bg-sky-600 px-2 py-1 font-mono text-[10px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+                  >
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddingCustomFile(false)}
+                    className="rounded border border-slate-200 px-1.5 py-1 font-mono text-[10px] text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    ×
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAddingCustomFile(true)}
+                  className="inline-flex w-full items-center justify-center gap-1 rounded border border-dashed border-slate-300 bg-slate-50/70 px-2 py-1 font-mono text-[10.5px] font-medium text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:border-sky-500 dark:hover:text-sky-300"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add C/C++ or Source File</span>
+                </button>
+              )}
+
+              <div className="flex flex-col gap-1 pt-1">
+                <span className="font-mono text-[9.5px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Reverse-Engineer Legacy C/C++
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {LEGACY_CPP_SAMPLES.map((sample) => (
+                    <button
+                      key={sample.id}
+                      type="button"
+                      onClick={() => handleLoadLegacySample(sample)}
+                      title={sample.description}
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:border-emerald-500/60 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-200"
+                    >
+                      {sample.id === 'arduino_thermostat'
+                        ? 'Arduino .ino'
+                        : sample.id === 'freertos_dual_core'
+                          ? 'FreeRTOS SMP'
+                          : 'Classic Qt'}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="flex max-h-[420px] flex-col gap-0.5 overflow-y-auto">
               {flashFiles.map((file) => {
                 const active = file.path === activeFile.path;
+                const isCustom = customFilePathSet.has(file.path);
+                const isModified = fileOverrides[file.path] !== undefined || isCustom;
                 return (
-                  <button
-                    key={file.path}
-                    type="button"
-                    onClick={() => setSelectedFilePath(file.path)}
-                    className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-left font-mono text-xs transition-colors ${
-                      active
-                        ? 'bg-sky-50 font-semibold text-sky-900 dark:bg-sky-500/15 dark:text-sky-200'
-                        : 'text-slate-600 hover:bg-slate-50 dark:text-slate-400 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <FileCode2 className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{file.path}</span>
-                  </button>
+                  <div key={file.path} className="group flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFilePath(file.path)}
+                      className={`flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left font-mono text-[11px] transition-colors ${
+                        active
+                          ? 'bg-sky-50 font-semibold text-sky-900 dark:bg-sky-500/15 dark:text-sky-200'
+                          : 'text-slate-600 hover:bg-slate-50 dark:text-slate-400 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{file.path}</span>
+                      </span>
+                      {isModified && (
+                        <span
+                          title={isCustom ? 'Custom file (included in ZIP)' : 'Hand-tuned override (included in ZIP)'}
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${isCustom ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                        />
+                      )}
+                    </button>
+                    {isCustom && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomFile(file.path)}
+                        aria-label={`Remove ${file.path}`}
+                        title={`Remove ${file.path}`}
+                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -2954,7 +3372,7 @@ export function Esp32IdeView({
               className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Download Full .zip</span>
+              <span>Download Full .zip{editedFileCount > 0 ? ` (${editedFileCount} edited)` : ''}</span>
             </button>
           </aside>
 
@@ -2964,11 +3382,45 @@ export function Esp32IdeView({
                 <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
                   {activeFile.path}
                 </span>
+                {isActiveFileModified && (
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                      isActiveFileCustom
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                    }`}
+                  >
+                    {isActiveFileCustom ? 'Custom' : 'Edited'}
+                  </span>
+                )}
                 <span className="font-mono text-[11px] text-emerald-700 tabular-nums dark:text-emerald-400">
-                  Live · {liveSummary.appName} · {liveSummary.asmLines.length} ops · CRC {liveSummary.checksumHex.slice(2, 8)}
+                  {activeFileLang === 'cpp'
+                    ? 'Editable C/C++ · Ctrl+Space IntelliSense'
+                    : `Live · ${liveSummary.appName} · ${liveSummary.asmLines.length} ops · CRC ${liveSummary.checksumHex.slice(2, 8)}`}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {activeFileLang === 'cpp' && (
+                  <button
+                    type="button"
+                    onClick={() => handleReverseEngineerCpp(activeFile.path, activeFile.content)}
+                    title="Parse this C/C++ file back into Studio 5D widgets, FSM handlers, 6NF atoms, EPOC specialists, Lisp, and voxels"
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <span>Sync → Studio 5D</span>
+                  </button>
+                )}
+                {fileOverrides[activeFile.path] !== undefined && !isActiveFileCustom && (
+                  <button
+                    type="button"
+                    onClick={() => handleRevertPackageFile(activeFile.path)}
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Revert</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCopyFile}
@@ -2987,11 +3439,83 @@ export function Esp32IdeView({
                 </button>
               </div>
             </div>
-            <CodeHighlight
-              code={activeFile.content}
-              lang={filePathToLang(activeFile.path)}
-              className="min-h-[420px] flex-1 p-4"
+            <CodeEditor
+              value={activeFile.content}
+              onChange={(next) => handleEditPackageFile(activeFile.path, next)}
+              lang={activeFileLang}
+              variant="dark"
+              intellisense={activeFileLang === 'cpp'}
+              intellisenseSymbols={cppIntellisenseSymbols}
+              ariaLabel={`Edit package file ${activeFile.path}`}
+              heightClass={lastReverseSync ? 'h-[390px] min-h-[300px] flex-1' : 'h-[520px] min-h-[420px] flex-1'}
             />
+            {lastReverseSync && (
+              <div className="border-t border-emerald-500/30 bg-emerald-50/70 px-4 py-2.5 dark:bg-emerald-950/30">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                    <span className="font-bold text-emerald-900 dark:text-emerald-200">
+                      Synced {lastReverseSync.filePath}
+                    </span>
+                    <span className="text-emerald-800 dark:text-emerald-300">
+                      {lastReverseSync.result.summary}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIdeTab('studio')}
+                      className="inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-1 font-mono text-[10.5px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+                    >
+                      <span>Open Studio 5D</span>
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Dismiss migration findings"
+                      onClick={() => setLastReverseSync(null)}
+                      className="rounded p-1 text-emerald-800 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                {lastReverseSync.result.findings.length > 0 && (
+                  <div className="flex max-h-[128px] flex-col gap-1 overflow-y-auto pr-1 font-mono text-[10.5px]">
+                    {lastReverseSync.result.findings.map((f, idx) => (
+                      <div
+                        key={`${f.line}-${idx}`}
+                        className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 rounded border border-slate-200/80 bg-white/85 px-2.5 py-1 dark:border-slate-800 dark:bg-[#0B0F17]/90"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-slate-500 tabular-nums">Ln {f.line}</span>
+                          <span
+                            className={`rounded px-1 py-0.5 text-[9px] font-semibold uppercase ${
+                              f.severity === 'warning'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                                : f.severity === 'refactor'
+                                  ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300'
+                                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                            }`}
+                          >
+                            {f.severity}
+                          </span>
+                          <span className="font-semibold text-rose-700 dark:text-rose-400">
+                            {f.oldPattern}
+                          </span>
+                          <span className="text-slate-400">→</span>
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                            {f.newPattern}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-slate-600 dark:text-slate-400">
+                          {f.message}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         </div>
       )}

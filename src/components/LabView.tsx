@@ -25,7 +25,6 @@ import { ConsHeapGraph } from './ConsHeapGraph';
 import { CqnlSimulatorPanel } from './CqnlSimulatorPanel';
 import { Esp32ChallengePanel } from './Esp32ChallengePanel';
 import { HwaQtGuidePanel } from './HwaQtGuidePanel';
-import { TextbookPanel } from './TextbookPanel';
 import { UiHwaBuilderPanel } from './UiHwaBuilderPanel';
 
 interface LabViewProps {
@@ -33,10 +32,7 @@ interface LabViewProps {
   onToggleTheme: () => void;
   completedLessonIds: string[];
   onCompleteLesson: (lessonId: string) => void;
-  completedChapterIds: string[];
-  onToggleChapterRead: (chapterId: string) => void;
   onLoadInWorkbench: (code: string, mode: 'lisp' | 'asm') => void;
-  onOpenBook?: () => void;
 }
 
 const TRACK_LABELS: Record<LabLesson['track'], string> = {
@@ -56,12 +52,9 @@ export function LabView({
   onToggleTheme,
   completedLessonIds,
   onCompleteLesson,
-  completedChapterIds,
-  onToggleChapterRead,
   onLoadInWorkbench,
-  onOpenBook,
 }: LabViewProps) {
-  const [subTab, setSubTab] = useState<'lessons' | 'hwa' | 'builder' | 'textbook' | 'sandbox' | 'cqnl' | 'esp32'>('lessons');
+  const [subTab, setSubTab] = useState<'lessons' | 'hwa' | 'builder' | 'sandbox' | 'cqnl' | 'esp32'>('lessons');
   const [builderPreset, setBuilderPreset] = useState<string>('calculator');
   const [activeLessonId, setActiveLessonId] = useState<string>(LAB_LESSONS[0].id);
   const [drafts, setDrafts] = useState<Record<string, string>>(() =>
@@ -192,21 +185,6 @@ export function LabView({
 
         <button
           type="button"
-          onClick={() => setSubTab('textbook')}
-          className={`relative whitespace-nowrap pb-2.5 text-[13px] font-medium transition-colors sm:text-sm ${
-            subTab === 'textbook'
-              ? 'text-slate-900 dark:text-slate-50'
-              : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-          }`}
-        >
-          Textbook
-          {subTab === 'textbook' && (
-            <span className="absolute inset-x-0 -bottom-px h-[2px] bg-blue-600 dark:bg-blue-400" />
-          )}
-        </button>
-
-        <button
-          type="button"
           onClick={() => setSubTab('sandbox')}
           className={`relative whitespace-nowrap pb-2.5 text-[13px] font-medium transition-colors sm:text-sm ${
             subTab === 'sandbox'
@@ -259,37 +237,6 @@ export function LabView({
           initialPresetId={builderPreset}
           onLoadInWorkbench={onLoadInWorkbench}
         />
-      ) : subTab === 'textbook' ? (
-        <div className="space-y-3">
-          {onOpenBook && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs dark:border-sky-500/30 dark:bg-sky-500/10">
-              <span className="text-slate-700 dark:text-slate-200">
-                Looking for all 16 chapters covering HWA Edit, 5D Tensor, 56 Qt&lt;T&gt;, Virtual Handlers, and 6NF?
-              </span>
-              <button
-                type="button"
-                onClick={onOpenBook}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-sky-600 px-2.5 py-1 font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
-              >
-                <span>Open Full Book</span>
-                <ArrowRight className="h-3 w-3" />
-              </button>
-            </div>
-          )}
-          <TextbookPanel
-            completedChapterIds={completedChapterIds}
-            onToggleChapterRead={onToggleChapterRead}
-            onOpenLesson={(lessonId) => {
-              selectLesson(lessonId);
-              setSubTab('lessons');
-            }}
-            onOpenUiBuilder={(presetId) => {
-              setBuilderPreset(presetId);
-              setSubTab('builder');
-            }}
-            onLoadInWorkbench={onLoadInWorkbench}
-          />
-        </div>
       ) : subTab === 'hwa' ? (
         <HwaQtGuidePanel
           onStartLesson09={() => {

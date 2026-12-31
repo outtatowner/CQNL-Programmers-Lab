@@ -50,6 +50,7 @@ export default function App() {
     return ide && valid.includes(ide) ? ide : 'studio';
   });
   const [ideMountKey, setIdeMountKey] = useState<number>(0);
+  const [ideCqnlNetRole, setIdeCqnlNetRole] = useState<'node_a' | 'node_b' | undefined>(undefined);
   const [bookChapterId, setBookChapterId] = useState<string | undefined>(undefined);
   const [activeExampleId, setActiveExampleId] = useState<string>(saved.activeExampleId ?? DEFAULT_EXAMPLE.id);
   const [mode, setMode] = useState<'lisp' | 'asm'>(saved.mode === 'asm' ? 'asm' : DEFAULT_EXAMPLE.mode);
@@ -132,7 +133,20 @@ export default function App() {
   }, []);
 
   const handleOpenIdeAtTab = useCallback((tab: IdeTab) => {
+    setIdeCqnlNetRole(undefined);
     setIdeInitialTab(tab);
+    setIdeMountKey((k) => k + 1);
+    setActiveTab('esp32ide');
+  }, []);
+
+  const handleLoadCqnlNetFromBook = useCallback((mode: 'node_a' | 'node_b' | 'workbench') => {
+    if (mode === 'workbench') {
+      setIdeCqnlNetRole(undefined);
+      setIdeInitialTab('cqnlnet');
+    } else {
+      setIdeCqnlNetRole(mode);
+      setIdeInitialTab('studio');
+    }
     setIdeMountKey((k) => k + 1);
     setActiveTab('esp32ide');
   }, []);
@@ -388,6 +402,7 @@ export default function App() {
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           initialIdeTab={ideInitialTab}
+          initialCqnlNetRole={ideCqnlNetRole}
           onNavigate={(tab) => setActiveTab(tab)}
           onOpenBookChapter={handleOpenBookChapter}
           completedGuideLabIds={completedGuideLabIds}
@@ -565,6 +580,7 @@ export default function App() {
           initialChapterId={bookChapterId}
           onToggleChapterRead={handleToggleChapterRead}
           onOpenIdeAtTab={handleOpenIdeAtTab}
+          onLoadCqnlNetPreset={handleLoadCqnlNetFromBook}
           onOpenWorkbench={handleLoadInWorkbench}
           onOpenLab={() => setActiveTab('lab')}
           onOpenFb0={() => setActiveTab('fb0')}
@@ -578,10 +594,7 @@ export default function App() {
             onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
             completedLessonIds={completedLessonIds}
             onCompleteLesson={handleCompleteLesson}
-            completedChapterIds={completedChapterIds}
-            onToggleChapterRead={handleToggleChapterRead}
             onLoadInWorkbench={handleLoadInWorkbench}
-            onOpenBook={() => setActiveTab('book')}
           />
         </main>
       )}

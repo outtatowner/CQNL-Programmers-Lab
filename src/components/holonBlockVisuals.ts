@@ -1,6 +1,16 @@
 import * as THREE from 'three';
+import {
+  buildBlockSexprLines,
+  resolveBlockFaceMode,
+  type BlockFaceMode,
+} from '../engine/block_morph';
 import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
-import type { HolonBlockMeta, HolonMorphShape } from '../engine/voxel_world';
+import {
+  VOXEL_PALETTE,
+  type HolonBlockMeta,
+  type HolonMorphShape,
+  type VoxelBlockId,
+} from '../engine/voxel_world';
 
 /**
  * Shared procedural geometry pool for bounded holon morph shapes.
@@ -165,50 +175,77 @@ function drawRoundedBox(
   ctx.closePath();
 }
 
-export function makeHolonSelfStateTexture(
-  meta: HolonBlockMeta,
-  maxAniso: number,
-  linkedWidget?: QtCanvasWidget
-): THREE.CanvasTexture {
+export interface BlockFrontFaceOptions {
+  blockId: VoxelBlockId;
+  holon?: HolonBlockMeta;
+  linkedWidget?: QtCanvasWidget;
+  faceMode?: BlockFaceMode;
+  epochT?: number;
+  coordTag?: string;
+  lispSnippet?: string;
+  asmSnippet?: string;
+  atomSummary?: string;
+  appName?: string;
+  buttonPressed?: boolean;
+}
+
+/**
+ * Paint a crisp high-resolution front face describing either:
+ *   - Code blocks (`()`, Lisp, ASM, 6NF, T*): schematic `()` S-expression tree + code snippet
+ *   - Qt<T> widgets: live interactive-looking control (beveled push button, LCD, slider, dial, checkbox, LED)
+ *   - Sensor blocks: live numeric readout + oscilloscope waveform sparkline
+ *
+ * Works at ANY canvas resolution (256×256 for 3D textures, 512×512 for the Block Modal preview).
+ */
+export function paintBlockFrontFace(
+  canvas: HTMLCanvasElement,
+  opts: BlockFrontFaceOptions
+): void {
   const S = 256;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
-  const st = meta.selfState;
-  const accent = st.accentHex || meta.accentHex || '#0EA5E9';
+  const scale = canvas.width / S;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
-  const bgByGroup: Record<HolonBlockMeta['group'], string> = {
-    sensor: '#061A24',
-    ui: '#0B1629',
-    lisp: '#1D1107',
-  };
-  const groupTag: Record<HolonBlockMeta['group'], string> = {
-    sensor: 'SENSOR',
-    ui: 'Qt<T>',
-    lisp: 'LISP',
-  };
-  const statusColor: Record<typeof st.status, string> = {
-    NOMINAL: '#34D399',
-    CHANGED: '#38BDF8',
-    CLAMPED: '#FBBF24',
-    ALERT: '#FB7185',
+  ctx.save();
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+
+  const palette = VOXEL_PALETTE[opts.blockId] ?? VOXEL_PALETTE[1];
+  const holon = opts.holon;
+  const st = holon?.selfState;
+  const accent = st?.accentHex || holon?.accentHex || palette.colorHex || '#0EA5E9';
+  const mode = resolveBlockFaceMode(opts.blockId, holon, opts.linkedWidget, opts.faceMode);
+
+  const bgByMode: Record<typeof mode, string> = {
+    sensor_live: '#061A24',
+    widget_live: '#0B1629',
+    code_sexpr: opts.blockId === 4 ? '#0E1028' : opts.blockId === 5 ? '#200A14' : opts.blockId === 6 ? '#051F19' : opts.blockId === 3 ? '#1D1107' : '#0F172A',
   };
 
-  const liveValue = linkedWidget?.value || st.lastOutput || st.value || '()';
-  const liveLabel = linkedWidget?.label || st.holonName;
-  const qtClass = linkedWidget?.qtClass || meta.linkedQtClass || '';
-  const unit = linkedWidget?.unit || '';
-  const pinStr = linkedWidget?.pins?.length ? `GPIO ${linkedWidget.pins.join(',')}` : '';
+  const statusText = st?.status ?? (opts.blockId === 6 ? 'SEALED' : 'LIVE');
+  const statusColor =
+    statusText === 'ALERT'
+      ? '#FB7185'
+      : statusText === 'CLAMPED'
+        ? '#FBBF24'
+        : statusText === 'CHANGED'
+          ? '#38BDF8'
+          : '#34D399';
+
+  const liveValue = opts.linkedWidget?.value || st?.lastOutput || st?.value || '()';
+  const liveLabel = opts.linkedWidget?.label || st?.holonName || opts.appName || palette.name;
+  const qtClass = opts.linkedWidget?.qtClass || holon?.linkedQtClass || '';
+  const unit = opts.linkedWidget?.unit || '';
+  const pinStr = opts.linkedWidget?.pins?.length ? `GPIO ${opts.linkedWidget.pins.join(',')}` : '';
   const ratio = parseNumericRatio(liveValue, 0.58);
-  const seed = parseInt(st.signature.replace(/[^0-9A-Fa-f]/g, ''), 16) || 0x5a5a;
+  const seedStr = st?.signature || `${opts.blockId}:${opts.epochT ?? 0}:${opts.coordTag ?? ''}`;
+  const seed = parseInt(seedStr.replace(/[^0-9A-Fa-f]/g, ''), 16) || 0x5a5a;
 
   // Base face
-  ctx.fillStyle = bgByGroup[meta.group] ?? '#0F172A';
+  ctx.fillStyle = bgByMode[mode];
   ctx.fillRect(0, 0, S, S);
 
-  // Subtle corner grid for crisp instrument look
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+  // Subtle instrument grid
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.09)';
   ctx.lineWidth = 1;
   for (let gx = 32; gx < S; gx += 32) {
     ctx.beginPath();
@@ -237,53 +274,51 @@ export function makeHolonSelfStateTexture(
   const nameClip = liveLabel.length > 14 ? `${liveLabel.slice(0, 13)}…` : liveLabel;
   ctx.fillText(nameClip, 20, 32);
 
-  // Status + class/pin strip
-  ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+  // Sub-header strip (class/kind + status)
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.90)';
   ctx.fillRect(12, 54, S - 24, 24);
   ctx.fillStyle = '#CBD5E1';
   ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-  ctx.fillText(
-    `${qtClass || groupTag[meta.group]}${pinStr ? ` · ${pinStr}` : ''}`.slice(0, 24),
-    20,
-    66
-  );
-  ctx.fillStyle = statusColor[st.status];
+  const leftTag =
+    mode === 'code_sexpr'
+      ? `() · ${palette.short}${opts.coordTag ? ` · ${opts.coordTag}` : ''}`
+      : `${qtClass || (mode === 'sensor_live' ? 'SENSOR' : 'Qt<T>')}${pinStr ? ` · ${pinStr}` : ''}`;
+  ctx.fillText(leftTag.slice(0, 24), 20, 66);
+  ctx.fillStyle = statusColor;
   ctx.textAlign = 'right';
-  ctx.fillText(st.status, S - 20, 66);
+  ctx.fillText(statusText, S - 20, 66);
   ctx.textAlign = 'left';
 
-  // Live Preview Card Body (x:18..238, y:86..204)
+  // Main body frame
   drawRoundedBox(ctx, 16, 86, S - 32, 118, 10);
   ctx.fillStyle = '#020617';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.34)';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  if (meta.group === 'sensor' || qtClass.includes('Sensor') || qtClass.includes('Potentiometer')) {
-    // Live Sensor Preview Card: sparkline waveform + numeric readout + status bar
+  if (mode === 'sensor_live' || qtClass.includes('Sensor') || qtClass.includes('Potentiometer')) {
+    // Live Sensor Preview Card: sparkline waveform + numeric readout
     ctx.fillStyle = '#94A3B8';
     ctx.font = '700 10px "JetBrains Mono", ui-monospace, monospace';
     ctx.fillText('LIVE SENSOR', 28, 102);
-    ctx.fillStyle = statusColor[st.status];
+    ctx.fillStyle = statusColor;
     ctx.beginPath();
     ctx.arc(S - 32, 102, 5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Big live readout
     const dispVal = `${liveValue}${unit && !String(liveValue).includes(unit) ? unit : ''}`.slice(0, 9);
     ctx.fillStyle = '#F8FAFC';
     ctx.font = '800 30px "JetBrains Mono", ui-monospace, monospace';
     ctx.fillText(dispVal, 28, 130);
 
-    // Live oscilloscope sparkline strip
     drawRoundedBox(ctx, 26, 150, S - 52, 42, 6);
     ctx.fillStyle = 'rgba(14, 165, 233, 0.08)';
     ctx.fill();
     ctx.strokeStyle = accent;
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    const pts = 20;
+    const pts = 22;
     for (let i = 0; i < pts; i += 1) {
       const px = 30 + (i / (pts - 1)) * (S - 60);
       const wave = Math.sin(i * 0.65 + (seed & 0xff) * 0.1 + ratio * 4) * 10 + Math.cos(i * 1.1) * 4;
@@ -292,27 +327,57 @@ export function makeHolonSelfStateTexture(
       else ctx.lineTo(px, py);
     }
     ctx.stroke();
-  } else if (qtClass === 'QPushButton' || qtClass === 'QToolButton' || qtClass === 'QHardwareButton') {
-    // Tactile Qt<T> Button Preview
-    drawRoundedBox(ctx, 30, 108, S - 60, 62, 12);
-    const btnGrad = ctx.createLinearGradient(0, 108, 0, 170);
-    btnGrad.addColorStop(0, accent);
-    btnGrad.addColorStop(1, '#0369A1');
+  } else if (
+    mode === 'widget_live' &&
+    (qtClass === 'QPushButton' || qtClass === 'QToolButton' || qtClass === 'QHardwareButton')
+  ) {
+    // Tactile beveled 3D Qt<T> Push Button front face
+    const pressOffset = opts.buttonPressed ? 4 : 0;
+    // Recessed bezel shadow
+    drawRoundedBox(ctx, 26, 104, S - 52, 72, 14);
+    ctx.fillStyle = '#0F172A';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Button bottom skirt (gives 3D depth)
+    drawRoundedBox(ctx, 32, 114, S - 64, 56, 12);
+    ctx.fillStyle = opts.buttonPressed ? '#082F49' : '#0369A1';
+    ctx.fill();
+
+    // Raised tactile keycap
+    drawRoundedBox(ctx, 32, 108 + pressOffset, S - 64, 54, 12);
+    const btnGrad = ctx.createLinearGradient(0, 108 + pressOffset, 0, 162 + pressOffset);
+    btnGrad.addColorStop(0, opts.buttonPressed ? '#7DD3FC' : accent);
+    btnGrad.addColorStop(1, '#0284C7');
     ctx.fillStyle = btnGrad;
     ctx.fill();
     ctx.strokeStyle = '#E0F2FE';
     ctx.lineWidth = 2.5;
     ctx.stroke();
+
+    // Specular highlight bar
+    drawRoundedBox(ctx, 44, 114 + pressOffset, S - 88, 10, 5);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.26)';
+    ctx.fill();
+
     ctx.fillStyle = '#020617';
-    ctx.font = '800 22px "DM Sans", system-ui, sans-serif';
+    ctx.font = '800 20px "DM Sans", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(liveLabel.slice(0, 12), S / 2, 140);
+    ctx.fillText(liveLabel.slice(0, 12), S / 2, 138 + pressOffset);
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
-    ctx.fillText((linkedWidget?.action || st.value || 'onClick()').slice(0, 26), 28, 188);
-  } else if (qtClass === 'QSlider' || qtClass === 'QProgressBar') {
-    // Track + active bar + thumb
+
+    ctx.fillStyle = opts.buttonPressed ? '#34D399' : '#94A3B8';
+    ctx.font = '700 10.5px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText(
+      opts.buttonPressed
+        ? 'PRESSED · onClick()'
+        : (opts.linkedWidget?.action || holon?.onChangeExpr || 'onClick()').slice(0, 26),
+      28,
+      190
+    );
+  } else if (mode === 'widget_live' && (qtClass === 'QSlider' || qtClass === 'QProgressBar')) {
     ctx.fillStyle = '#CBD5E1';
     ctx.font = '700 12px "JetBrains Mono", ui-monospace, monospace';
     ctx.fillText(qtClass === 'QSlider' ? 'SLIDER' : 'PROGRESS', 28, 108);
@@ -340,8 +405,7 @@ export function makeHolonSelfStateTexture(
     ctx.fillStyle = '#94A3B8';
     ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
     ctx.fillText(`val: ${liveValue}`.slice(0, 22), 28, 182);
-  } else if (qtClass === 'QDial' || qtClass === 'QServoGauge') {
-    // Rotary dial gauge
+  } else if (mode === 'widget_live' && (qtClass === 'QDial' || qtClass === 'QServoGauge')) {
     const cx = S / 2;
     const cy = 144;
     const r = 38;
@@ -367,8 +431,8 @@ export function makeHolonSelfStateTexture(
     ctx.textAlign = 'center';
     ctx.fillText(String(liveValue).slice(0, 8), cx, 194);
     ctx.textAlign = 'left';
-  } else if (qtClass === 'QCheckBox' || qtClass === 'QRadioButton') {
-    const checked = /^(1|true|on|yes|active)$/i.test(String(liveValue).trim());
+  } else if (mode === 'widget_live' && (qtClass === 'QCheckBox' || qtClass === 'QRadioButton')) {
+    const checked = /^(1|true|on|yes|active|high)$/i.test(String(liveValue).trim());
     const bx = 34;
     const by = 122;
     if (qtClass === 'QRadioButton') {
@@ -408,8 +472,33 @@ export function makeHolonSelfStateTexture(
     ctx.fillStyle = checked ? '#34D399' : '#94A3B8';
     ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
     ctx.fillText(checked ? 'STATE: ON' : 'STATE: OFF', bx + 50, by + 38);
-  } else if (meta.group === 'ui' || qtClass === 'QLCDNumber' || qtClass === 'QLineEdit') {
-    // Crisp dark LCD / readout preview bezel
+  } else if (mode === 'widget_live' && qtClass === 'QStatusLed') {
+    const lit = /^(1|true|on|yes|active|high)$/i.test(String(liveValue).trim());
+    const cx = S / 2;
+    const cy = 136;
+    if (lit) {
+      const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 46);
+      glow.addColorStop(0, `${accent}AA`);
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 46, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+    ctx.fillStyle = lit ? accent : '#1E293B';
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = lit ? '#34D399' : '#94A3B8';
+    ctx.font = '800 13px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(lit ? 'HIGH · ON' : 'LOW · OFF', cx, 184);
+    ctx.textAlign = 'left';
+  } else if (mode === 'widget_live') {
+    // Crisp dark LCD / readout preview bezel for QLCDNumber / QLineEdit / QLabel / Qt<T>
     drawRoundedBox(ctx, 26, 102, S - 52, 58, 6);
     ctx.fillStyle = '#052E16';
     ctx.fill();
@@ -417,40 +506,97 @@ export function makeHolonSelfStateTexture(
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.fillStyle = '#6EE7B7';
-    ctx.font = '800 32px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = '800 30px "JetBrains Mono", ui-monospace, monospace';
     ctx.textAlign = 'right';
     ctx.fillText(String(liveValue).slice(0, 9), S - 36, 132);
     ctx.textAlign = 'left';
     ctx.fillStyle = '#CBD5E1';
-    ctx.font = '600 12px "DM Sans", system-ui, sans-serif';
-    const purposeLines = wrapLines(ctx, st.purpose, S - 56, 1);
-    ctx.fillText(purposeLines[0] || qtClass || 'Qt<T> Control', 28, 182);
+    ctx.font = '600 11.5px "DM Sans", system-ui, sans-serif';
+    const purposeLines = wrapLines(ctx, st?.purpose || qtClass || 'Qt<T> Control', S - 56, 1);
+    ctx.fillText(purposeLines[0] || 'Qt<T> Control', 28, 182);
   } else {
-    // Lisp / handler logic card
-    ctx.fillStyle = '#FBBF24';
-    ctx.font = '700 10px "JetBrains Mono", ui-monospace, monospace';
-    ctx.fillText(`(. lisp)  #${st.onChangeCount}`, 28, 104);
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = '800 22px "JetBrains Mono", ui-monospace, monospace';
-    ctx.fillText(String(liveValue).slice(0, 12), 28, 134);
-    ctx.fillStyle = '#CBD5E1';
-    ctx.font = '600 12px "JetBrains Mono", ui-monospace, monospace';
-    ctx.fillText((meta.onChangeExpr || '(emit 0)').slice(0, 24), 28, 168);
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '500 11px "DM Sans", system-ui, sans-serif';
-    const pl = wrapLines(ctx, st.purpose, S - 56, 1);
-    ctx.fillText(pl[0] || '', 28, 190);
+    // CODE BLOCKS: Front face describing the `()` S-expression tree & logic
+    const sexpr = buildBlockSexprLines(opts.blockId, {
+      label: liveLabel,
+      lispSnippet: opts.lispSnippet || holon?.onChangeExpr,
+      asmSnippet: opts.asmSnippet,
+      atomSummary: opts.atomSummary,
+      epochT: opts.epochT,
+      coordTag: opts.coordTag,
+    });
+
+    // Mini `()` cons-tree glyph in top-right corner of the card
+    const tx = 202;
+    const ty = 114;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx - 16, ty + 20);
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx + 16, ty + 20);
+    ctx.stroke();
+    [
+      [tx, ty, accent],
+      [tx - 16, ty + 20, '#38BDF8'],
+      [tx + 16, ty + 20, '#34D399'],
+    ].forEach(([nx, ny, col]) => {
+      ctx.beginPath();
+      ctx.arc(nx as number, ny as number, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = col as string;
+      ctx.fill();
+    });
+
+    ctx.fillStyle = accent;
+    ctx.font = '800 12px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText(sexpr.headline.slice(0, 18), 26, 108);
+
+    // Indented S-expression code lines
+    ctx.font = '600 11.5px "JetBrains Mono", ui-monospace, monospace';
+    sexpr.lines.slice(0, 4).forEach((ln, idx) => {
+      ctx.fillStyle = idx === 0 ? '#E2E8F0' : idx === 1 ? '#FDE68A' : '#94A3B8';
+      ctx.fillText(ln.slice(0, 26), 26, 132 + idx * 17);
+    });
   }
 
   // Bottom deterministic signature & change footer
   ctx.fillStyle = '#94A3B8';
   ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-  const prevClip = st.prevValue.length > 7 ? `${st.prevValue.slice(0, 6)}…` : st.prevValue;
-  ctx.fillText(`${prevClip}→${String(liveValue).slice(0, 7)}`, 20, 224);
+  if (mode === 'code_sexpr') {
+    ctx.fillText(`${palette.short} · q${palette.quadbit.toString(2).padStart(2, '0')}`, 20, 224);
+  } else {
+    const prevClip = (st?.prevValue ?? '()').slice(0, 6);
+    ctx.fillText(`${prevClip}→${String(liveValue).slice(0, 7)}`, 20, 224);
+  }
   ctx.textAlign = 'right';
   ctx.fillStyle = accent;
-  ctx.fillText(st.signature, S - 20, 224);
+  ctx.fillText(st?.signature || `0x${(seed & 0xffff).toString(16).toUpperCase().padStart(4, '0')}`, S - 20, 224);
   ctx.textAlign = 'left';
+
+  ctx.restore();
+}
+
+export function makeHolonSelfStateTexture(
+  meta: HolonBlockMeta,
+  maxAniso: number,
+  linkedWidget?: QtCanvasWidget,
+  extra?: Partial<BlockFrontFaceOptions>
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  paintBlockFrontFace(c, {
+    blockId: extra?.blockId ?? (meta.group === 'ui' || meta.group === 'sensor' ? 2 : 3),
+    holon: meta,
+    linkedWidget,
+    faceMode: extra?.faceMode,
+    epochT: extra?.epochT,
+    coordTag: extra?.coordTag,
+    lispSnippet: extra?.lispSnippet,
+    asmSnippet: extra?.asmSnippet,
+    atomSummary: extra?.atomSummary,
+    appName: extra?.appName,
+  });
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -608,6 +754,35 @@ export function buildHolonMorphGroup(
     core.position.set(0, 0.06, 0.14);
     core.scale.set(0.76, 0.76, 1);
     addOwned(core, true);
+  }
+
+  // Tactile 3D bezel accents for morphed Qt<T> push buttons and sensors (strictly inside [-0.47, 0.47]^3)
+  const qtClass = meta.linkedQtClass || '';
+  if (qtClass === 'QPushButton' || qtClass === 'QToolButton' || qtClass === 'QHardwareButton') {
+    const capGeo = new THREE.BoxGeometry(0.46, 0.16, 0.08);
+    const capMat = new THREE.MeshStandardMaterial({
+      color: accent,
+      emissive: accent,
+      emissiveIntensity: 0.35,
+      roughness: 0.22,
+      metalness: 0.42,
+    });
+    const cap = new THREE.Mesh(capGeo, capMat);
+    cap.position.set(0, -0.02, 0.42);
+    cap.castShadow = castShadow;
+    cap.userData = { ownsGeo: true, ownsMat: true };
+    group.add(cap);
+  } else if (meta.group === 'sensor' || qtClass.includes('Sensor') || qtClass.includes('Potentiometer')) {
+    const bezelGeo = new THREE.TorusGeometry(0.14, 0.028, 10, 20);
+    const bezelMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.22,
+      metalness: 0.85,
+    });
+    const bezel = new THREE.Mesh(bezelGeo, bezelMat);
+    bezel.position.set(0, 0.30, 0.30);
+    bezel.userData = { ownsGeo: true, ownsMat: true };
+    group.add(bezel);
   }
 
   // Always add an invisible bounded hit proxy for consistent raycasting / face-normal placement
