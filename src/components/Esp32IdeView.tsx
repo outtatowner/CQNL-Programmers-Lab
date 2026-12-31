@@ -2396,6 +2396,7 @@ export function Esp32IdeView({
           }}
           onApplyAiApp={handleApplyAiApp}
           specDoc={specDoc}
+          umlModel={umlModel}
           onOpenSpecPanel={() => setSpecModalOpen(true)}
           onApplyPipelineResult={handleApplyPipelineResult}
           onResetCleanProject={handleResetCleanProject}

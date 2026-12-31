@@ -70,7 +70,6 @@ import { HeaderFileMenu } from './HeaderFileMenu';
 import { StudioScopeNavBar } from './StudioScopeNavBar';
 import { compileLispToAsm, formatValue } from '../engine/lisp';
 import type { QtLispHandler, HandlerEventType } from '../engine/lisp_handlers';
-import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
 import type { PipelineDebugLogEntry } from '../engine/pipeline_debug_log';
 import type { SpecialistHandoff } from '../engine/specialist_bus';
 import {
@@ -90,18 +89,21 @@ import {
   type SelectedBlockAiContext,
   type SpecificationDocument,
 } from '../engine/uml_spec_doc';
+import type { UmlModel } from '../engine/uml_to_scheme';
 import {
   runRecursiveAppPipeline,
   type PipelineStageStatus,
   type RecursivePipelineResult,
 } from '../engine/recursive_pipeline';
+import {
+  SPECIALIST_TARGET_META,
+  runSingleAiActionWithModal,
+  type SpecQueryRewriteResult,
+} from '../engine/spec_query_rewrite';
 import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
 import { PipelineProgressModal } from './PipelineProgressModal';
 import {
   classifyVoxelBlock,
-  normalizeAiAppBundle,
-  normalizeAiAtoms,
-  normalizeAiSingleHandler,
   type ExplodedBlockCoord,
   type NormalizedAiAppBundle,
 } from '../engine/mc5d_block_modal';
@@ -270,6 +272,7 @@ export interface Mc5dFlowStudioProps {
   ) => import('../engine/cpp_reverse_engineer').ReverseEngineeredResult;
   cppIntellisenseSymbols?: string[];
   specDoc?: SpecificationDocument | null;
+  umlModel?: UmlModel;
   onOpenSpecPanel?: () => void;
   onApplyPipelineResult?: (result: RecursivePipelineResult) => void;
 }
@@ -419,6 +422,7 @@ export function Mc5dFlowStudio({
   onReverseEngineerCpp,
   cppIntellisenseSymbols,
   specDoc,
+  umlModel,
   onOpenSpecPanel,
   onApplyPipelineResult,
 }: Mc5dFlowStudioProps) {
@@ -492,6 +496,9 @@ export function Mc5dFlowStudio({
   const [pipelineThinkingLog, setPipelineThinkingLog] = useState('');
   const [pipelineTokenLog, setPipelineTokenLog] = useState('');
   const [pipelineVisualReport, setPipelineVisualReport] = useState<VisualVerificationResult | null>(null);
+  const [pipelineSpecReview, setPipelineSpecReview] = useState<SpecQueryRewriteResult | null>(null);
+  const [pipelineModalTitle, setPipelineModalTitle] = useState<string | undefined>(undefined);
+  const [pipelineExactStages, setPipelineExactStages] = useState(false);
   const [pipelineHandoffs, setPipelineHandoffs] = useState<SpecialistHandoff[]>([]);
   const [pipelineDebugLogEnabled, setPipelineDebugLogEnabled] = useState(false);
   const [pipelineDebugLogEntries, setPipelineDebugLogEntries] = useState<PipelineDebugLogEntry[]>([]);
@@ -1079,47 +1086,104 @@ export function Mc5dFlowStudio({
 
   const handleRunAi = useCallback(
     async (mode: 'idea' | 'handler' | 'lisp_loop' | '6nf') => {
-      const basePrompt = ideaInput.trim() || appName || 'ESP32 sensor node';
+      const basePrompt = ideaInput.trim() || specDoc?.ideaPrompt || appName || 'ESP32 sensor node';
       const prompt = selectedBlockContext
         ? `${basePrompt} (${formatBlockContextPrompt(selectedBlockContext)})`
         : basePrompt;
+      const ollamaCfg = loadOllamaConfig();
+      pipelineAbortRef.current?.abort();
+      const controller = new AbortController();
+      pipelineAbortRef.current = controller;
       setAiBusy(mode);
       setAiNotice(null);
+      setPipelineError(null);
+      setPipelineStages([]);
+      setPipelineThinkingLog('');
+      setPipelineTokenLog('');
+      setPipelineVisualReport(null);
+      setPipelineSpecReview(null);
+      setPipelineModalTitle(SPECIALIST_TARGET_META[mode].stageTitle);
+      setPipelineExactStages(true);
+      setPipelineHandoffs([]);
+      setPipelineDebugLogEnabled(ollamaCfg.enableDebugLog === true);
+      setPipelineDebugLogEntries([]);
+      setPipelineModelLabel(ollamaCfg.model || 'local-ollama');
+      setPipelineStartedAt(Date.now());
+      setPipelineModalOpen(true);
       try {
-        const res = await requestMc5dAiAssist(mode, prompt, {
-          chip: config.chip,
-          profile: config.profile,
+        const result = await runSingleAiActionWithModal({
+          action: mode,
+          humanQuery: prompt,
+          config,
           appName,
+          spec: specDoc,
           widgets,
-          activeBlock: selectedBlockContext?.layer,
-          selectedBlock: selectedBlockContext,
-          specDigest,
-          currentLisp: lispCode,
+          handlers,
+          lispCode,
           atomCount: disk6nf.atoms.length,
+          selectedBlock: selectedBlockContext,
+          useLlm: true,
+          streamThinking: true,
+          debugLog: ollamaCfg.enableDebugLog === true,
+          signal: controller.signal,
+          onProgress: (st) => {
+            if (st.model) setPipelineModelLabel(st.model);
+            setPipelineStages((prev) => {
+              const idx = prev.findIndex((p) => p.slotId === st.slotId);
+              if (idx >= 0) {
+                const copy = [...prev];
+                copy[idx] = st;
+                return copy;
+              }
+              return [...prev, st];
+            });
+          },
+          onStreamEvent: (stage, step, evt) => {
+            if (evt.type === 'start') {
+              setPipelineModelLabel(evt.model);
+              setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}── [${stage} #${step}] ${evt.model} ──\n`);
+            } else if (evt.type === 'thinking') {
+              setPipelineThinkingLog((prev) => (prev + evt.text).slice(-16000));
+            } else if (evt.type === 'token') {
+              setPipelineTokenLog((prev) => (prev + evt.text).slice(-16000));
+            }
+          },
+          onThinkingNote: (stage, step, text) => {
+            setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
+          },
+          onHandoff: (h) => {
+            setPipelineHandoffs((prev) => [...prev, h]);
+          },
+          onDebugLog: (entry) => {
+            setPipelineDebugLogEntries((prev) => [...prev, entry]);
+          },
         });
-        const data = res.data as Record<string, unknown>;
-        if (mode === 'idea') {
-          const bundle = normalizeAiAppBundle(data, config.profile);
+        setPipelineSpecReview(result.rewrite);
+        setPipelineVisualReport(result.visualReport ?? null);
+        setPipelineHandoffs(result.handoffs);
+        setPipelineDebugLogEnabled(result.debugLogEnabled);
+        setPipelineDebugLogEntries(result.debugLogEntries);
+        setPipelineModelLabel(result.modelLabel);
+
+        if (mode === 'idea' && result.bundle) {
           setFlowPath([]);
-          onApplyAiApp(bundle);
-          const snsCount = bundle.widgets.filter(
+          onApplyAiApp(result.bundle);
+          const snsCount = result.bundle.widgets.filter(
             (w) => Boolean(w.partId && getNativeBindingForPart(w.partId)?.hwKind === 'sensor')
           ).length;
           setAiNotice({
             ok: true,
-            label: `${bundle.widgets.length} UI · ${snsCount} SNS · ${bundle.handlers.length} HDL`,
+            label: `${result.bundle.widgets.length} UI · ${snsCount} SNS · ${result.bundle.handlers.length} HDL`,
           });
           setCodeSubTab('lisp');
           setDockTab('fb1');
-        } else if (mode === 'handler') {
-          const h = normalizeAiSingleHandler(data, widgets);
-          onAddHandler(h);
-          setAiNotice({ ok: true, label: `HDL ${h.event}` });
+        } else if (mode === 'handler' && result.handler) {
+          onAddHandler(result.handler);
+          setAiNotice({ ok: true, label: `HDL ${result.handler.event}` });
           setDockTab('sim');
         } else if (mode === 'lisp_loop') {
-          const code = typeof data.lispCode === 'string' ? data.lispCode.trim() : '';
-          if (code) {
-            onChangeLispCode(code);
+          if (result.lispCode) {
+            onChangeLispCode(result.lispCode);
             setCodeSubTab('lisp');
             setDockTab('code');
             setAiNotice({ ok: true, label: 'LISP updated' });
@@ -1127,23 +1191,25 @@ export function Mc5dFlowStudio({
             setAiNotice({ ok: false, label: 'Empty LISP' });
           }
         } else if (mode === '6nf') {
-          const atoms = normalizeAiAtoms(data.atoms ?? data.atoms6nf ?? data);
+          const atoms = result.atoms ?? [];
           atoms.forEach((a) => onPutAtom(a));
           setCodeSubTab('6nf');
           setDockTab('code');
           setAiNotice({ ok: atoms.length > 0, label: `+${atoms.length} 6NF` });
         }
       } catch (err) {
-        setAiNotice({ ok: false, label: err instanceof Error ? err.message : 'Network error' });
+        const msg = err instanceof Error ? err.message : 'Network error';
+        setPipelineError(msg);
+        setAiNotice({ ok: false, label: msg });
       } finally {
         setAiBusy(null);
       }
     },
     [
       appName,
-      config.chip,
-      config.profile,
+      config,
       disk6nf.atoms.length,
+      handlers,
       ideaInput,
       lispCode,
       onAddHandler,
@@ -1151,7 +1217,7 @@ export function Mc5dFlowStudio({
       onChangeLispCode,
       onPutAtom,
       selectedBlockContext,
-      specDigest,
+      specDoc,
       widgets,
     ]
   );
@@ -1171,6 +1237,11 @@ export function Mc5dFlowStudio({
     setPipelineThinkingLog('');
     setPipelineTokenLog('');
     setPipelineVisualReport(null);
+    setPipelineSpecReview(null);
+    setPipelineModalTitle(
+      specDoc ? `Revise Spec v${specDoc.version} → Studio 5D` : '() → UML Spec → 5D Pipeline'
+    );
+    setPipelineExactStages(false);
     setPipelineHandoffs([]);
     setPipelineDebugLogEnabled(ollamaCfg.enableDebugLog === true);
     setPipelineDebugLogEntries([]);
@@ -1184,6 +1255,8 @@ export function Mc5dFlowStudio({
         idea: prompt,
         config,
         epocPlanet,
+        existingModel: umlModel && umlModel.classes.length > 0 ? umlModel : undefined,
+        existingSpec: specDoc,
         stageSteps: steps,
         pipelineSteps: roster,
         visualModel: ollamaCfg.visualModel,
@@ -1228,6 +1301,7 @@ export function Mc5dFlowStudio({
         },
       });
       setPipelineVisualReport(result.visualReport ?? null);
+      setPipelineSpecReview(result.specReview ?? null);
       setPipelineHandoffs(result.handoffs);
       setPipelineDebugLogEnabled(result.debugLogEnabled);
       setPipelineDebugLogEntries(result.debugLogEntries);
@@ -1247,16 +1321,18 @@ export function Mc5dFlowStudio({
       }
       setAiNotice({
         ok: true,
-        label: `Spec ${result.spec.ratificationScore}% · ${result.usedLlmStages} LLM`,
+        label: `Spec v${result.spec.version} ${result.spec.ratificationScore}% · ${result.usedLlmStages} LLM`,
       });
       setCodeSubTab('lisp');
       setDockTab('fb1');
     } catch (err) {
-      setAiNotice({ ok: false, label: err instanceof Error ? err.message : 'Pipeline error' });
+      const msg = err instanceof Error ? err.message : 'Pipeline error';
+      setPipelineError(msg);
+      setAiNotice({ ok: false, label: msg });
     } finally {
       setAiBusy(null);
     }
-  }, [appName, config, epocPlanet, ideaInput, onApplyAiApp, onApplyPipelineResult, specDoc?.ideaPrompt]);
+  }, [appName, config, epocPlanet, ideaInput, onApplyAiApp, onApplyPipelineResult, specDoc, umlModel]);
 
   const handleInsert6nfSnippet = useCallback(
     (rawJson: string) => {
@@ -2940,16 +3016,20 @@ export function Mc5dFlowStudio({
 
       <PipelineProgressModal
         open={pipelineModalOpen}
-        running={aiBusy === 'pipeline'}
+        running={aiBusy !== null}
+        title={pipelineModalTitle}
         idea={ideaInput.trim() || specDoc?.ideaPrompt || appName || 'ESP32 sensor node'}
         chip={config.chip}
         profile={config.profile}
         modelLabel={pipelineModelLabel}
         stageSteps={pipelineSteps}
         pipelineSteps={pipelineRoster}
+        exactStages={pipelineExactStages}
         stages={pipelineStages}
         thinkingLog={pipelineThinkingLog}
         tokenLog={pipelineTokenLog}
+        specReview={pipelineSpecReview}
+        existingSpecVersion={specDoc?.version ?? null}
         visualReport={pipelineVisualReport}
         handoffs={pipelineHandoffs}
         debugLogEnabled={pipelineDebugLogEnabled}

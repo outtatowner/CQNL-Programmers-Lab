@@ -139,6 +139,7 @@ const ALLOWED_AI_MODES = new Set<AiAssistMode>([
   'ux_post_tidy',
   'data_synthesize',
   'visual_verify',
+  'spec_review',
 ]);
 
 function escapeHtml(raw: string): string {
@@ -261,10 +262,24 @@ const VISUAL_VERIFY_SCHEMA_HINT = `{
   "widgetFixes": [{ "widgetId": "", "x": 12, "y": 28, "w": 120, "h": 32, "label": "optional" }]
 }`;
 
+const SPEC_REVIEW_SCHEMA_HINT = `{
+  "cqnlQuery": "concise, precise CQNL-grounded instruction rewritten for the target specialist",
+  "specSummary": "one sentence reviewing how the existing spec governs this step",
+  "targetSpecialist": "ui_ux_sensors|logic_handlers|core_logic_control|datastore_virgin_boot|full_pipeline_revision",
+  "invariantsToHonor": ["(>= reading 0)"],
+  "relevantBindings": ["partId or widget/entity reference"],
+  "openQuestions": [],
+  "rationale": "why this rewrite keeps the step faithful to the spec"
+}`;
+
 function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<string, unknown>): string {
   const specDigest = typeof ctx.specDigest === 'string' ? ctx.specDigest.trim().slice(0, 1400) : '';
   const peerHandoffBlock =
     typeof ctx.peerHandoffBlock === 'string' ? ctx.peerHandoffBlock.trim().slice(0, 1800) : '';
+  const existingSpecBlock =
+    typeof ctx.existingSpecBlock === 'string' ? ctx.existingSpecBlock.trim().slice(0, 1800) : '';
+  const rewrittenQuery =
+    typeof ctx.rewrittenQuery === 'string' ? ctx.rewrittenQuery.trim().slice(0, 1000) : '';
   const blockCtx =
     ctx.selectedBlock && typeof ctx.selectedBlock === 'object'
       ? JSON.stringify(ctx.selectedBlock).slice(0, 420)
@@ -273,15 +288,28 @@ function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<strin
   delete safeCtx.fbImageBase64;
   delete safeCtx.peerHandoffBlock;
   delete safeCtx.peerArtifacts;
+  delete safeCtx.existingSpecBlock;
+  delete safeCtx.rewrittenQuery;
   const ctxSummary = JSON.stringify(safeCtx).slice(0, 1600);
   const groundingPrefix = [
+    rewrittenQuery ? `CQNL REWRITTEN QUERY (from Spec Review):\n${rewrittenQuery}` : '',
     peerHandoffBlock ? `${peerHandoffBlock}` : '',
+    existingSpecBlock ? `EXISTING PROJECT SPEC (revise & build upon this):\n${existingSpecBlock}` : '',
     specDigest ? `RATIFIED SPEC DOCUMENT:\n${specDigest}` : '',
     blockCtx ? `FOCUSED 5D BLOCK CONTEXT:\n${blockCtx}` : '',
   ]
     .filter(Boolean)
     .join('\n\n');
 
+  if (mode === 'spec_review') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `Review the existing Specification Document and rewrite the human query into a precise CQNL specialist query for: "${prompt}".\n` +
+      `Target specialist role: ${String(ctx.targetSpecialist ?? 'full_pipeline_revision')} (${String(ctx.targetScope ?? 'full project')}).\n` +
+      `Context: ${ctxSummary}\n` +
+      `Respond with JSON only matching this shape:\n${SPEC_REVIEW_SCHEMA_HINT}`
+    );
+  }
   if (mode === 'idea') {
     return (
       `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +

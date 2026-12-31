@@ -44,6 +44,7 @@ import {
   type PipelineDebugLogLevel,
 } from '../engine/pipeline_debug_log';
 import type { SpecialistHandoff } from '../engine/specialist_bus';
+import type { SpecQueryRewriteResult } from '../engine/spec_query_rewrite';
 
 export interface ThinkingBufferEntry {
   id: number;
@@ -56,15 +57,20 @@ export interface ThinkingBufferEntry {
 export interface PipelineProgressModalProps {
   open: boolean;
   running: boolean;
+  title?: string;
   idea: string;
   chip?: string;
   profile?: string;
   modelLabel: string;
   stageSteps: StageRecursionConfig;
   pipelineSteps?: PipelineStepSlot[];
+  /** When true, render strictly the emitted stages (used by Build / Handler / Lisp / 6NF modal runs). */
+  exactStages?: boolean;
   stages: PipelineStageStatus[];
   thinkingLog: string;
   tokenLog: string;
+  specReview?: SpecQueryRewriteResult | null;
+  existingSpecVersion?: number | null;
   visualReport?: VisualVerificationResult | null;
   handoffs?: SpecialistHandoff[];
   debugLogEnabled?: boolean;
@@ -79,6 +85,7 @@ export interface PipelineProgressModalProps {
 
 const ORDERED_STAGES: ReadonlyArray<{ id: PipelineStageId; title: string }> = [
   { id: 'init', title: '() Preset' },
+  { id: 'spec_review', title: 'Spec Review & CQNL' },
   { id: 'uml_draft', title: 'UML Draft' },
   { id: 'uml_critique', title: 'Spec Critique' },
   { id: 'ux_pre_layout', title: 'UX Pre Layout' },
@@ -111,15 +118,19 @@ function formatElapsed(ms: number): string {
 export function PipelineProgressModal({
   open,
   running,
+  title,
   idea,
   chip,
   profile,
   modelLabel,
   stageSteps,
   pipelineSteps,
+  exactStages = false,
   stages,
   thinkingLog,
   tokenLog,
+  specReview,
+  existingSpecVersion,
   visualReport,
   handoffs = [],
   debugLogEnabled = false,
@@ -161,6 +172,18 @@ export function PipelineProgressModal({
   }, [open, running, onClose]);
 
   const stageSummary = useMemo(() => {
+    if (exactStages) {
+      return stages.map((st) => ({
+        key: st.slotId ?? `${st.stage}_${st.step ?? 0}_${st.round ?? 0}`,
+        id: st.stage,
+        title: st.label,
+        latest: st,
+        totalPlanned: st.totalSteps ?? 1,
+        stepDone: st.state === 'done' || st.state === 'fallback' || st.state === 'aborted' ? (st.step ?? 1) : 0,
+        assignedModel: st.model,
+      }));
+    }
+
     const activeCustom = (pipelineSteps ?? []).filter((s) => s.enabled !== false);
     if (activeCustom.length > 0) {
       const items: Array<{
@@ -182,6 +205,27 @@ export function PipelineProgressModal({
         totalPlanned: 1,
         stepDone: initStatus ? 1 : 0,
       });
+
+      const specReviewStatus = stages.find(
+        (s) => s.slotId === '__spec_review__' || s.stage === 'spec_review'
+      );
+      if (specReviewStatus || (running && existingSpecVersion)) {
+        items.push({
+          key: '__spec_review__',
+          id: 'spec_review',
+          title: 'Spec Review & CQNL',
+          latest: specReviewStatus,
+          totalPlanned: 1,
+          stepDone:
+            specReviewStatus &&
+            (specReviewStatus.state === 'done' ||
+              specReviewStatus.state === 'fallback' ||
+              specReviewStatus.state === 'aborted')
+              ? 1
+              : 0,
+          assignedModel: specReviewStatus?.model,
+        });
+      }
 
       const totals: Partial<Record<ConfigurableStageKey, number>> = {};
       for (const slot of activeCustom) {
@@ -215,11 +259,11 @@ export function PipelineProgressModal({
       return items;
     }
 
-    return ORDERED_STAGES.map((meta) => {
+    return ORDERED_STAGES.filter((meta) => meta.id !== 'spec_review' || stages.some((s) => s.stage === 'spec_review') || (running && existingSpecVersion)).map((meta) => {
       const matches = stages.filter((s) => s.stage === meta.id);
       const latest = matches[matches.length - 1];
       const totalPlanned =
-        meta.id === 'init' || meta.id === 'materialize'
+        meta.id === 'init' || meta.id === 'spec_review' || meta.id === 'materialize'
           ? 1
           : (stageSteps[meta.id as keyof StageRecursionConfig] ?? 1);
       return {
@@ -232,7 +276,7 @@ export function PipelineProgressModal({
         assignedModel: latest?.model,
       };
     });
-  }, [stages, stageSteps, pipelineSteps]);
+  }, [exactStages, existingSpecVersion, running, stages, stageSteps, pipelineSteps]);
 
   const completedStages = stageSummary.filter(
     (s) =>
@@ -325,10 +369,12 @@ export function PipelineProgressModal({
               )}
               <h2 className="truncate font-mono text-sm font-bold text-slate-100">
                 {running
-                  ? `Computing: ${activeStage?.title ?? 'Starting pipeline…'}`
+                  ? `${title ? `${title} · ` : 'Computing: '}${activeStage?.title ?? 'Starting…'}`
                   : error
-                    ? 'Pipeline interrupted'
-                    : 'Recursive Generation Complete'}
+                    ? `${title ?? 'Pipeline'} interrupted`
+                    : title
+                      ? `${title} Complete`
+                      : 'Recursive Generation Complete'}
               </h2>
               <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300 tabular-nums">
                 {formatElapsed(elapsedMs)}
@@ -339,9 +385,12 @@ export function PipelineProgressModal({
             </div>
             <p className="mt-0.5 truncate text-[11px] text-slate-400">
               {idea || 'Interactive ESP32 Studio App'} ·{' '}
-              {pipelineSteps && pipelineSteps.length > 0
-                ? `${pipelineSteps.filter((s) => s.enabled !== false).length} custom team steps`
-                : `Steps: ${stageSteps.uml_draft}/${stageSteps.uml_critique}/${stageSteps.ux_pre_layout}/${stageSteps.ui_synthesize}/${stageSteps.logic_synthesize}/${stageSteps.ux_post_tidy}/${stageSteps.data_synthesize}/${stageSteps.visual_verify}`}
+              {existingSpecVersion ? `Spec v${existingSpecVersion} active · ` : ''}
+              {exactStages
+                ? `${stageSummary.length} staged step(s)`
+                : pipelineSteps && pipelineSteps.length > 0
+                  ? `${pipelineSteps.filter((s) => s.enabled !== false).length} custom team steps`
+                  : `Steps: ${stageSteps.uml_draft}/${stageSteps.uml_critique}/${stageSteps.ux_pre_layout}/${stageSteps.ui_synthesize}/${stageSteps.logic_synthesize}/${stageSteps.ux_post_tidy}/${stageSteps.data_synthesize}/${stageSteps.visual_verify}`}
             </p>
           </div>
 
@@ -485,6 +534,60 @@ export function PipelineProgressModal({
 
           {/* Right: Live thinking buffer / output stream / visual verifier */}
           <section className="flex min-h-0 flex-col overflow-hidden bg-[#06090F]">
+            {specReview && (
+              <div className="border-b border-indigo-500/30 bg-indigo-950/30 px-3.5 py-2.5 font-mono text-[10.5px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-indigo-500/25 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-indigo-200">
+                      Spec Review &amp; CQNL Rewrite
+                    </span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9.5px] font-semibold text-cyan-300">
+                      {specReview.targetRoleTitle}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                        specReview.source === 'llm'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : specReview.source === 'deterministic'
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {specReview.source === 'no_spec'
+                        ? 'no prior spec'
+                        : specReview.source === 'llm'
+                          ? `llm${specReview.model ? `:${specReview.model}` : ''}`
+                          : 'deterministic'}
+                    </span>
+                  </div>
+                  {specReview.existingSpecVersion && (
+                    <span className="text-[9.5px] text-indigo-300">
+                      Spec v{specReview.existingSpecVersion} ({specReview.existingSpecStatus === 'contract_sealed' ? 'SEALED' : 'OPEN'})
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1.5 space-y-1 text-[10.5px]">
+                  <div className="truncate text-slate-400">
+                    <span className="font-semibold text-slate-300">Human:</span> {specReview.humanQuery}
+                  </div>
+                  <div className="max-h-16 overflow-y-auto rounded border border-indigo-500/25 bg-[#070B13] px-2 py-1 text-sky-200 break-words">
+                    <span className="font-semibold text-indigo-300">CQNL →</span> {specReview.cqnlQuery}
+                  </div>
+                </div>
+                {specReview.invariantsToHonor.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {specReview.invariantsToHonor.slice(0, 4).map((inv, idx) => (
+                      <span
+                        key={`${idx}-${inv.slice(0, 14)}`}
+                        className="rounded border border-slate-700 bg-slate-900/90 px-1.5 py-0.5 text-[9px] text-slate-300"
+                      >
+                        {inv.slice(0, 48)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F141F] px-3 py-2">
               <div className="flex flex-wrap items-center gap-1 font-mono text-[10.5px]">
                 <button

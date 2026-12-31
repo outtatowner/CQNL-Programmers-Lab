@@ -1627,6 +1627,7 @@ export function SelfLandingView({
         thinkingLog={genThinkingLog}
         tokenLog={genTokenLog}
         visualReport={genVisualReport}
+        specReview={genResult?.specReview ?? null}
         handoffs={genHandoffs}
         debugLogEnabled={genDebugLogEnabled}
         debugLogEntries={genDebugLogEntries}

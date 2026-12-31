@@ -71,6 +71,7 @@ import {
   type PipelineStageStatus,
 } from '../engine/recursive_pipeline';
 import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
+import type { SpecQueryRewriteResult } from '../engine/spec_query_rewrite';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
 import { PipelineProgressModal } from './PipelineProgressModal';
 import { SpecDocumentPanel } from './SpecDocumentPanel';
@@ -165,6 +166,7 @@ export function UmlSchemeStudio({
   const [pipeThinking, setPipeThinking] = useState('');
   const [pipeTokens, setPipeTokens] = useState('');
   const [pipeVisual, setPipeVisual] = useState<VisualVerificationResult | null>(null);
+  const [pipeSpecReview, setPipeSpecReview] = useState<SpecQueryRewriteResult | null>(null);
   const [pipeHandoffs, setPipeHandoffs] = useState<SpecialistHandoff[]>([]);
   const [pipeDebugEnabled, setPipeDebugEnabled] = useState(false);
   const [pipeDebugEntries, setPipeDebugEntries] = useState<PipelineDebugLogEntry[]>([]);
@@ -452,6 +454,7 @@ export function UmlSchemeStudio({
     setPipeThinking('');
     setPipeTokens('');
     setPipeVisual(null);
+    setPipeSpecReview(null);
     setPipeHandoffs([]);
     setPipeDebugEnabled(ollamaCfg.enableDebugLog === true);
     setPipeDebugEntries([]);
@@ -461,10 +464,12 @@ export function UmlSchemeStudio({
     setPipeStartedAt(Date.now());
     setPipeModalOpen(true);
     try {
+      const activeSpec = specDoc ?? localSpec;
       const result = await runRecursiveAppPipeline({
         idea,
         config,
         existingModel: model.classes.length > 0 && !specIdeaInput.trim() ? model : undefined,
+        existingSpec: activeSpec,
         stageSteps: steps,
         pipelineSteps: roster,
         visualModel: ollamaCfg.visualModel,
@@ -509,6 +514,7 @@ export function UmlSchemeStudio({
         },
       });
       setPipeVisual(result.visualReport ?? null);
+      setPipeSpecReview(result.specReview ?? null);
       setPipeHandoffs(result.handoffs);
       setPipeDebugEnabled(result.debugLogEnabled);
       setPipeDebugEntries(result.debugLogEntries);
@@ -2000,6 +2006,7 @@ export function UmlSchemeStudio({
       <PipelineProgressModal
         open={pipeModalOpen}
         running={specBusy === 'pipeline' || specBusy === 'draft'}
+        title={(specDoc ?? localSpec) ? `Revise Spec v${(specDoc ?? localSpec)?.version} → Studio 5D` : '() → UML Spec → 5D Pipeline'}
         idea={specIdeaInput.trim() || model.description || model.name}
         chip={config.chip}
         profile={config.profile}
@@ -2009,6 +2016,8 @@ export function UmlSchemeStudio({
         stages={pipeStages}
         thinkingLog={pipeThinking}
         tokenLog={pipeTokens}
+        specReview={pipeSpecReview}
+        existingSpecVersion={(specDoc ?? localSpec)?.version ?? null}
         visualReport={pipeVisual}
         handoffs={pipeHandoffs}
         debugLogEnabled={pipeDebugEnabled}

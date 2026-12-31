@@ -37,6 +37,10 @@ export interface Mc5dAiContext {
   fbHttpUrl?: string;
   peerHandoffBlock?: string;
   peerArtifacts?: Record<string, unknown>;
+  rewrittenQuery?: string;
+  existingSpecBlock?: string;
+  targetSpecialist?: string;
+  targetScope?: string;
 }
 
 export interface Mc5dAiResponse {

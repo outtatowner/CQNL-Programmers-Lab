@@ -16,7 +16,8 @@ export type CqnlAiMode =
   | 'logic_synthesize'
   | 'ux_post_tidy'
   | 'data_synthesize'
-  | 'visual_verify';
+  | 'visual_verify'
+  | 'spec_review';
 
 export type CqnlSpecMode = 'selected' | 'stage_specific' | 'none';
 
@@ -74,6 +75,7 @@ export const CQNL_AI_MODE_ORDER: ReadonlyArray<CqnlAiMode> = [
   'ux_post_tidy',
   'data_synthesize',
   'visual_verify',
+  'spec_review',
 ];
 
 export const CQNL_STAGE_META: Record<CqnlAiMode, { label: string; summary: string }> = {
@@ -124,6 +126,10 @@ export const CQNL_STAGE_META: Record<CqnlAiMode, { label: string; summary: strin
   visual_verify: {
     label: 'Visual Verify',
     summary: '/dev/fb1 framebuffer bounds, bezel safe-circle, font & overlap check',
+  },
+  spec_review: {
+    label: 'Spec Review & CQNL Rewrite',
+    summary: 'Review existing Specification Document and rewrite human query into a specialist CQNL query',
   },
 };
 
@@ -233,6 +239,7 @@ export const CQNL_STAGE_SECTIONS: Record<CqnlAiMode, ReadonlyArray<CqnlSpecSecti
   ux_post_tidy: ['CORE', 'QT_UI', 'UX_DESIGN', 'REACT_FSM', 'DUAL_FB'],
   data_synthesize: ['CORE', 'DATA_6NF'],
   visual_verify: ['CORE', 'QT_UI', 'DUAL_FB'],
+  spec_review: ['CORE', 'UML_R5RS', 'QT_UI', 'VM_LISP', 'DATA_6NF', 'QUORUM'],
 };
 
 export interface CqnlStageSpecBundle {

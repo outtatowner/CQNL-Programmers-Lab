@@ -97,9 +97,15 @@ import {
   type PipelineDebugLogEntry,
   type PipelineDebugLogLevel,
 } from './pipeline_debug_log';
+import {
+  buildExistingSpecContextSummary,
+  runSpecReviewAndRewrite,
+  type SpecQueryRewriteResult,
+} from './spec_query_rewrite';
 
 export type PipelineStageId =
   | 'init'
+  | 'spec_review'
   | 'uml_draft'
   | 'uml_critique'
   | 'ux_pre_layout'
@@ -131,6 +137,8 @@ export interface RecursivePipelineOptions {
   config: Esp32BoardConfig;
   epocPlanet?: EpocPlanet;
   existingModel?: UmlModel;
+  /** Optional existing SpecificationDocument carried forward as data when re-running the pipeline. */
+  existingSpec?: SpecificationDocument | null;
   /** Legacy shorthand for uml_critique steps when stageSteps/pipelineSteps are omitted. */
   maxRounds?: number;
   /** Per-stage recursive step counts (used when pipelineSteps is omitted). */
@@ -156,6 +164,7 @@ export interface RecursivePipelineResult {
   model: UmlModel;
   spec: SpecificationDocument;
   bundle: MaterializedUmlBundle;
+  specReview?: SpecQueryRewriteResult;
   uxPlan?: UxLayoutPlan;
   uxTidyReport?: UxPostTidyResult;
   visualReport?: VisualVerificationResult;
@@ -264,6 +273,8 @@ export async function runSpecRefinementRound(opts: {
   roundNumber?: number;
   totalSteps?: number;
   modelOverride?: string;
+  rewrittenQuery?: string;
+  existingSpecBlock?: string;
   peerHandoffBlock?: string;
   peerArtifacts?: Record<string, unknown>;
   useLlm?: boolean;
@@ -278,6 +289,8 @@ export async function runSpecRefinementRound(opts: {
     existingSpec,
     ideaPrompt,
     modelOverride,
+    rewrittenQuery,
+    existingSpecBlock,
     peerHandoffBlock,
     peerArtifacts,
     useLlm = true,
@@ -308,6 +321,8 @@ export async function runSpecRefinementRound(opts: {
         totalSteps: opts.totalSteps,
         openQuestions,
         modelJson: makeModelCompactJson(model),
+        ...(rewrittenQuery ? { rewrittenQuery } : {}),
+        ...(existingSpecBlock ? { existingSpecBlock } : {}),
         ...(peerHandoffBlock ? { peerHandoffBlock } : {}),
         ...(peerArtifacts ? { peerArtifacts } : {}),
       };
@@ -384,6 +399,7 @@ export async function runRecursiveAppPipeline(
     config,
     epocPlanet,
     existingModel,
+    existingSpec = null,
     useLlm = true,
     streamThinking = true,
     signal,
@@ -399,8 +415,27 @@ export async function runRecursiveAppPipeline(
   const { activeSlots, stageSteps } = resolvePipelinePlan(opts);
   const visualModelOverride = (opts.visualModel ?? savedCfg?.visualModel ?? '').trim() || undefined;
   const trimmedIdea =
-    idea.trim() || existingModel?.description || existingModel?.name || 'Interactive ESP32 Sensor App';
-  const boardGameMode = isGridBoardIdea(trimmedIdea) || isGridBoardIdea(existingModel?.name ?? '');
+    idea.trim() ||
+    existingSpec?.ideaPrompt ||
+    existingModel?.description ||
+    existingModel?.name ||
+    'Interactive ESP32 Sensor App';
+  const boardGameMode =
+    isGridBoardIdea(trimmedIdea) ||
+    isGridBoardIdea(existingModel?.name ?? '') ||
+    isGridBoardIdea(existingSpec?.title ?? '');
+  const existingSpecBlock = buildExistingSpecContextSummary(existingSpec);
+  const priorReopenHistory = existingSpec?.reopenHistory ? [...existingSpec.reopenHistory] : [];
+  if (existingSpec?.status === 'contract_sealed' && existingSpec.contractSeal) {
+    priorReopenHistory.push({
+      fromVersion: existingSpec.version,
+      previousSealCrc32: existingSpec.contractSeal.crc32,
+      reason: `Full () -> UML Spec -> 5D pipeline re-run with revision query: "${trimmedIdea.slice(0, 120)}"`,
+      reopenedBy: savedCfg?.model ? `ollama:${savedCfg.model}` : 'pipeline-revision',
+      reopenedAt: new Date().toISOString(),
+    });
+  }
+  let specReview: SpecQueryRewriteResult | undefined;
 
   const stages: PipelineStageStatus[] = [];
   let debugLogEntries: PipelineDebugLogEntry[] = [];
@@ -445,6 +480,15 @@ export async function runRecursiveAppPipeline(
   ) => {
     const t0 = Date.now();
     const activeModel = modelOverride ?? savedCfg?.model;
+    const groundedContext = {
+      ...(context ?? {}),
+      ...(specReview?.cqnlQuery && !context?.rewrittenQuery
+        ? { rewrittenQuery: specReview.cqnlQuery }
+        : {}),
+      ...(existingSpecBlock && !context?.existingSpecBlock
+        ? { existingSpecBlock }
+        : {}),
+    };
     logDebug('info', slot.stage, `Requesting LLM pass ${step}/${totalSteps}`, {
       slotId: slot.id,
       model: activeModel,
@@ -452,7 +496,7 @@ export async function runRecursiveAppPipeline(
     });
     if (streamThinking) {
       let tokenBuf = '';
-      const resp = await requestMc5dAiStream(slot.stage, prompt, context, {
+      const resp = await requestMc5dAiStream(slot.stage, prompt, groundedContext, {
         signal,
         modelOverride,
         enableThinking: savedCfg?.enableThinkingStream !== false,
@@ -488,7 +532,7 @@ export async function runRecursiveAppPipeline(
       });
       return resp;
     }
-    const resp = await requestMc5dAiAssist(slot.stage, prompt, context, { signal, modelOverride });
+    const resp = await requestMc5dAiAssist(slot.stage, prompt, groundedContext, { signal, modelOverride });
     logDebug('out', slot.stage, `LLM response received in ${Date.now() - t0}ms`, {
       slotId: slot.id,
       model: resp.model,
@@ -505,10 +549,10 @@ export async function runRecursiveAppPipeline(
   const seenByStage: Partial<Record<ConfigurableStageKey, number>> = {};
 
   // Stage 0: () preset anchor
-  const initDetail = `Anchored to ${config.chip ?? 'esp32_s3'} · ${config.profile} · ${activeSlots.length} custom step(s)${boardGameMode ? ' · 3×3 board detected' : ''}`;
+  const initDetail = `Anchored to ${config.chip ?? 'esp32_s3'} · ${config.profile} · ${activeSlots.length} custom step(s)${existingSpec ? ` · revising Spec v${existingSpec.version}` : ''}${boardGameMode ? ' · 3×3 board detected' : ''}`;
   emit({
     slotId: '__init__',
-    slotIndex: -1,
+    slotIndex: -2,
     stage: 'init',
     label: '() Preset',
     state: 'done',
@@ -518,7 +562,7 @@ export async function runRecursiveAppPipeline(
   });
   logDebug('info', 'init', initDetail, {
     slotId: '__init__',
-    detail: `Team: ${activeSlots.map((s) => (s.model ? `${s.stage}(${s.model})` : s.stage)).join(' -> ')}`,
+    detail: `Team: ${activeSlots.map((s) => (s.model ? `${s.stage}(${s.model})` : s.stage)).join(' -> ')}${existingSpec ? ` | existingSpec="${existingSpec.title}" v${existingSpec.version}` : ''}`,
   });
 
   // Shared mutable state carried across ANY custom ordered / looping specialist sequence
@@ -531,7 +575,10 @@ export async function runRecursiveAppPipeline(
   let spec = buildSpecificationDocument(currentModel, compiled, config, {
     ideaPrompt: trimmedIdea,
     epocPlanet,
-    rounds: [],
+    rounds: existingSpec ? [...existingSpec.rounds] : [],
+    version: existingSpec?.version ?? 1,
+    previousId: existingSpec?.id,
+    reopenHistory: priorReopenHistory,
   });
   let baseBundle = materializeUmlToStudio5d(currentModel, config);
   let aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
@@ -565,7 +612,8 @@ export async function runRecursiveAppPipeline(
       epocPlanet,
       rounds: spec.rounds,
       version: spec.version,
-      previousId: spec.id,
+      previousId: existingSpec?.id ?? spec.id,
+      reopenHistory: priorReopenHistory,
     });
     baseBundle = materializeUmlToStudio5d(currentModel, config);
     aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
@@ -609,6 +657,120 @@ export async function runRecursiveAppPipeline(
       detail: `artifacts=[${artifacts.join(', ')}] · ${summary}`,
     });
   };
+
+  // Stage 0.5: Front-door Spec Review & Human→CQNL Query Rewrite (when revising an existing spec)
+  if (existingSpec && !aborted) {
+    const revStart = Date.now();
+    emit({
+      slotId: '__spec_review__',
+      slotIndex: -1,
+      stage: 'spec_review',
+      label: 'Spec Review & CQNL',
+      state: 'running',
+      step: 1,
+      totalSteps: 1,
+      model: savedCfg?.model,
+      detail: `Reviewing Spec "${existingSpec.title}" v${existingSpec.version} & rewriting query into CQNL…`,
+    });
+    logDebug('info', 'spec_review', `Reviewing existing Spec "${existingSpec.title}" v${existingSpec.version} before full pipeline revision`, {
+      slotId: '__spec_review__',
+      model: savedCfg?.model,
+      detail: `Human query: ${trimmedIdea.slice(0, 200)}`,
+    });
+    try {
+      const reviewResp = await runSpecReviewAndRewrite({
+        action: 'pipeline',
+        humanQuery: trimmedIdea,
+        spec: existingSpec,
+        config,
+        widgets: finalWidgets,
+        handlers: finalHandlers,
+        lispCode: finalLispLoop,
+        atomCount: finalAtoms.length,
+        useLlm,
+        streamThinking,
+        signal,
+        onStreamEvent: (evt) => {
+          onStreamEvent?.('spec_review', 1, evt);
+          if (evt.type === 'thinking' || evt.type === 'token') {
+            emit({
+              slotId: '__spec_review__',
+              slotIndex: -1,
+              stage: 'spec_review',
+              label: 'Spec Review & CQNL',
+              state: 'streaming',
+              step: 1,
+              totalSteps: 1,
+              model: savedCfg?.model,
+              detail:
+                evt.type === 'thinking'
+                  ? 'Reviewing existing spec invariants & open questions…'
+                  : 'Rewriting human query into CQNL revision query…',
+              durationMs: Date.now() - revStart,
+            });
+          }
+        },
+      });
+      specReview = reviewResp.result;
+      if (reviewResp.result.source === 'llm') {
+        usedLlmStages += 1;
+        if (reviewResp.result.model) lastModelLabel = reviewResp.result.model;
+        logDebug('out', 'spec_review', `LLM rewrote query for full pipeline revision (Spec v${existingSpec.version})`, {
+          slotId: '__spec_review__',
+          model: reviewResp.result.model,
+          detail: reviewResp.result.cqnlQuery.slice(0, 400),
+        });
+      } else {
+        if (reviewResp.errorMessage) {
+          logDebug('error', 'spec_review', `Spec review LLM unavailable; used deterministic CQNL rewrite: ${reviewResp.errorMessage}`, {
+            slotId: '__spec_review__',
+            model: savedCfg?.model,
+          });
+        } else {
+          logDebug('out', 'spec_review', `Deterministic CQNL rewrite prepared for Spec v${existingSpec.version}`, {
+            slotId: '__spec_review__',
+            detail: reviewResp.result.cqnlQuery.slice(0, 400),
+          });
+        }
+        onThinkingNote?.('spec_review', 1, `[${reviewResp.result.source}] ${reviewResp.result.cqnlQuery}`);
+      }
+      emit({
+        slotId: '__spec_review__',
+        slotIndex: -1,
+        stage: 'spec_review',
+        label: 'Spec Review & CQNL',
+        state: reviewResp.result.source === 'llm' ? 'done' : 'fallback',
+        step: 1,
+        totalSteps: 1,
+        model: reviewResp.result.model ?? savedCfg?.model,
+        durationMs: Date.now() - revStart,
+        detail: `v${existingSpec.version} -> v${existingSpec.version + 1} · ${reviewResp.result.invariantsToHonor.length} invariants · ${reviewResp.result.source}`,
+      });
+      const firstStage = activeSlots[0]?.stage ?? 'materialize';
+      emitHandoff(
+        'init',
+        firstStage,
+        ['spec_digest'],
+        `Spec Review (v${existingSpec.version}) rewrote human query -> CQNL: ${reviewResp.result.cqnlQuery.slice(0, 140)}`,
+        '__spec_review__'
+      );
+    } catch (err) {
+      if (isAbortError(err, signal)) {
+        aborted = true;
+        logDebug('error', 'spec_review', 'Aborted by user during Spec Review.', { slotId: '__spec_review__' });
+        emit({
+          slotId: '__spec_review__',
+          slotIndex: -1,
+          stage: 'spec_review',
+          label: 'Spec Review & CQNL',
+          state: 'aborted',
+          step: 1,
+          totalSteps: 1,
+          detail: 'Stopped by user.',
+        });
+      }
+    }
+  }
 
   // Execute every enabled specialist slot in the user's exact custom order
   for (let slotIndex = 0; slotIndex < activeSlots.length && !aborted; slotIndex += 1) {
@@ -782,6 +944,8 @@ export async function runRecursiveAppPipeline(
           roundNumber: spec.rounds.length + 1,
           totalSteps,
           modelOverride: stepModel,
+          rewrittenQuery: specReview?.cqnlQuery,
+          existingSpecBlock: existingSpecBlock || undefined,
           peerHandoffBlock: peerCtx.promptBlock,
           peerArtifacts: peerCtx.structured,
           useLlm,
@@ -1588,17 +1752,18 @@ export async function runRecursiveAppPipeline(
     ideaPrompt: trimmedIdea,
     epocPlanet,
     rounds: spec.rounds,
-    version: spec.version,
-    previousId: spec.id,
+    version: existingSpec ? existingSpec.version + 1 : spec.version,
+    previousId: existingSpec?.id ?? spec.id,
+    reopenHistory: priorReopenHistory,
   });
 
-  const matDetail = `${aborted ? 'Stopped early · ' : ''}Loaded "${finalBundle.appName}" (${finalWidgets.length} UI · ${finalHandlers.length} HDL · ${finalAtoms.length} 6NF${visualReport ? ` · FB ${visualReport.score}%` : ''})`;
+  const matDetail = `${aborted ? 'Stopped early · ' : ''}Loaded "${finalBundle.appName}" (${finalWidgets.length} UI · ${finalHandlers.length} HDL · ${finalAtoms.length} 6NF${existingSpec ? ` · Spec v${spec.version}` : ''}${visualReport ? ` · FB ${visualReport.score}%` : ''})`;
   const producedKinds = Object.keys(board.lastProducerByArtifact) as SpecialistArtifactKind[];
   emitHandoff(lastProducer, 'materialize', producedKinds, matDetail, '__materialize__');
   logDebug('out', 'materialize', matDetail, {
     slotId: '__materialize__',
     model: finalSource === 'llm' ? lastModelLabel : 'deterministic-fallback',
-    detail: `usedLlmStages=${usedLlmStages}, handoffs=${board.handoffs.length}, specScore=${spec.ratificationScore}%`,
+    detail: `usedLlmStages=${usedLlmStages}, handoffs=${board.handoffs.length}, specScore=${spec.ratificationScore}%, specVersion=${spec.version}`,
   });
 
   emit({
@@ -1616,6 +1781,7 @@ export async function runRecursiveAppPipeline(
     model: currentModel,
     spec,
     bundle: finalBundle,
+    specReview,
     uxPlan,
     uxTidyReport,
     visualReport,
