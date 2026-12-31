@@ -2,9 +2,11 @@
  * CQNL Studio server — local Ollama AI assist (no cloud keys).
  * Drop-in replacement for the Gemini-backed server.ts
  */
+import { execFileSync } from 'child_process';
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 dotenv.config();
@@ -12,6 +14,107 @@ dotenv.config();
 const PORT = Number(process.env.PORT || 3000);
 const OLLAMA_BASE = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'llama3.2';
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  '100.100.100.200',
+  'fd00:ec2::254',
+  '[fd00:ec2::254]',
+]);
+
+function parseSafeOllamaBase(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return OLLAMA_BASE;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return OLLAMA_BASE;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (parsed.search || parsed.hash) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return null;
+  if (BLOCKED_METADATA_HOSTS.has(host) || host.startsWith('169.254.')) return null;
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.protocol}//${parsed.host}${cleanPath}`;
+}
+
+function isValidModelTag(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const s = raw.trim();
+  if (!s || s.includes('..')) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(s);
+}
+
+interface DetectedHardware {
+  label: string;
+  cpuSummary: string;
+  systemRamGb: number;
+  vramGb: number;
+  unifiedMemory: boolean;
+  gpuName: string;
+  platform: string;
+  arch: string;
+  gpuDetected: boolean;
+}
+
+function detectHostHardware(): DetectedHardware {
+  const cpus = os.cpus();
+  const cpuModel = (cpus[0]?.model || `${os.arch()} CPU`).trim().replace(/\s+/g, ' ');
+  const coreCount = cpus.length || 1;
+  const totalRamGb = Math.max(1, Math.round(os.totalmem() / 1024 ** 3));
+  const platform = os.platform();
+  const arch = os.arch();
+  const isAppleSilicon = platform === 'darwin' && arch === 'arm64';
+
+  let gpuName = isAppleSilicon ? 'Apple Silicon Unified GPU' : 'None detected (CPU / unknown GPU)';
+  let vramGb = isAppleSilicon ? totalRamGb : 0;
+  let gpuDetected = isAppleSilicon;
+
+  if (!isAppleSilicon) {
+    try {
+      const out = execFileSync(
+        'nvidia-smi',
+        ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
+        { timeout: 2000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      ).trim();
+      const firstLine = out.split(/\r?\n/)[0]?.trim() || '';
+      if (firstLine) {
+        const parts = firstLine.split(',');
+        const name = parts[0]?.trim() || 'NVIDIA GPU';
+        const memMib = Number(parts[1]?.trim() || 0);
+        gpuName = name;
+        vramGb = memMib > 0 ? Math.max(1, Math.round(memMib / 1024)) : 0;
+        gpuDetected = true;
+      }
+    } catch {
+      /* nvidia-smi absent or unavailable in container — non-fatal */
+    }
+  }
+
+  const label = isAppleSilicon
+    ? `Detected · ${cpuModel} · ${totalRamGb}GB Unified`
+    : gpuDetected && vramGb > 0
+      ? `Detected · ${totalRamGb}GB RAM · ${gpuName}`
+      : `Detected · ${coreCount}C · ${totalRamGb}GB RAM`;
+
+  return {
+    label,
+    cpuSummary: `${cpuModel} (${coreCount} threads, ${arch})`,
+    systemRamGb: totalRamGb,
+    vramGb,
+    unifiedMemory: isAppleSilicon,
+    gpuName,
+    platform,
+    arch,
+    gpuDetected,
+  };
+}
 
 type AiAssistMode = 'idea' | 'handler' | 'lisp_loop' | '6nf';
 
@@ -50,10 +153,10 @@ const ATOMS_6NF_SCHEMA_HINT = `{
   "explanation": ""
 }`;
 
-async function ollamaAvailable(): Promise<boolean> {
+async function ollamaAvailable(base = OLLAMA_BASE): Promise<boolean> {
   try {
     // Short probe only — does not constrain generation.
-    const res = await fetch(`${OLLAMA_BASE}/api/tags`, { signal: AbortSignal.timeout(3000) });
+    const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(3000) });
     return res.ok;
   } catch {
     return false;
@@ -219,15 +322,28 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  app.get('/api/health', async (_req, res) => {
-    const up = await ollamaAvailable();
+  app.get('/api/health', async (req, res) => {
+    const base = parseSafeOllamaBase(req.query.base);
+    if (!base) {
+      res.status(400).json({ ok: false, error: 'Invalid Ollama base URL (http/https only, no query or metadata hosts).' });
+      return;
+    }
+    const up = await ollamaAvailable(base);
     let models: unknown[] = [];
+    let version: string | undefined;
     if (up) {
       try {
-        const r = await fetch(`${OLLAMA_BASE}/api/tags`, { signal: AbortSignal.timeout(5000) });
-        if (r.ok) {
-          const j = (await r.json()) as { models?: unknown[] };
+        const [tagsRes, verRes] = await Promise.all([
+          fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000) }),
+          fetch(`${base}/api/version`, { signal: AbortSignal.timeout(3000) }).catch(() => null),
+        ]);
+        if (tagsRes.ok) {
+          const j = (await tagsRes.json()) as { models?: unknown[] };
           models = j.models ?? [];
+        }
+        if (verRes && verRes.ok) {
+          const v = (await verRes.json()) as { version?: string };
+          if (typeof v.version === 'string') version = v.version;
         }
       } catch {
         /* ignore */
@@ -238,15 +354,24 @@ async function startServer() {
       aiConfigured: up,
       provider: 'ollama',
       model: OLLAMA_MODEL,
-      base: OLLAMA_BASE,
+      base,
+      version,
       models,
     });
   });
 
+  // Detect host CPU / RAM / GPU (non-fatal when GPU tools are unavailable)
+  app.get('/api/system/hardware', (_req, res) => {
+    res.json({ ok: true, ...detectHostHardware() });
+  });
+
   // Proxy tags so the browser avoids CORS when listing models
   app.get('/api/ollama/tags', async (req, res) => {
-    const qBase = typeof req.query.base === 'string' ? req.query.base.replace(/\/$/, '') : '';
-    const base = qBase || OLLAMA_BASE;
+    const base = parseSafeOllamaBase(req.query.base);
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama base URL.', models: [] });
+      return;
+    }
     try {
       const r = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(8000) });
       const body = await r.text();
@@ -255,6 +380,128 @@ async function startServer() {
       res.status(503).json({
         error: e instanceof Error ? e.message : 'Ollama tags failed',
         models: [],
+      });
+    }
+  });
+
+  // Proxy currently loaded VRAM/RAM models
+  app.get('/api/ollama/ps', async (req, res) => {
+    const base = parseSafeOllamaBase(req.query.base);
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama base URL.', models: [] });
+      return;
+    }
+    try {
+      const r = await fetch(`${base}/api/ps`, { signal: AbortSignal.timeout(5000) });
+      const body = await r.text();
+      res.status(r.status).type('json').send(body);
+    } catch (e) {
+      res.status(503).json({
+        error: e instanceof Error ? e.message : 'Ollama ps failed',
+        models: [],
+      });
+    }
+  });
+
+  // Streaming NDJSON proxy for `ollama pull`
+  app.post('/api/ollama/pull', async (req, res) => {
+    req.setTimeout(0);
+    res.setTimeout(0);
+    const body = (req.body ?? {}) as { baseUrl?: unknown; model?: unknown };
+    const base = parseSafeOllamaBase(body.baseUrl);
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama base URL.' });
+      return;
+    }
+    if (!isValidModelTag(body.model)) {
+      res.status(400).json({ error: 'Invalid model tag. Use letters, digits, ., _, :, /, - only.' });
+      return;
+    }
+    const model = body.model.trim();
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+
+    try {
+      const upstream = await fetch(`${base}/api/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: model, stream: true }),
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        const text = await upstream.text().catch(() => '');
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+          error: text.slice(0, 300) || `Ollama pull failed (${upstream.status}).`,
+        });
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.flushHeaders?.();
+
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (res.writableEnded) break;
+        res.write(Buffer.from(value));
+      }
+      if (!res.writableEnded) res.end();
+    } catch (e) {
+      if (controller.signal.aborted) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      if (!res.headersSent) {
+        res.status(503).json({
+          error: e instanceof Error ? e.message : `Ollama is not reachable at ${base}.`,
+        });
+      } else if (!res.writableEnded) {
+        res.write(JSON.stringify({ error: e instanceof Error ? e.message : 'Pull stream interrupted' }) + '\n');
+        res.end();
+      }
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  // Delete a local model from Ollama
+  app.delete('/api/ollama/model', async (req, res) => {
+    const body = (req.body ?? {}) as { baseUrl?: unknown; model?: unknown };
+    const base = parseSafeOllamaBase(body.baseUrl);
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama base URL.' });
+      return;
+    }
+    if (!isValidModelTag(body.model)) {
+      res.status(400).json({ error: 'Invalid model tag.' });
+      return;
+    }
+    const model = body.model.trim();
+    try {
+      const upstream = await fetch(`${base}/api/delete`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: model }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!upstream.ok) {
+        const text = await upstream.text().catch(() => '');
+        res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
+          error: text.slice(0, 300) || `Delete failed (${upstream.status}).`,
+        });
+        return;
+      }
+      res.json({ ok: true, model });
+    } catch (e) {
+      res.status(503).json({
+        error: e instanceof Error ? e.message : `Ollama delete failed at ${base}.`,
       });
     }
   });
@@ -286,17 +533,29 @@ async function startServer() {
     }
 
     // Studio-saved overrides (per request) — fall back to env defaults
-    const reqBase = (body.ollama?.baseUrl || OLLAMA_BASE).replace(/\/$/, '');
-    const reqModel = (body.ollama?.model || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
-    const reqKeepAlive = body.ollama?.keepAlive || process.env.OLLAMA_KEEP_ALIVE || '24h';
+    const reqBase = parseSafeOllamaBase(body.ollama?.baseUrl);
+    if (!reqBase) {
+      res.status(400).json({ error: 'Invalid Ollama base URL.' });
+      return;
+    }
+    const rawModel = body.ollama?.model ?? OLLAMA_MODEL;
+    if (!isValidModelTag(rawModel)) {
+      res.status(400).json({ error: 'Invalid Ollama model tag.' });
+      return;
+    }
+    const reqModel = rawModel.trim();
+    const reqKeepAlive =
+      typeof body.ollama?.keepAlive === 'string' && body.ollama.keepAlive.trim()
+        ? body.ollama.keepAlive.trim()
+        : process.env.OLLAMA_KEEP_ALIVE || '24h';
     const reqNumPredict =
       typeof body.ollama?.numPredict === 'number' && body.ollama.numPredict > 0
         ? Math.floor(body.ollama.numPredict)
         : Number(process.env.OLLAMA_NUM_PREDICT || 4096);
 
-    if (!(await ollamaAvailable())) {
+    if (!(await ollamaAvailable(reqBase))) {
       res.status(503).json({
-        error: `Ollama is not reachable at ${OLLAMA_BASE}. Start it with: ollama serve`,
+        error: `Ollama is not reachable at ${reqBase}. Start it with: ollama serve`,
       });
       return;
     }

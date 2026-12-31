@@ -65,10 +65,16 @@ import {
 } from '../engine/hwa_recursive_flow';
 import type { IdeMc5dTab } from '../engine/ide_mc5d_map';
 import { NerdyAppHeaderExpr } from './NerdyAppHeaderExpr';
+import { OllamaModelConfig } from './OllamaModelConfig';
 import { StudioScopeNavBar } from './StudioScopeNavBar';
 import { compileLispToAsm, formatValue } from '../engine/lisp';
 import type { QtLispHandler, HandlerEventType } from '../engine/lisp_handlers';
 import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import {
+  fetchOllamaHealth,
+  loadOllamaConfig,
+  type OllamaStudioConfig,
+} from '../engine/ollama_config';
 import {
   classifyVoxelBlock,
   normalizeAiAppBundle,
@@ -423,6 +429,26 @@ export function Mc5dFlowStudio({
   const [explodedBlock, setExplodedBlock] = useState<ExplodedBlockCoord | null>(null);
   const [panelsOpen, setPanelsOpen] = useState(false);
   const [fbModalOpen, setFbModalOpen] = useState(false);
+  const [ollamaModalOpen, setOllamaModalOpen] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<{ online: boolean | null; model: string }>(() => ({
+    online: null,
+    model: loadOllamaConfig().model,
+  }));
+
+  useEffect(() => {
+    let active = true;
+    const cfg = loadOllamaConfig();
+    fetchOllamaHealth(cfg.baseUrl)
+      .then((h) => {
+        if (active) setOllamaStatus({ online: h.aiConfigured, model: cfg.model });
+      })
+      .catch(() => {
+        if (active) setOllamaStatus({ online: false, model: cfg.model });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [ideaInput, setIdeaInput] = useState('');
   const [aiBusy, setAiBusy] = useState<'idea' | 'handler' | 'lisp_loop' | '6nf' | null>(null);
@@ -494,6 +520,10 @@ export function Mc5dFlowStudio({
         handleSwitchMode(studioMode === 'idea' ? 'test' : 'idea');
         return;
       }
+      if (e.key === 'Escape' && ollamaModalOpen) {
+        setOllamaModalOpen(false);
+        return;
+      }
       if (e.key === 'Escape' && panelsOpen) {
         setPanelsOpen(false);
         return;
@@ -512,7 +542,7 @@ export function Mc5dFlowStudio({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSwitchMode, panelsOpen, studioMode]);
+  }, [handleSwitchMode, ollamaModalOpen, panelsOpen, studioMode]);
 
   const flowRoot = useMemo(
     () =>
@@ -1228,6 +1258,25 @@ export function Mc5dFlowStudio({
                 <span className="hidden md:inline">/dev/fb*</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setOllamaModalOpen(true)}
+              title={`Configure Ollama (${ollamaStatus.model})`}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-violet-300 bg-violet-50/90 px-2 py-1 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  ollamaStatus.online === true
+                    ? 'bg-emerald-500'
+                    : ollamaStatus.online === false
+                      ? 'bg-rose-500'
+                      : 'bg-slate-400'
+                }`}
+              />
+              <Cpu className="h-3 w-3" />
+              <span className="hidden lg:inline">Ollama</span>
+            </button>
 
             <button
               type="button"
@@ -2543,6 +2592,17 @@ export function Mc5dFlowStudio({
                 type="button"
                 onClick={() => {
                   setPanelsOpen(false);
+                  setOllamaModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded border border-violet-300 bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 dark:border-violet-500/50 dark:bg-violet-500/15 dark:text-violet-200"
+              >
+                <Cpu className="h-3 w-3" />
+                <span>Ollama Models</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPanelsOpen(false);
                   onNavigateSuite('book');
                 }}
                 className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200"
@@ -2581,6 +2641,32 @@ export function Mc5dFlowStudio({
                 fb0
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ollama Configuration Modal */}
+      {ollamaModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ollama Configuration"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => setOllamaModalOpen(false)}
+        >
+          <div
+            className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <OllamaModelConfig
+              onSaved={(saved: OllamaStudioConfig) => {
+                setOllamaStatus((prev) => ({ ...prev, model: saved.model }));
+                fetchOllamaHealth(saved.baseUrl)
+                  .then((h) => setOllamaStatus({ online: h.aiConfigured, model: saved.model }))
+                  .catch(() => setOllamaStatus({ online: false, model: saved.model }));
+              }}
+              onClose={() => setOllamaModalOpen(false)}
+            />
           </div>
         </div>
       )}

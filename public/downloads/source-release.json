@@ -1,10 +1,10 @@
 {
   "filename": "cqnl-programmers-lab-source.tar.gz",
   "url": "/downloads/cqnl-programmers-lab-source.tar.gz",
-  "bytes": 3591097,
-  "sizeLabel": "3.42 MB",
-  "sha256": "2ea8d320cf3925f250b1557bc3ce78263adc76ae0eba9c1b4470fd5116b76da5",
-  "fileCount": 236,
-  "generatedAt": "2026-12-31T16:28:23.330Z",
+  "bytes": 3606266,
+  "sizeLabel": "3.44 MB",
+  "sha256": "3c2d9c22cfde7a42f3864356acd879320d20baf87eb06a0cad7a7809e1298998",
+  "fileCount": 238,
+  "generatedAt": "2026-12-31T16:49:47.663Z",
   "quickStart": "tar -xzf cqnl-programmers-lab-source.tar.gz && cd cqnl-programmers-lab && npm install && npm run dev"
 }

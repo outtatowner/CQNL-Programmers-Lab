@@ -129,6 +129,7 @@ import { QtWysiwygEditor } from './QtWysiwygEditor';
 import { SensorSimPanel } from './SensorSimPanel';
 import { Tensor5dView } from './Tensor5dView';
 import { UmlSchemeStudio } from './UmlSchemeStudio';
+import { OllamaModelConfig } from './OllamaModelConfig';
 import { CqnlNetProofPanel } from './CqnlNetProofPanel';
 import {
   buildCqnlNetProjectBundle,
@@ -424,6 +425,7 @@ export function Esp32IdeView({
   );
   const [projectModalTab, setProjectModalTab] = useState<'projects' | 'serial' | null>(null);
   const [fbModalOpen, setFbModalOpen] = useState(false);
+  const [ollamaModalOpen, setOllamaModalOpen] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const virtualStepRef = useRef<Record<string, number>>({});
   const widgetsRef = useRef<QtCanvasWidget[]>(wysiwygWidgets);
@@ -2274,6 +2276,15 @@ export function Esp32IdeView({
             </button>
             <button
               type="button"
+              onClick={() => setOllamaModalOpen(true)}
+              aria-label="Open Ollama configuration"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-violet-300 bg-violet-50/90 px-2 py-1 text-[11px] font-semibold text-violet-800 transition-colors hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
+            >
+              <Cpu className="h-3 w-3" />
+              <span className="hidden lg:inline">Ollama</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setProjectModalTab('serial')}
               aria-label="Open USB serial monitor"
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
@@ -3587,6 +3598,22 @@ export function Esp32IdeView({
           onClose={() => setFbModalOpen(false)}
           onJumpToTab={(t) => setIdeTab(t)}
         />
+      )}
+      {ollamaModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ollama Configuration"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => setOllamaModalOpen(false)}
+        >
+          <div
+            className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <OllamaModelConfig onClose={() => setOllamaModalOpen(false)} />
+          </div>
+        </div>
       )}
       <LiveValidationToasts
         toasts={toasts}
