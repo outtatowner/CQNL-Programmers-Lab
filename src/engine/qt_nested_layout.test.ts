@@ -1,24 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getEsp32Profile, type Esp32DisplayProfile } from './esp32s3';
+import { DEFAULT_ESP32_CONFIG, getEsp32Profile, type Esp32DisplayProfile } from './esp32s3';
 import { compileLispToAsm } from './lisp';
+import { buildFb1FrameData } from './qt_fb1';
 import {
+  addTabPageToWidget,
+  createMultiPageTabbedPreset,
   createNestedDashboardPreset,
   deleteWidgetCascade,
   formatHwaHierarchySexpr,
   getContainerBreadcrumbs,
   getDirectChildren,
+  getTabTitlesForWidget,
   isAutoLayoutQtClass,
   isContainerQtClass,
   renameWidgetIdCascade,
+  reparentWidgetSafe,
   reorderSiblingInContainer,
   resolveStaticLayout,
+  syncTabWidgetTitles,
 } from './qt_nested_layout';
 import {
   defaultWysiwygWidgets,
   generateWysiwygCode,
+  getEffectiveBaseFont,
   type QtCanvasWidget,
 } from './qt_wysiwyg';
+import { buildMultiPageUiFromModel, createUmlPreset } from './uml_to_scheme';
 import { assemble, createInitialVMState, runVM } from './vm';
 
 test('isContainerQtClass and isAutoLayoutQtClass classify all layout and frame containers', () => {
@@ -237,4 +245,108 @@ test('generateWysiwygCode emits recursive HWA S-expr and compile-time static C++
   const vm = runVM(createInitialVMState(), program, 6000);
   assert.equal(vm.flags.halted, true);
   assert.equal(vm.error, null);
+});
+
+test('Weighted and fixed-span QVBoxLayout keeps header/status compact while expanding main content', () => {
+  const widgets: QtCanvasWidget[] = [
+    { id: 'root', qtClass: 'QVBoxLayout', label: 'Root', x: 0, y: 0, w: 240, h: 240, action: '', value: '', color: 'sky', layoutPadding: 4, layoutGap: 4 },
+    { id: 'hdr', qtClass: 'QLabel', label: 'Header', x: 0, y: 0, w: 200, h: 22, action: '', value: 'Header', color: 'sky', parentId: 'root', layoutFixedSize: 22 },
+    { id: 'body', qtClass: 'QTabWidget', label: 'Pages', x: 0, y: 0, w: 200, h: 120, action: '', value: 'Live | Ctrl', color: 'sky', parentId: 'root', layoutWeight: 1 },
+    { id: 'bar', qtClass: 'QStatusBar', label: 'Status', x: 0, y: 0, w: 200, h: 16, action: '', value: 'OK', color: 'slate', parentId: 'root', layoutFixedSize: 16 },
+  ];
+  const layout = resolveStaticLayout(widgets, 240, 240);
+  assert.equal(layout.byId['hdr'].absH, 22);
+  assert.equal(layout.byId['bar'].absH, 16);
+  // Content height: 240 - 8 padding - 8 gaps - 22 hdr - 16 bar = 186
+  assert.equal(layout.byId['body'].absH, 186);
+  assert.equal(layout.byId['bar'].absY + layout.byId['bar'].absH, 236);
+});
+
+test('Multi-page tabbed preset and buildMultiPageUiFromModel fit all 5 ESP32 profiles with interactive pages', () => {
+  const profiles: Esp32DisplayProfile[] = [
+    'st7789_240',
+    'ili9341_320',
+    'ssd1306_128',
+    'gc9a01_240',
+    'sh8601_466',
+  ];
+  const sampleUml = createUmlPreset('sat_net');
+  for (const profile of profiles) {
+    const meta = getEsp32Profile(profile);
+    const preset = createMultiPageTabbedPreset(profile, 'Hub App');
+    const layout = resolveStaticLayout(preset, meta.width, meta.height);
+    assert.ok(layout.resolved.some((r) => r.widget.qtClass === 'QTabWidget'), `${profile} preset should include QTabWidget`);
+    for (const r of layout.resolved) {
+      assert.ok(r.absX >= 0 && r.absY >= 0);
+      assert.ok(r.absX + r.absW <= meta.width, `${profile}/${r.widget.id} exceeds width`);
+      assert.ok(r.absY + r.absH <= meta.height, `${profile}/${r.widget.id} exceeds height`);
+    }
+
+    const fromSpec = buildMultiPageUiFromModel(sampleUml, {
+      ...DEFAULT_ESP32_CONFIG,
+      profile,
+    });
+    const specLayout = resolveStaticLayout(fromSpec, meta.width, meta.height);
+    assert.ok(specLayout.resolved.some((r) => r.widget.qtClass === 'QTabWidget'));
+    for (const r of specLayout.resolved) {
+      assert.ok(r.absX >= 0 && r.absY >= 0);
+      assert.ok(r.absX + r.absW <= meta.width, `${profile}/spec/${r.widget.id} exceeds width`);
+      assert.ok(r.absY + r.absH <= meta.height, `${profile}/spec/${r.widget.id} exceeds height`);
+    }
+  }
+});
+
+test('Tab page management, reparenting cycle guard, and synced tab titles work deterministically', () => {
+  const base = createMultiPageTabbedPreset('st7789_240');
+  const tabsId = 'mp_tabs';
+  const beforeKids = getDirectChildren(base, tabsId);
+  assert.equal(beforeKids.length, 3);
+  assert.deepEqual(getTabTitlesForWidget(base.find((w) => w.id === tabsId)!, beforeKids), ['Live', 'Controls', 'Data']);
+
+  const added = addTabPageToWidget(base, tabsId, 'Diag');
+  assert.equal(getDirectChildren(added.widgets, tabsId).length, 4);
+  const updatedTabs = added.widgets.find((w) => w.id === tabsId)!;
+  assert.equal(updatedTabs.activeChildIdx, 3);
+  assert.equal(updatedTabs.value, 'Live | Controls | Data | Diag');
+
+  // Rename a page label and sync titles
+  const renamedPage = added.widgets.map((w) => (w.id === added.newPageId ? { ...w, label: 'Health' } : w));
+  const synced = syncTabWidgetTitles(renamedPage, tabsId);
+  assert.equal(synced.find((w) => w.id === tabsId)!.value, 'Live | Controls | Data | Health');
+
+  // Cycle guard refuses moving root into its own descendant
+  const cycleAttempt = reparentWidgetSafe(synced, 'mp_root', tabsId);
+  assert.equal(cycleAttempt.find((w) => w.id === 'mp_root')!.parentId, undefined);
+
+  // Valid reparent moves a leaf widget into the new page
+  const moved = reparentWidgetSafe(synced, 'mp_log', added.newPageId);
+  assert.equal(moved.find((w) => w.id === 'mp_log')!.parentId, added.newPageId);
+});
+
+test('Base font (size/bold/italic) propagates to effective font, /dev/fb1 CRC32, and C++17 struct', () => {
+  const config = {
+    ...DEFAULT_ESP32_CONFIG,
+    profile: 'st7789_240' as const,
+  };
+  const plain: QtCanvasWidget[] = [
+    { id: 'lbl', qtClass: 'QLabel', label: 'Hello', x: 10, y: 10, w: 120, h: 24, action: '', value: 'Hello', color: 'sky' },
+  ];
+  const styled: QtCanvasWidget[] = [
+    { ...plain[0], fontSize: 16, fontBold: true, fontItalic: true },
+  ];
+
+  const eff = getEffectiveBaseFont(styled[0], false);
+  assert.equal(eff.fontSize, 16);
+  assert.equal(eff.fontBold, true);
+  assert.equal(eff.fontItalic, true);
+
+  const f1 = buildFb1FrameData(config, plain, '42', 1);
+  const f2 = buildFb1FrameData(config, styled, '42', 1);
+  assert.notEqual(f1.checksumHex, f2.checksumHex);
+
+  const code = generateWysiwygCode(styled, 'Font Demo', 'st7789_240');
+  assert.ok(code.cpp.includes('uint8_t font_size;'));
+  assert.ok(code.cpp.includes('uint8_t font_flags;'));
+  // 16px, bold|italic = 3, active_child = 0
+  assert.ok(code.cpp.includes('16, 3, 0 },'));
 });

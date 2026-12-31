@@ -72,7 +72,7 @@ export function buildFb1FrameData(
   const payload = `${config.profile}|${width}x${height}|${displayValue}|${epoch}|${layout.resolved
     .map(
       (r) =>
-        `${r.widget.id}:${r.widget.qtClass}:${r.absX},${r.absY},${r.absW},${r.absH}:${r.parentId ?? ''}:${r.visible ? 1 : 0}:${r.widget.label}:${r.widget.value}:${r.widget.color}`
+        `${r.widget.id}:${r.widget.qtClass}:${r.absX},${r.absY},${r.absW},${r.absH}:${r.parentId ?? ''}:${r.visible ? 1 : 0}:${r.widget.activeChildIdx ?? 0}:${r.widget.fontSize ?? ''}:${r.widget.fontBold ? 1 : 0}${r.widget.fontItalic ? 1 : 0}:${r.widget.layoutWeight ?? ''}:${r.widget.layoutFixedSize ?? ''}:${r.widget.label}:${r.widget.value}:${r.widget.color}`
     )
     .join(';')}`;
   const hash = crc32(enc.encode(payload));

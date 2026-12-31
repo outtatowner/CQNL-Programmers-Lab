@@ -47,9 +47,13 @@ import {
   type UmlUserStoryAnnotation,
 } from '../engine/uml_user_stories';
 import {
+  approveContractByAi,
+  approveContractByHuman,
   buildSpecificationDocument,
+  reopenContractAsWorkingSpec,
   type SpecificationDocument,
 } from '../engine/uml_spec_doc';
+import { buildPrintableSpecHtml } from '../engine/cqnl_project_bundle';
 import {
   DEFAULT_STAGE_STEPS,
   loadOllamaConfig,
@@ -410,6 +414,10 @@ export function UmlSchemeStudio({
       ratifiedOverride: baseSpec?.ratified,
       version: baseSpec?.version ?? 1,
       previousId: baseSpec?.id,
+      status: baseSpec?.status,
+      quorum: baseSpec?.quorum,
+      contractSeal: baseSpec?.contractSeal,
+      reopenHistory: baseSpec?.reopenHistory,
     });
   }, [compiled, config, localSpec, model, specDoc, specIdeaInput]);
 
@@ -522,32 +530,53 @@ export function UmlSchemeStudio({
     }
   };
 
-  const handleRatifySpec = () => {
-    const sealed = buildSpecificationDocument(model, compiled, config, {
-      ideaPrompt: liveSpec.ideaPrompt,
-      rounds: [
-        ...liveSpec.rounds,
-        {
-          round: liveSpec.rounds.length + 1,
-          source: 'student',
-          score: Math.max(liveSpec.ratificationScore, liveSpec.ratificationThreshold),
-          ratified: true,
-          summary: 'Ratified & sealed by student (self := student).',
-          addedInvariants: 0,
-          addedStories: 0,
-          addedStates: 0,
-          resolvedIssues: ['Student sealed specification for Studio 5D'],
-          openQuestions: [],
-          timestamp: new Date().toISOString(),
-        },
-      ],
-      ratifiedOverride: true,
-      version: liveSpec.version + 1,
-      previousId: liveSpec.id,
+  const handleHumanApproveSpec = () => {
+    const next = approveContractByHuman(liveSpec, 'student');
+    commitSpec(next);
+    setMaterializedNotice({
+      tone: 'ok',
+      text:
+        next.status === 'contract_sealed'
+          ? `Software Contract v${next.version} sealed by Human-AI Quorum (${next.contractSeal?.crc32}).`
+          : `Human sign-off recorded on v${next.version}; awaiting AI co-sign.`,
     });
-    commitSpec(sealed);
-    setMaterializedNotice({ tone: 'ok', text: `Specification "${sealed.title}" ratified & sealed.` });
   };
+
+  const handleAiApproveSpec = () => {
+    const next = approveContractByAi(liveSpec, 'cqnl-verifier');
+    commitSpec(next);
+    setMaterializedNotice({
+      tone: next.quorum.aiApproved ? 'ok' : 'fallback',
+      text:
+        next.status === 'contract_sealed'
+          ? `Software Contract v${next.version} sealed by Human-AI Quorum (${next.contractSeal?.crc32}).`
+          : next.quorum.aiApproved
+            ? `AI verified Human↔LLM equivalence (${next.semanticCrc32}); awaiting human co-sign.`
+            : 'AI withheld co-sign due to Human↔LLM equivalence drift.',
+    });
+  };
+
+  const handleReopenSpec = (reason: string) => {
+    const reopened = reopenContractAsWorkingSpec(liveSpec, reason, 'student');
+    commitSpec(reopened);
+    setMaterializedNotice({
+      tone: 'fallback',
+      text: `Reopened as Open Working Spec v${reopened.version} until re-sealed by Human-AI Quorum.`,
+    });
+  };
+
+  const handleDownloadPrintableSpec = () => {
+    const html = buildPrintableSpecHtml(liveSpec);
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${liveSpec.id || 'cqnl_spec'}_uml_spec.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRatifySpec = handleHumanApproveSpec;
 
   const handleMaterialize = async (targetView: 'studio' | 'epoc' | 'wysiwyg') => {
     if (isMaterializing) return;
@@ -854,7 +883,11 @@ export function UmlSchemeStudio({
           spec={liveSpec}
           refining={specBusy === 'refine'}
           onRefineRound={() => void handleRefineSpecRound()}
+          onHumanApprove={handleHumanApproveSpec}
+          onAiApprove={handleAiApproveSpec}
+          onReopenSpec={handleReopenSpec}
           onRatify={handleRatifySpec}
+          onDownloadPrintable={handleDownloadPrintableSpec}
           onSendToStudio={() => void handleMaterialize('studio')}
           onClose={() => setShowSpecPanel(false)}
         />

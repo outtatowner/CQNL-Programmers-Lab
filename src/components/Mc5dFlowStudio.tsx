@@ -66,6 +66,7 @@ import {
 import type { IdeMc5dTab } from '../engine/ide_mc5d_map';
 import { NerdyAppHeaderExpr } from './NerdyAppHeaderExpr';
 import { OllamaModelConfig } from './OllamaModelConfig';
+import { HeaderFileMenu } from './HeaderFileMenu';
 import { StudioScopeNavBar } from './StudioScopeNavBar';
 import { compileLispToAsm, formatValue } from '../engine/lisp';
 import type { QtLispHandler, HandlerEventType } from '../engine/lisp_handlers';
@@ -243,6 +244,9 @@ export interface Mc5dFlowStudioProps {
   onCalcEquals: () => void;
   onCustomLispEval: (expr: string, output: string[], error: string | null) => void;
   onDownloadZip: () => void;
+  onDownloadPrintableSpec?: () => void;
+  onSaveProjectToDisk?: () => void;
+  onOpenProjectFromDisk?: (file: File) => void;
   onOpenIdeTab: (tab: IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope') => void;
   onNavigateSuite: (tab: Exclude<ActiveTab, 'esp32ide'>) => void;
   onOpenProjectsModal: () => void;
@@ -393,6 +397,9 @@ export function Mc5dFlowStudio({
   onCalcEquals,
   onCustomLispEval,
   onDownloadZip,
+  onDownloadPrintableSpec,
+  onSaveProjectToDisk,
+  onOpenProjectFromDisk,
   onOpenIdeTab,
   onNavigateSuite,
   onOpenProjectsModal,
@@ -1417,24 +1424,6 @@ export function Mc5dFlowStudio({
               </button>
             )}
 
-            {onOpenSpecPanel && (
-              <button
-                type="button"
-                onClick={onOpenSpecPanel}
-                title="Open Specification Document"
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded border px-2 py-1 text-[11px] font-semibold ${
-                  specDoc?.ratified
-                    ? 'border-emerald-300 bg-emerald-50/90 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200'
-                    : 'border-sky-300 bg-sky-50/90 text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200'
-                }`}
-              >
-                <ShieldCheck className="h-3 w-3" />
-                <span className="hidden lg:inline">
-                  {specDoc ? `Spec ${specDoc.ratificationScore}%` : 'Spec'}
-                </span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => setOllamaModalOpen(true)}
@@ -1463,14 +1452,12 @@ export function Mc5dFlowStudio({
               <span className="hidden sm:inline">Panels</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onDownloadZip}
-              className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
-            >
-              <Download className="h-3 w-3" />
-              <span className="hidden sm:inline">ZIP</span>
-            </button>
+            <HeaderFileMenu
+              onDownloadZip={onDownloadZip}
+              onDownloadPrintableSpec={onDownloadPrintableSpec ?? (() => onOpenSpecPanel?.())}
+              onSaveProjectToDisk={onSaveProjectToDisk ?? (() => onOpenProjectsModal())}
+              onOpenProjectFromDisk={onOpenProjectFromDisk ?? (() => onOpenProjectsModal())}
+            />
 
             <button
               type="button"
@@ -1491,6 +1478,9 @@ export function Mc5dFlowStudio({
           }}
           onSelectSecondary={(tab) => onOpenIdeTab(tab)}
           onOpenTextbook={() => onNavigateSuite('book')}
+          onOpenSpec={onOpenSpecPanel}
+          specScore={specDoc?.ratificationScore ?? null}
+          isContractSealed={specDoc?.status === 'contract_sealed'}
         />
 
         {/* 3-ZONE RESIZABLE FULL-HEIGHT DESKTOP COCKPIT */}

@@ -1,19 +1,21 @@
 /**
- * Dedicated Specification Document Panel
+ * Dedicated Specification Document & Software Contract Panel
  *
- * Displays the live or ratified UML->Scheme Specification Document generated
- * during the recursive () -> Idea -> UML->Scheme -> Studio 5D pipeline.
- * Supports:
- * - Live Overview & Datum/Factum/Qualia breakdown
- * - Native part binding matrix, state machine transitions, invariants & non-claims
- * - Recursive Refinement History (each LLM/fallback round, deltas, open questions)
- * - Full Markdown export (copy & download `.md`)
- * - Direct student actions: Refine Round (LLM), Ratify & Seal, Send to Studio 5D
+ * Displays the co-authored specification in BOTH equivalent representations:
+ * - Human representation (Overview, Datum/Factum/Qualia, UML bindings, Markdown, printable HTML)
+ * - LLM-equivalent representation (canonical `cqnl-llm-contract-v1` JSON + prompt bundle)
+ *
+ * Lifecycle:
+ * - OPEN WORKING SPEC: editable/refinable until BOTH Human and AI approve.
+ * - SOFTWARE CONTRACT: sealed by Human-AI quorum with deterministic CRC32/hash.
+ * - Any update (or explicit Reopen) returns it to Open Working Spec until re-sealed by quorum.
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Bot,
+  Braces,
   Check,
   CheckCircle2,
   Copy,
@@ -22,55 +24,78 @@ import {
   FileText,
   History,
   Loader2,
+  Lock,
+  Printer,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Unlock,
+  UserCheck,
   X,
 } from 'lucide-react';
-import type { SpecificationDocument } from '../engine/uml_spec_doc';
+import {
+  ensureSpecContractFields,
+  renderLlmContractJson,
+  renderLlmSystemPromptBundle,
+  verifySpecEquivalence,
+  type SpecificationDocument,
+} from '../engine/uml_spec_doc';
 
 interface SpecDocumentPanelProps {
   spec: SpecificationDocument | null;
   refining?: boolean;
   onRefineRound?: () => void;
+  onHumanApprove?: () => void;
+  onAiApprove?: () => void;
+  onReopenSpec?: (reason: string) => void;
   onRatify?: () => void;
+  onDownloadPrintable?: () => void;
   onSendToStudio?: () => void;
   onClose?: () => void;
   compact?: boolean;
 }
 
-type SpecTab = 'overview' | 'rounds' | 'markdown';
+type SpecTab = 'overview' | 'rounds' | 'markdown' | 'llm';
 
 export function SpecDocumentPanel({
-  spec,
+  spec: rawSpec,
   refining = false,
   onRefineRound,
+  onHumanApprove,
+  onAiApprove,
+  onReopenSpec,
   onRatify,
+  onDownloadPrintable,
   onSendToStudio,
   onClose,
   compact = false,
 }: SpecDocumentPanelProps) {
   const [tab, setTab] = useState<SpecTab>('overview');
-  const [copied, setCopied] = useState(false);
+  const [copiedMode, setCopiedMode] = useState<'md' | 'json' | 'prompt' | null>(null);
+  const [reopening, setReopening] = useState(false);
+  const [reopenReason, setReopenReason] = useState('');
 
-  const handleCopy = async () => {
-    if (!spec) return;
+  const spec = useMemo(() => (rawSpec ? ensureSpecContractFields(rawSpec) : null), [rawSpec]);
+  const equivalence = useMemo(() => (spec ? verifySpecEquivalence(spec) : null), [spec]);
+  const llmJson = useMemo(() => (spec ? renderLlmContractJson(spec) : ''), [spec]);
+  const llmPrompt = useMemo(() => (spec ? renderLlmSystemPromptBundle(spec) : ''), [spec]);
+
+  const copyText = async (mode: 'md' | 'json' | 'prompt', text: string) => {
     try {
-      await navigator.clipboard.writeText(spec.markdown);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      await navigator.clipboard.writeText(text);
+      setCopiedMode(mode);
+      window.setTimeout(() => setCopiedMode(null), 1600);
     } catch {
       /* ignore clipboard restrictions */
     }
   };
 
-  const handleDownloadMd = () => {
-    if (!spec) return;
-    const blob = new Blob([spec.markdown], { type: 'text/markdown;charset=utf-8' });
+  const downloadFile = (filename: string, content: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${spec.id || 'specification'}.md`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -81,7 +106,7 @@ export function SpecDocumentPanel({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
             <FileText className="h-4 w-4" />
-            <span>Specification Document</span>
+            <span>Open Working Spec / Software Contract</span>
           </div>
           {onClose && (
             <button
@@ -95,39 +120,69 @@ export function SpecDocumentPanel({
           )}
         </div>
         <p className="mt-3 text-xs text-slate-600 dark:text-slate-400">
-          No Specification Document drafted yet. Enter an idea on the landing page, run the UML→Scheme generator, or click <strong>Pipeline</strong> inside Studio 5D to generate and ratify a spec.
+          No specification drafted yet. Enter an idea on the landing page, run the UML→Scheme generator, or launch the pipeline inside Studio 5D to generate an Open Working Spec with both Human Markdown and LLM-equivalent JSON views. Once both Human and AI sign off, it seals as the <strong>Software Contract</strong>.
         </p>
       </section>
     );
   }
 
+  const isSealed = spec.status === 'contract_sealed' && Boolean(spec.contractSeal);
+  const humanApproveFn = onHumanApprove ?? onRatify;
+
+  const handleConfirmReopen = () => {
+    if (!onReopenSpec) return;
+    onReopenSpec(reopenReason.trim() || 'Update required — reopened for co-authored revision');
+    setReopenReason('');
+    setReopening(false);
+  };
+
   return (
     <section
-      className={`flex flex-col rounded-xl border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-[#0E131D] dark:text-slate-100 ${
-        compact ? 'p-3' : 'p-4'
-      }`}
+      className={`flex flex-col rounded-xl border bg-white text-slate-900 dark:bg-[#0E131D] dark:text-slate-100 ${
+        isSealed
+          ? 'border-emerald-400/70 dark:border-emerald-500/50'
+          : 'border-slate-200 dark:border-slate-800'
+      } ${compact ? 'p-3' : 'p-4'}`}
     >
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <FileText className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+            {isSealed ? (
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <FileText className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+            )}
             <h2 className="truncate font-mono text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
               {spec.title}
             </h2>
             <span
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                spec.ratified
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                isSealed
+                  ? 'border border-emerald-400/60 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                  : 'border border-amber-400/60 bg-amber-500/15 text-amber-800 dark:text-amber-300'
               }`}
             >
-              {spec.ratified ? <ShieldCheck className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
-              {spec.ratified ? 'Ratified' : 'Draft'}
+              {isSealed ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
+              {isSealed ? 'Software Contract' : 'Open Working Spec'}
             </span>
             <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
               v{spec.version} · {spec.ratificationScore}%
             </span>
+            {equivalence && (
+              <span
+                title={`Human Markdown and LLM JSON equivalence check: ${equivalence.semanticHash}`}
+                className={`font-mono text-[10px] font-semibold ${
+                  equivalence.equivalent
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {equivalence.equivalent
+                  ? `≡ LLM ${spec.semanticCrc32}`
+                  : '≠ LLM DRIFT'}
+              </span>
+            )}
           </div>
           <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">
             {spec.groundingAxiom}
@@ -146,8 +201,113 @@ export function SpecDocumentPanel({
         )}
       </div>
 
+      {/* Human-AI Quorum Contract Strip */}
+      <div
+        className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
+          isSealed
+            ? 'border-emerald-300/80 bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-emerald-500/10'
+            : 'border-amber-300/70 bg-amber-50/60 dark:border-amber-500/35 dark:bg-amber-500/10'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
+          <span className="font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+            Quorum
+          </span>
+          <span
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold ${
+              spec.quorum.humanApproved
+                ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+                : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+            }`}
+          >
+            <UserCheck className="h-3 w-3" />
+            Human: {spec.quorum.humanApproved ? spec.quorum.humanSigner || 'signed' : 'pending'}
+          </span>
+          <span
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold ${
+              spec.quorum.aiApproved
+                ? 'bg-violet-500/15 text-violet-800 dark:text-violet-200'
+                : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+            }`}
+          >
+            <Bot className="h-3 w-3" />
+            AI: {spec.quorum.aiApproved ? spec.quorum.aiSigner || 'signed' : 'pending'}
+          </span>
+          {isSealed && spec.contractSeal && (
+            <span className="text-[10px] text-emerald-800 dark:text-emerald-300">
+              Sealed {spec.contractSeal.crc32}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!isSealed && onAiApprove && !spec.quorum.aiApproved && (
+            <button
+              type="button"
+              onClick={onAiApprove}
+              className="inline-flex items-center gap-1 rounded border border-violet-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-500/40 dark:bg-[#0B0F17] dark:text-violet-200 dark:hover:bg-violet-500/20"
+            >
+              <Bot className="h-3 w-3" />
+              <span>AI Verify &amp; Co-Sign</span>
+            </button>
+          )}
+          {!isSealed && humanApproveFn && !spec.quorum.humanApproved && (
+            <button
+              type="button"
+              onClick={humanApproveFn}
+              className="inline-flex items-center gap-1 rounded border border-emerald-400 bg-emerald-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+            >
+              <CheckCircle2 className="h-3 w-3" />
+              <span>{spec.quorum.aiApproved ? 'Human Sign & Seal Contract' : 'Human Approve'}</span>
+            </button>
+          )}
+          {isSealed && onReopenSpec && !reopening && (
+            <button
+              type="button"
+              onClick={() => setReopening(true)}
+              className="inline-flex items-center gap-1 rounded border border-amber-400/70 bg-white px-2 py-1 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-50 dark:border-amber-500/50 dark:bg-[#0B0F17] dark:text-amber-300 dark:hover:bg-amber-500/20"
+            >
+              <Unlock className="h-3 w-3" />
+              <span>Reopen for Update</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Inline Reopen Reason Form (no window.prompt) */}
+      {reopening && onReopenSpec && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50/90 px-3 py-2 dark:border-amber-500/40 dark:bg-amber-500/10">
+          <input
+            type="text"
+            value={reopenReason}
+            onChange={(e) => setReopenReason(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleConfirmReopen();
+              if (e.key === 'Escape') setReopening(false);
+            }}
+            placeholder="Reason for reopening Software Contract (e.g., add fail-safe sensor pin)…"
+            aria-label="Reason for reopening Software Contract"
+            className="min-w-[200px] flex-1 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:outline-none dark:border-amber-500/40 dark:bg-[#0B0F17] dark:text-slate-100"
+          />
+          <button
+            type="button"
+            onClick={handleConfirmReopen}
+            className="rounded bg-amber-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-amber-700"
+          >
+            Convert to Open Spec
+          </button>
+          <button
+            type="button"
+            onClick={() => setReopening(false)}
+            className="rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px] text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
       {/* Readiness Progress + Hardware Preset Strip */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-[#0B0F17]">
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-[#0B0F17]">
         <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
           <span className="inline-flex items-center gap-1 rounded bg-slate-200/80 px-1.5 py-0.5 font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
             <Cpu className="h-3 w-3" />
@@ -173,12 +333,13 @@ export function SpecDocumentPanel({
 
       {/* Tabs + Action Buttons */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-[#0B0F17]">
+        <div className="flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-[#0B0F17]">
           {(
             [
               { id: 'overview', label: 'Overview & Qualia', icon: FileText },
-              { id: 'rounds', label: `Refinements (${spec.rounds.length})`, icon: History },
-              { id: 'markdown', label: 'Markdown', icon: Copy },
+              { id: 'rounds', label: `History (${spec.rounds.length})`, icon: History },
+              { id: 'markdown', label: 'Human MD', icon: Copy },
+              { id: 'llm', label: 'LLM Spec', icon: Braces },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -206,6 +367,7 @@ export function SpecDocumentPanel({
               type="button"
               disabled={refining}
               onClick={onRefineRound}
+              title={isSealed ? 'Refining reopens this Software Contract as an Open Working Spec' : 'Run a critique & refinement round'}
               className="inline-flex items-center gap-1 rounded border border-violet-300 bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200"
             >
               {refining ? (
@@ -213,35 +375,37 @@ export function SpecDocumentPanel({
               ) : (
                 <RefreshCw className="h-3 w-3" />
               )}
-              <span>{refining ? 'Refining…' : 'Refine Round'}</span>
-            </button>
-          )}
-          {onRatify && !spec.ratified && (
-            <button
-              type="button"
-              onClick={onRatify}
-              className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
-            >
-              <CheckCircle2 className="h-3 w-3" />
-              <span>Ratify Spec</span>
+              <span>{refining ? 'Refining…' : isSealed ? 'Refine (Reopens)' : 'Refine Round'}</span>
             </button>
           )}
           <button
             type="button"
-            onClick={() => void handleCopy()}
+            onClick={() => void copyText('md', spec.markdown)}
             className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
           >
-            {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-            <span>{copied ? 'Copied' : 'Copy MD'}</span>
+            {copiedMode === 'md' ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+            <span>{copiedMode === 'md' ? 'Copied' : 'Copy MD'}</span>
           </button>
           <button
             type="button"
-            onClick={handleDownloadMd}
+            onClick={() =>
+              downloadFile(`${spec.id || 'specification'}_v${spec.version}.md`, spec.markdown, 'text/markdown;charset=utf-8')
+            }
             className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
           >
             <Download className="h-3 w-3" />
             <span>.md</span>
           </button>
+          {onDownloadPrintable && (
+            <button
+              type="button"
+              onClick={onDownloadPrintable}
+              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+            >
+              <Printer className="h-3 w-3" />
+              <span>Print</span>
+            </button>
+          )}
           {onSendToStudio && (
             <button
               type="button"
@@ -257,7 +421,7 @@ export function SpecDocumentPanel({
       </div>
 
       {/* Tab Content */}
-      <div className={`mt-3 min-h-0 flex-1 overflow-y-auto ${compact ? 'max-h-[420px]' : 'max-h-[62vh]'}`}>
+      <div className={`mt-3 min-h-0 flex-1 overflow-y-auto ${compact ? 'max-h-[420px]' : 'max-h-[60vh]'}`}>
         {tab === 'overview' && (
           <div className="space-y-3 text-xs">
             <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-[#0B0F17]">
@@ -401,9 +565,24 @@ export function SpecDocumentPanel({
 
         {tab === 'rounds' && (
           <div className="space-y-2">
+            {spec.reopenHistory.length > 0 && (
+              <div className="rounded-lg border border-amber-300/70 bg-amber-50/60 p-2.5 dark:border-amber-500/40 dark:bg-amber-500/10">
+                <div className="font-mono text-[10px] font-bold uppercase text-amber-800 dark:text-amber-300">
+                  Contract Reopen Log ({spec.reopenHistory.length})
+                </div>
+                <ul className="mt-1 space-y-1 font-mono text-[10px] text-amber-950 dark:text-amber-200">
+                  {spec.reopenHistory.map((ev, i) => (
+                    <li key={`${ev.fromVersion}_${i}`}>
+                      v{ev.fromVersion} (seal {ev.previousSealCrc32}) reopened by {ev.reopenedBy}: {ev.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {spec.rounds.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                No recursive refinement rounds recorded yet. Click <strong>Refine Round</strong> to audit invariants, edge states, and qualia splits.
+                No recursive refinement rounds recorded yet. Click <strong>Refine Round</strong> or complete Human-AI quorum above to seal the Software Contract.
               </div>
             ) : (
               spec.rounds.map((r) => (
@@ -427,7 +606,7 @@ export function SpecDocumentPanel({
                         {r.model ? `:${r.model}` : ''}
                       </span>
                       <span className={r.ratified ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-                        {r.score}% {r.ratified ? '· RATIFIED' : '· OPEN'}
+                        {r.score}% {r.ratified ? '· SEALED' : '· OPEN'}
                       </span>
                     </div>
                     <span className="font-mono text-[10px] text-slate-500">
@@ -459,6 +638,58 @@ export function SpecDocumentPanel({
           <pre className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] leading-relaxed text-slate-800 select-text dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200">
             {spec.markdown}
           </pre>
+        )}
+
+        {tab === 'llm' && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 font-mono text-[10.5px] dark:border-sky-500/30 dark:bg-sky-500/10">
+              <div className="flex flex-wrap items-center gap-2 text-sky-900 dark:text-sky-200">
+                <span className="font-bold">cqnl-llm-contract-v1</span>
+                <span>·</span>
+                <span>
+                  Equivalence:{' '}
+                  <strong className={equivalence?.equivalent ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-600'}>
+                    {equivalence?.equivalent ? `VERIFIED (${spec.semanticCrc32})` : 'DRIFT'}
+                  </strong>
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void copyText('prompt', llmPrompt)}
+                  className="inline-flex items-center gap-1 rounded border border-violet-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-500/40 dark:bg-[#0B0F17] dark:text-violet-200"
+                >
+                  {copiedMode === 'prompt' ? <Check className="h-3 w-3 text-emerald-500" /> : <Bot className="h-3 w-3" />}
+                  <span>{copiedMode === 'prompt' ? 'Prompt Copied' : 'Copy LLM Prompt'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copyText('json', llmJson)}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                >
+                  {copiedMode === 'json' ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                  <span>{copiedMode === 'json' ? 'JSON Copied' : 'Copy JSON'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadFile(
+                      `${spec.id || 'contract'}_v${spec.version}.llm.json`,
+                      llmJson,
+                      'application/json;charset=utf-8'
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>.llm.json</span>
+                </button>
+              </div>
+            </div>
+            <pre className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[10.5px] leading-relaxed text-slate-800 select-text dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200">
+              {llmJson}
+            </pre>
+          </div>
         )}
       </div>
     </section>

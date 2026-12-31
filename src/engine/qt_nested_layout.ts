@@ -320,6 +320,220 @@ function splitStaticSpan(totalSpan: number, count: number, gap: number): Array<{
 }
 
 /**
+ * Deterministic compile-time weighted + fixed-span splitter for ESP32 static layouts.
+ * Honors child.layoutFixedSize (exact px cap when space permits) and child.layoutWeight
+ * (relative flex ratio, default 1). Falls back to exact equal split when no child sets either.
+ */
+function splitStaticSpanWeighted(
+  totalSpan: number,
+  children: ReadonlyArray<QtCanvasWidget>,
+  gap: number
+): Array<{ offset: number; size: number }> {
+  const count = children.length;
+  if (count <= 0) return [];
+  const hasSizingHint = children.some(
+    (c) =>
+      (typeof c.layoutFixedSize === 'number' && Number.isFinite(c.layoutFixedSize) && c.layoutFixedSize > 0) ||
+      (typeof c.layoutWeight === 'number' && Number.isFinite(c.layoutWeight) && c.layoutWeight > 0 && c.layoutWeight !== 1)
+  );
+  if (!hasSizingHint) {
+    return splitStaticSpan(totalSpan, count, gap);
+  }
+
+  const safeSpan = Math.max(count, Math.floor(totalSpan));
+  const maxGap = count > 1 ? Math.floor((safeSpan - count) / (count - 1)) : 0;
+  const effGap = Math.max(0, Math.min(gap, maxGap));
+  const available = Math.max(count, safeSpan - effGap * (count - 1));
+
+  const fixedIndices: number[] = [];
+  const flexIndices: number[] = [];
+  const sizes = new Array<number>(count).fill(1);
+
+  children.forEach((c, i) => {
+    if (typeof c.layoutFixedSize === 'number' && Number.isFinite(c.layoutFixedSize) && c.layoutFixedSize > 0) {
+      fixedIndices.push(i);
+    } else {
+      flexIndices.push(i);
+    }
+  });
+
+  // Allocate fixed children first while reserving at least 1px for every remaining child
+  let fixedBudget = 0;
+  const maxFixedTotal = Math.max(fixedIndices.length, available - flexIndices.length);
+  const rawFixed = fixedIndices.map((idx) => Math.max(4, Math.round(children[idx].layoutFixedSize!)));
+  const rawFixedSum = rawFixed.reduce((a, b) => a + b, 0);
+
+  if (fixedIndices.length > 0) {
+    if (rawFixedSum <= maxFixedTotal) {
+      fixedIndices.forEach((idx, j) => {
+        sizes[idx] = rawFixed[j];
+        fixedBudget += rawFixed[j];
+      });
+    } else {
+      // Scale fixed sizes proportionally down so nothing ever overflows
+      let allocated = 0;
+      fixedIndices.forEach((idx, j) => {
+        const share = Math.max(1, Math.floor((rawFixed[j] / Math.max(1, rawFixedSum)) * maxFixedTotal));
+        sizes[idx] = share;
+        allocated += share;
+      });
+      let rem = maxFixedTotal - allocated;
+      for (let j = 0; rem > 0 && j < fixedIndices.length; j++, rem--) {
+        sizes[fixedIndices[j]] += 1;
+      }
+      fixedBudget = maxFixedTotal;
+    }
+  }
+
+  // Distribute remaining space across flex children proportionally by layoutWeight
+  const remainingSpan = Math.max(0, available - fixedBudget);
+  if (flexIndices.length > 0) {
+    const weights = flexIndices.map((idx) => {
+      const w = children[idx].layoutWeight;
+      return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : 1;
+    });
+    const weightSum = weights.reduce((a, b) => a + b, 0);
+    let allocated = 0;
+    flexIndices.forEach((idx, j) => {
+      const s = Math.max(1, Math.floor((weights[j] / Math.max(0.001, weightSum)) * remainingSpan));
+      sizes[idx] = s;
+      allocated += s;
+    });
+    let rem = remainingSpan - allocated;
+    // Give remainder pixels from largest-weight child or first flex child for exact fit
+    let k = 0;
+    while (rem > 0) {
+      sizes[flexIndices[k % flexIndices.length]] += 1;
+      rem--;
+      k++;
+    }
+    // Trim 1px if rounding forced sum over available
+    while (rem < 0) {
+      const pick = flexIndices.find((idx) => sizes[idx] > 1);
+      if (pick === undefined) break;
+      sizes[pick] -= 1;
+      rem++;
+    }
+  } else if (fixedBudget < available && fixedIndices.length > 0) {
+    sizes[fixedIndices[fixedIndices.length - 1]] += available - fixedBudget;
+  }
+
+  const slots: Array<{ offset: number; size: number }> = [];
+  let cursor = 0;
+  for (let i = 0; i < count; i++) {
+    slots.push({ offset: cursor, size: sizes[i] });
+    cursor += sizes[i] + effGap;
+  }
+  return slots;
+}
+
+/**
+ * Resolves visible tab titles for a QTabWidget from its direct child pages,
+ * falling back to pipe-separated widget.value when it has no child widgets yet.
+ */
+export function getTabTitlesForWidget(
+  tabWidget: QtCanvasWidget,
+  directChildren: ReadonlyArray<QtCanvasWidget>
+): string[] {
+  if (directChildren.length > 0) {
+    return directChildren.map((child, idx) => (child.label || child.id || `Page ${idx + 1}`).trim());
+  }
+  const fromVal = (tabWidget.value || 'Main | Controls | Data')
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return fromVal.length > 0 ? fromVal : ['Main', 'IO'];
+}
+
+/**
+ * Synchronizes a QTabWidget's pipe-separated `value` string with its child page labels.
+ */
+export function syncTabWidgetTitles(
+  widgets: ReadonlyArray<QtCanvasWidget>,
+  tabWidgetId: string
+): QtCanvasWidget[] {
+  const kids = getDirectChildren(widgets, tabWidgetId);
+  if (kids.length === 0) return widgets.slice();
+  const nextValue = kids.map((k, idx) => (k.label || `Page ${idx + 1}`).trim()).join(' | ');
+  return widgets.map((w) => {
+    if (w.id !== tabWidgetId || w.qtClass !== 'QTabWidget') return w;
+    const maxIdx = Math.max(0, kids.length - 1);
+    const activeChildIdx = Math.max(0, Math.min(maxIdx, w.activeChildIdx ?? 0));
+    return { ...w, value: nextValue, activeChildIdx };
+  });
+}
+
+/**
+ * Appends a new nested QVBoxLayout page inside a QTabWidget or QStackedWidget and activates it.
+ */
+export function addTabPageToWidget(
+  widgets: ReadonlyArray<QtCanvasWidget>,
+  tabWidgetId: string,
+  pageLabel?: string
+): { widgets: QtCanvasWidget[]; newPageId: string } {
+  const existingIds = new Set(widgets.map((w) => w.id));
+  const kids = getDirectChildren(widgets, tabWidgetId);
+  const pageNum = kids.length + 1;
+  let newPageId = `${tabWidgetId}_p${pageNum}`;
+  let suffix = pageNum;
+  while (existingIds.has(newPageId)) {
+    suffix += 1;
+    newPageId = `${tabWidgetId}_p${suffix}`;
+  }
+  const label = (pageLabel?.trim() || `Page ${pageNum}`).slice(0, 20);
+  const newPage: QtCanvasWidget = {
+    id: newPageId,
+    qtClass: 'QVBoxLayout',
+    label,
+    x: 0,
+    y: 0,
+    w: 160,
+    h: 100,
+    action: `(tab ${tabWidgetId} ${kids.length})`,
+    value: '',
+    color: 'sky',
+    parentId: tabWidgetId,
+    layoutPadding: 3,
+    layoutGap: 3,
+  };
+  const nextList = [...widgets, newPage];
+  const synced = syncTabWidgetTitles(nextList, tabWidgetId).map((w) =>
+    w.id === tabWidgetId ? { ...w, activeChildIdx: kids.length } : w
+  );
+  return { widgets: synced, newPageId };
+}
+
+/**
+ * Safely reparents a widget into `newParentId` (or root when `null`), guarding against cycles.
+ */
+export function reparentWidgetSafe(
+  widgets: ReadonlyArray<QtCanvasWidget>,
+  widgetId: string,
+  newParentId: string | null
+): QtCanvasWidget[] {
+  if (newParentId === widgetId) return widgets.slice();
+  if (newParentId !== null) {
+    const target = widgets.find((w) => w.id === newParentId);
+    if (!target || !isContainerQtClass(target.qtClass)) return widgets.slice();
+    const descendants = getDescendantIds(widgets, widgetId);
+    if (descendants.has(newParentId)) return widgets.slice();
+  }
+  const oldParent = widgets.find((w) => w.id === widgetId)?.parentId ?? null;
+  let next = widgets.map((w) => {
+    if (w.id !== widgetId) return w;
+    if (newParentId === null) {
+      const rest = { ...w };
+      delete rest.parentId;
+      return rest;
+    }
+    return { ...w, parentId: newParentId };
+  });
+  if (oldParent) next = syncTabWidgetTitles(next, oldParent);
+  if (newParentId) next = syncTabWidgetTitles(next, newParentId);
+  return next;
+}
+
+/**
  * Deterministic compile-time static layout solver for ESP32 Qt<T> trees.
  * Guarantees integer coordinates strictly bounded by `[0..screenW] x [0..screenH]`.
  */
@@ -453,8 +667,7 @@ export function resolveStaticLayout(
     const gap = Math.max(0, Math.min(20, Math.round(w.layoutGap ?? defaultGapForClass(w.qtClass))));
 
     if (w.qtClass === 'QVBoxLayout') {
-      // Optional proportional height hints using child.h when children are containers vs leaf bars
-      const slots = splitStaticSpan(contentH, directChildren.length, gap);
+      const slots = splitStaticSpanWeighted(contentH, directChildren, gap);
       directChildren.forEach((child, i) => {
         const slot = slots[i];
         const childRect = {
@@ -466,7 +679,7 @@ export function resolveStaticLayout(
         visitNode(child, childRect, depth + 1, w.id, pathIds, visible, i);
       });
     } else if (w.qtClass === 'QHBoxLayout') {
-      const slots = splitStaticSpan(contentW, directChildren.length, gap);
+      const slots = splitStaticSpanWeighted(contentW, directChildren, gap);
       directChildren.forEach((child, i) => {
         const slot = slots[i];
         const childRect = {
@@ -495,7 +708,7 @@ export function resolveStaticLayout(
       });
     } else if (w.qtClass === 'QSplitter') {
       const isVertical = contentH > contentW * 1.15;
-      const slots = splitStaticSpan(isVertical ? contentH : contentW, directChildren.length, gap);
+      const slots = splitStaticSpanWeighted(isVertical ? contentH : contentW, directChildren, gap);
       directChildren.forEach((child, i) => {
         const slot = slots[i];
         const childRect = isVertical
@@ -885,6 +1098,478 @@ export function createNestedDashboardPreset(profile: Esp32DisplayProfile): QtCan
       value: '0',
       color: 'rose',
       parentId: 'hbox_controls',
+    },
+  ];
+}
+
+/**
+ * Generates a modern, properly sized, flowing multi-page embedded control layout
+ * rooted in a weighted QVBoxLayout with a compact header strip, interactive QTabWidget
+ * pages (Live / Controls / Data), and a compact status bar.
+ */
+export function createMultiPageTabbedPreset(
+  profile: Esp32DisplayProfile,
+  appTitle = 'Embedded Hub'
+): QtCanvasWidget[] {
+  const meta = getEsp32Profile(profile);
+  const W = meta.hasScreen ? meta.width : 240;
+  const H = meta.hasScreen ? meta.height : 240;
+  const isRound = meta.shape === 'round';
+  const isOled = W <= 130;
+
+  const insetX = isRound ? Math.round(W * 0.14) : isOled ? 1 : 4;
+  const insetY = isRound ? Math.round(H * 0.14) : isOled ? 1 : 4;
+  const rootW = Math.max(80, W - insetX * 2);
+  const rootH = Math.max(48, H - insetY * 2);
+  const shortTitle = appTitle.slice(0, isOled ? 12 : 18);
+
+  if (isOled) {
+    return [
+      {
+        id: 'mp_root',
+        qtClass: 'QVBoxLayout',
+        label: 'OLED Root',
+        x: insetX,
+        y: insetY,
+        w: rootW,
+        h: rootH,
+        action: '(hwa mp_root)',
+        value: '',
+        color: 'sky',
+        layoutPadding: 1,
+        layoutGap: 1,
+      },
+      {
+        id: 'mp_tabs',
+        qtClass: 'QTabWidget',
+        label: 'Pages',
+        x: 0,
+        y: 0,
+        w: rootW - 2,
+        h: rootH - 2,
+        action: '',
+        value: 'Live | Ctrl',
+        color: 'sky',
+        parentId: 'mp_root',
+        layoutPadding: 1,
+        layoutGap: 1,
+        activeChildIdx: 0,
+        layoutWeight: 1,
+        fontSize: 8,
+        fontBold: true,
+      },
+      {
+        id: 'mp_page_live',
+        qtClass: 'QHBoxLayout',
+        label: 'Live',
+        x: 0,
+        y: 0,
+        w: rootW - 4,
+        h: 36,
+        action: '',
+        value: '',
+        color: 'emerald',
+        parentId: 'mp_tabs',
+        layoutPadding: 1,
+        layoutGap: 2,
+      },
+      {
+        id: 'mp_lcd_main',
+        qtClass: 'QLCDNumber',
+        label: 'Val',
+        x: 0,
+        y: 0,
+        w: 72,
+        h: 30,
+        action: '(emit 42)',
+        value: '24.6',
+        color: 'emerald',
+        parentId: 'mp_page_live',
+        layoutWeight: 1.5,
+        fontSize: 13,
+        fontBold: true,
+      },
+      {
+        id: 'mp_led_ok',
+        qtClass: 'QStatusLed',
+        label: 'OK',
+        x: 0,
+        y: 0,
+        w: 40,
+        h: 30,
+        action: '(led 1)',
+        value: '1',
+        color: 'emerald',
+        parentId: 'mp_page_live',
+        layoutWeight: 1,
+        fontSize: 8,
+      },
+      {
+        id: 'mp_page_ctrl',
+        qtClass: 'QHBoxLayout',
+        label: 'Ctrl',
+        x: 0,
+        y: 0,
+        w: rootW - 4,
+        h: 36,
+        action: '',
+        value: '',
+        color: 'amber',
+        parentId: 'mp_tabs',
+        layoutPadding: 1,
+        layoutGap: 2,
+      },
+      {
+        id: 'mp_btn_run',
+        qtClass: 'QPushButton',
+        label: 'Run',
+        x: 0,
+        y: 0,
+        w: 54,
+        h: 28,
+        action: '(+ 1 1)',
+        value: '',
+        color: 'sky',
+        parentId: 'mp_page_ctrl',
+        fontSize: 9,
+        fontBold: true,
+      },
+      {
+        id: 'mp_btn_rst',
+        qtClass: 'QPushButton',
+        label: 'Reset',
+        x: 0,
+        y: 0,
+        w: 54,
+        h: 28,
+        action: '(reset 0)',
+        value: '',
+        color: 'rose',
+        parentId: 'mp_page_ctrl',
+        fontSize: 9,
+        fontBold: true,
+      },
+    ];
+  }
+
+  const hdrH = W >= 320 ? 24 : 22;
+  const barH = W >= 320 ? 18 : 16;
+
+  return [
+    {
+      id: 'mp_root',
+      qtClass: 'QVBoxLayout',
+      label: `${shortTitle} Root`,
+      x: insetX,
+      y: insetY,
+      w: rootW,
+      h: rootH,
+      action: '(hwa mp_root)',
+      value: '',
+      color: 'sky',
+      layoutPadding: 3,
+      layoutGap: 3,
+    },
+    {
+      id: 'mp_header',
+      qtClass: 'QHBoxLayout',
+      label: 'Header',
+      x: 0,
+      y: 0,
+      w: rootW - 6,
+      h: hdrH,
+      action: '(hwa mp_header)',
+      value: '',
+      color: 'slate',
+      parentId: 'mp_root',
+      layoutPadding: 1,
+      layoutGap: 4,
+      layoutFixedSize: hdrH,
+    },
+    {
+      id: 'mp_title',
+      qtClass: 'QLabel',
+      label: shortTitle,
+      x: 0,
+      y: 0,
+      w: 140,
+      h: hdrH - 2,
+      action: '',
+      value: shortTitle,
+      color: 'sky',
+      parentId: 'mp_header',
+      layoutWeight: 3,
+      fontSize: W >= 320 ? 12 : 10,
+      fontBold: true,
+    },
+    {
+      id: 'mp_led',
+      qtClass: 'QStatusLed',
+      label: 'OK',
+      x: 0,
+      y: 0,
+      w: 48,
+      h: hdrH - 2,
+      action: '(led 1)',
+      value: '1',
+      color: 'emerald',
+      parentId: 'mp_header',
+      layoutFixedSize: isRound ? 42 : 52,
+      fontSize: 8,
+    },
+    {
+      id: 'mp_tabs',
+      qtClass: 'QTabWidget',
+      label: 'App Pages',
+      x: 0,
+      y: 0,
+      w: rootW - 6,
+      h: rootH - hdrH - barH - 12,
+      action: '',
+      value: 'Live | Controls | Data',
+      color: 'sky',
+      parentId: 'mp_root',
+      layoutPadding: 3,
+      layoutGap: 2,
+      activeChildIdx: 0,
+      layoutWeight: 1,
+      fontSize: 9,
+      fontBold: true,
+    },
+    // Page 1: Live Overview
+    {
+      id: 'mp_page_live',
+      qtClass: 'QGridLayout',
+      label: 'Live',
+      x: 0,
+      y: 0,
+      w: rootW - 12,
+      h: 120,
+      action: '',
+      value: '',
+      color: 'emerald',
+      parentId: 'mp_tabs',
+      layoutPadding: 2,
+      layoutGap: 4,
+      layoutCols: 2,
+    },
+    {
+      id: 'mp_lcd_main',
+      qtClass: 'QLCDNumber',
+      label: 'Primary',
+      x: 0,
+      y: 0,
+      w: 92,
+      h: 48,
+      action: '(emit 24)',
+      value: '24.6',
+      color: 'emerald',
+      parentId: 'mp_page_live',
+      fontSize: W >= 320 ? 18 : 15,
+      fontBold: true,
+    },
+    {
+      id: 'mp_bar_load',
+      qtClass: 'QProgressBar',
+      label: 'Load',
+      x: 0,
+      y: 0,
+      w: 92,
+      h: 48,
+      action: '',
+      value: '68',
+      color: 'sky',
+      parentId: 'mp_page_live',
+      fontSize: 9,
+      fontBold: true,
+    },
+    {
+      id: 'mp_ntc',
+      qtClass: 'QThermistorSensor',
+      label: 'Temp',
+      x: 0,
+      y: 0,
+      w: 92,
+      h: 48,
+      action: '(cqnl:ntc-temp-c 1)',
+      value: '24',
+      color: 'amber',
+      parentId: 'mp_page_live',
+      hwInterface: 'ADC',
+      pins: [1],
+      unit: '°C',
+      fontSize: 9,
+    },
+    {
+      id: 'mp_ldr',
+      qtClass: 'QPhotoresistorSensor',
+      label: 'Ambient',
+      x: 0,
+      y: 0,
+      w: 92,
+      h: 48,
+      action: '(cqnl:ldr-lux 3)',
+      value: '640',
+      color: 'violet',
+      parentId: 'mp_page_live',
+      hwInterface: 'ADC',
+      pins: [3],
+      unit: 'lux',
+      fontSize: 9,
+    },
+    // Page 2: Controls
+    {
+      id: 'mp_page_ctrl',
+      qtClass: 'QVBoxLayout',
+      label: 'Controls',
+      x: 0,
+      y: 0,
+      w: rootW - 12,
+      h: 120,
+      action: '',
+      value: '',
+      color: 'violet',
+      parentId: 'mp_tabs',
+      layoutPadding: 2,
+      layoutGap: 4,
+    },
+    {
+      id: 'mp_slider_set',
+      qtClass: 'QSlider',
+      label: 'Setpoint',
+      x: 0,
+      y: 0,
+      w: 140,
+      h: 28,
+      action: '(clamp v ban3)',
+      value: '64',
+      color: 'sky',
+      parentId: 'mp_page_ctrl',
+      layoutWeight: 1,
+      fontSize: 9,
+    },
+    {
+      id: 'mp_chk_guard',
+      qtClass: 'QCheckBox',
+      label: 'Auto Guard',
+      x: 0,
+      y: 0,
+      w: 140,
+      h: 24,
+      action: '(toggle guard)',
+      value: 'true',
+      color: 'emerald',
+      parentId: 'mp_page_ctrl',
+      layoutFixedSize: 26,
+      fontSize: 9,
+    },
+    {
+      id: 'mp_ctrl_btns',
+      qtClass: 'QHBoxLayout',
+      label: 'Actions',
+      x: 0,
+      y: 0,
+      w: 140,
+      h: 32,
+      action: '',
+      value: '',
+      color: 'amber',
+      parentId: 'mp_page_ctrl',
+      layoutPadding: 1,
+      layoutGap: 4,
+      layoutFixedSize: 32,
+    },
+    {
+      id: 'mp_btn_run',
+      qtClass: 'QPushButton',
+      label: 'Sample',
+      x: 0,
+      y: 0,
+      w: 72,
+      h: 28,
+      action: '(+ 24 1)',
+      value: '',
+      color: 'sky',
+      parentId: 'mp_ctrl_btns',
+      fontSize: 10,
+      fontBold: true,
+    },
+    {
+      id: 'mp_btn_rst',
+      qtClass: 'QPushButton',
+      label: 'Reset',
+      x: 0,
+      y: 0,
+      w: 72,
+      h: 28,
+      action: '(reset 0)',
+      value: '',
+      color: 'rose',
+      parentId: 'mp_ctrl_btns',
+      fontSize: 10,
+      fontBold: true,
+    },
+    // Page 3: Data / Log
+    {
+      id: 'mp_page_data',
+      qtClass: 'QVBoxLayout',
+      label: 'Data',
+      x: 0,
+      y: 0,
+      w: rootW - 12,
+      h: 120,
+      action: '',
+      value: '',
+      color: 'amber',
+      parentId: 'mp_tabs',
+      layoutPadding: 2,
+      layoutGap: 4,
+    },
+    {
+      id: 'mp_table',
+      qtClass: 'QTableWidget',
+      label: 'Metrics',
+      x: 0,
+      y: 0,
+      w: 140,
+      h: 52,
+      action: '',
+      value: 'TEMP:24C | LUX:640 | LOAD:68% | MODE:AUTO',
+      color: 'emerald',
+      parentId: 'mp_page_data',
+      layoutWeight: 1.3,
+      fontSize: 8,
+    },
+    {
+      id: 'mp_log',
+      qtClass: 'QTextEdit',
+      label: 'Log',
+      x: 0,
+      y: 0,
+      w: 140,
+      h: 48,
+      action: '',
+      value: 'System ready\nAll bounds nominal',
+      color: 'slate',
+      parentId: 'mp_page_data',
+      layoutWeight: 1,
+      fontSize: 8,
+      fontItalic: true,
+    },
+    {
+      id: 'mp_status',
+      qtClass: 'QStatusBar',
+      label: 'Status',
+      x: 0,
+      y: 0,
+      w: rootW - 6,
+      h: barH,
+      action: '',
+      value: `${meta.short} · Ready · 0 heap`,
+      color: 'slate',
+      parentId: 'mp_root',
+      layoutFixedSize: barH,
+      fontSize: 8,
     },
   ];
 }

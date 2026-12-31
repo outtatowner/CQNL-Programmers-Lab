@@ -53,6 +53,114 @@ export interface SpecBindingEntry {
   datumSource: string;
 }
 
+export type SpecLifecycleStatus = 'open_spec' | 'contract_sealed';
+
+export interface ContractQuorumState {
+  humanApproved: boolean;
+  humanSigner: string | null;
+  humanApprovedAt: string | null;
+  aiApproved: boolean;
+  aiSigner: string | null;
+  aiApprovedAt: string | null;
+  quorumReached: boolean;
+}
+
+export interface SoftwareContractSeal {
+  contractId: string;
+  version: number;
+  semanticHash: string;
+  crc32: string;
+  sealedAt: string;
+  humanSigner: string;
+  aiSigner: string;
+  basis: 'human-ai-quorum';
+}
+
+export interface SpecReopenEvent {
+  fromVersion: number;
+  previousSealCrc32: string;
+  reason: string;
+  reopenedBy: string;
+  reopenedAt: string;
+}
+
+export interface LlmEquivalentSpec {
+  schema: 'cqnl-llm-contract-v1';
+  contract_id: string;
+  version: number;
+  lifecycle_status: SpecLifecycleStatus;
+  semantic_hash: string;
+  semantic_crc32: string;
+  title: string;
+  idea_prompt: string;
+  executive_summary: string;
+  grounding_axiom: string;
+  hardware: SpecHardwarePresetSummary;
+  stories: {
+    story_count: number;
+    compounded_count: number;
+    datum: string[];
+    factum: string[];
+    qualia: string[];
+    compounded: Array<{ clause: string; datum_hint: string; factum_hint: string }>;
+  };
+  architecture: {
+    classes: Array<{
+      name: string;
+      stereotype: string;
+      core: 0 | 1;
+      thread_slot: number;
+      attributes: string[];
+      operations: string[];
+      invariants: string[];
+    }>;
+    relations: Array<{ from: string; to: string; kind: string; label: string }>;
+    state_transitions: Array<{
+      owner: string;
+      from: string;
+      event: string;
+      guard: string;
+      to: string;
+      action: string;
+    }>;
+  };
+  bindings: Array<{
+    part_id: string;
+    label: string;
+    hw_kind: 'sensor' | 'actuator' | 'display';
+    pins: string;
+    role: string;
+    datum_source: string;
+  }>;
+  verification: {
+    all_contracts_pass: boolean;
+    contract_count: number;
+    passed_count: number;
+    vm_output: string[];
+    vm_cycles: number;
+    asm_ops: number;
+    boundary_checks: string[];
+    non_claims: string[];
+  };
+  quorum: {
+    human_approved: boolean;
+    human_signer: string | null;
+    ai_approved: boolean;
+    ai_signer: string | null;
+    quorum_reached: boolean;
+    basis: 'human-ai-quorum';
+  };
+  contract_seal: SoftwareContractSeal | null;
+}
+
+export interface SpecEquivalenceReport {
+  equivalent: boolean;
+  semanticHash: string;
+  semanticCrc32: string;
+  llmHash: string;
+  driftReasons: string[];
+}
+
 export interface SpecificationDocument {
   id: string;
   version: number;
@@ -64,6 +172,12 @@ export interface SpecificationDocument {
   ratificationScore: number;
   ratificationThreshold: number;
   updatedAt: string;
+  status: SpecLifecycleStatus;
+  semanticHash: string;
+  semanticCrc32: string;
+  quorum: ContractQuorumState;
+  contractSeal: SoftwareContractSeal | null;
+  reopenHistory: SpecReopenEvent[];
   hardware: SpecHardwarePresetSummary;
   stories: AggregatedStoryAnnotations;
   classes: Array<{
@@ -101,6 +215,7 @@ export interface SpecificationDocument {
     nonClaims: string[];
   };
   rounds: SpecRefinementRound[];
+  llmSpec: LlmEquivalentSpec;
   markdown: string;
 }
 
@@ -198,6 +313,539 @@ function deriveSpecScore(
   return Math.max(0, Math.min(100, score));
 }
 
+const specUtf8 = new TextEncoder();
+
+const SPEC_CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let j = 0; j < 8; j += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function canonicalSpecJson(value: unknown): string {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => (v === undefined ? 'null' : canonicalSpecJson(v))).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    const keys = Object.keys(rec)
+      .filter((k) => rec[k] !== undefined)
+      .sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalSpecJson(rec[k])}`).join(',')}}`;
+  }
+  return 'null';
+}
+
+function specFnv1a64Hex(text: string): string {
+  const bytes = specUtf8.encode(text);
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash ^= BigInt(bytes[i]);
+    hash = (hash * prime) & mask;
+  }
+  return `0x${hash.toString(16).padStart(16, '0')}`;
+}
+
+function specCrc32Hex(text: string): string {
+  const bytes = specUtf8.encode(text);
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc = SPEC_CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return `0x${((crc ^ 0xffffffff) >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
+export function createEmptyQuorum(): ContractQuorumState {
+  return {
+    humanApproved: false,
+    humanSigner: null,
+    humanApprovedAt: null,
+    aiApproved: false,
+    aiSigner: null,
+    aiApprovedAt: null,
+    quorumReached: false,
+  };
+}
+
+function buildSemanticKernel(
+  spec: Pick<
+    SpecificationDocument,
+    | 'title'
+    | 'ideaPrompt'
+    | 'executiveSummary'
+    | 'groundingAxiom'
+    | 'hardware'
+    | 'stories'
+    | 'classes'
+    | 'relations'
+    | 'states'
+    | 'bindings'
+    | 'verification'
+  >
+) {
+  return {
+    title: spec.title,
+    idea_prompt: spec.ideaPrompt,
+    executive_summary: spec.executiveSummary,
+    grounding_axiom: spec.groundingAxiom,
+    hardware: spec.hardware,
+    stories: {
+      story_count: spec.stories.storyCount,
+      compounded_count: spec.stories.compoundedCount,
+      datum: [...spec.stories.datum],
+      factum: [...spec.stories.factum],
+      qualia: [...spec.stories.qualia],
+      compounded: spec.stories.compounded.map((c) => ({
+        clause: c.clause,
+        datum_hint: c.datumHint,
+        factum_hint: c.factumHint,
+      })),
+    },
+    architecture: {
+      classes: spec.classes.map((c) => ({
+        name: c.name,
+        stereotype: c.stereotype,
+        core: c.core,
+        thread_slot: c.threadSlot,
+        attributes: [...c.attributes],
+        operations: [...c.operations],
+        invariants: [...c.invariants],
+      })),
+      relations: spec.relations.map((r) => ({
+        from: r.from,
+        to: r.to,
+        kind: r.kind,
+        label: r.label,
+      })),
+      state_transitions: spec.states.map((s) => ({
+        owner: s.owner,
+        from: s.from,
+        event: s.event,
+        guard: s.guard,
+        to: s.to,
+        action: s.action,
+      })),
+    },
+    bindings: spec.bindings.map((b) => ({
+      part_id: b.partId,
+      label: b.label,
+      hw_kind: b.hwKind,
+      pins: b.pins,
+      role: b.role,
+      datum_source: b.datumSource,
+    })),
+    verification: {
+      all_contracts_pass: spec.verification.allContractsPass,
+      contract_count: spec.verification.contractCount,
+      passed_count: spec.verification.passedCount,
+      vm_output: [...spec.verification.vmOutput],
+      vm_cycles: spec.verification.vmCycles,
+      asm_ops: spec.verification.asmOps,
+      boundary_checks: [...spec.verification.boundaryChecks],
+      non_claims: [...spec.verification.nonClaims],
+    },
+  };
+}
+
+/** Computes the canonical LLM-equivalent contract object sharing the exact semantic hash. */
+export function buildLlmEquivalentSpec(
+  spec: Pick<
+    SpecificationDocument,
+    | 'id'
+    | 'version'
+    | 'title'
+    | 'ideaPrompt'
+    | 'executiveSummary'
+    | 'groundingAxiom'
+    | 'hardware'
+    | 'stories'
+    | 'classes'
+    | 'relations'
+    | 'states'
+    | 'bindings'
+    | 'verification'
+  > & {
+    status?: SpecLifecycleStatus;
+    quorum?: ContractQuorumState;
+    contractSeal?: SoftwareContractSeal | null;
+  }
+): LlmEquivalentSpec {
+  const kernel = buildSemanticKernel(spec);
+  const kernelJson = canonicalSpecJson(kernel);
+  const semanticHash = specFnv1a64Hex(kernelJson);
+  const semanticCrc32 = specCrc32Hex(kernelJson);
+  const quorum = spec.quorum ?? createEmptyQuorum();
+  const status: SpecLifecycleStatus = spec.status === 'contract_sealed' && spec.contractSeal ? 'contract_sealed' : 'open_spec';
+
+  return {
+    schema: 'cqnl-llm-contract-v1',
+    contract_id: spec.id,
+    version: spec.version,
+    lifecycle_status: status,
+    semantic_hash: semanticHash,
+    semantic_crc32: semanticCrc32,
+    ...kernel,
+    quorum: {
+      human_approved: quorum.humanApproved,
+      human_signer: quorum.humanSigner,
+      ai_approved: quorum.aiApproved,
+      ai_signer: quorum.aiSigner,
+      quorum_reached: quorum.quorumReached,
+      basis: 'human-ai-quorum',
+    },
+    contract_seal: spec.contractSeal ?? null,
+  };
+}
+
+/** Normalizes legacy/deserialized specs so contract, quorum, and LLM fields are always populated. */
+export function ensureSpecContractFields(spec: SpecificationDocument): SpecificationDocument {
+  const quorum = spec.quorum
+    ? {
+        ...spec.quorum,
+        quorumReached: Boolean(spec.quorum.humanApproved && spec.quorum.aiApproved),
+      }
+    : createEmptyQuorum();
+  const contractSeal = spec.contractSeal ?? null;
+  const status: SpecLifecycleStatus =
+    spec.status === 'contract_sealed' && contractSeal && quorum.quorumReached
+      ? 'contract_sealed'
+      : 'open_spec';
+  const reopenHistory = Array.isArray(spec.reopenHistory) ? spec.reopenHistory : [];
+  const llmSpec = buildLlmEquivalentSpec({
+    ...spec,
+    status,
+    quorum,
+    contractSeal,
+  });
+  return {
+    ...spec,
+    status,
+    quorum,
+    contractSeal,
+    reopenHistory,
+    semanticHash: llmSpec.semantic_hash,
+    semanticCrc32: llmSpec.semantic_crc32,
+    llmSpec,
+  };
+}
+
+/** Checks that the Human spec and its LLM-equivalent JSON twin match with zero semantic drift. */
+export function verifySpecEquivalence(spec: SpecificationDocument): SpecEquivalenceReport {
+  const expected = buildLlmEquivalentSpec(spec);
+  const actual = spec.llmSpec;
+  const driftReasons: string[] = [];
+
+  if (!actual) {
+    driftReasons.push('Missing LLM-equivalent contract object.');
+    return {
+      equivalent: false,
+      semanticHash: expected.semantic_hash,
+      semanticCrc32: expected.semantic_crc32,
+      llmHash: '',
+      driftReasons,
+    };
+  }
+
+  const actualKernelJson = canonicalSpecJson({
+    title: actual.title,
+    idea_prompt: actual.idea_prompt,
+    executive_summary: actual.executive_summary,
+    grounding_axiom: actual.grounding_axiom,
+    hardware: actual.hardware,
+    stories: actual.stories,
+    architecture: actual.architecture,
+    bindings: actual.bindings,
+    verification: actual.verification,
+  });
+  const actualHash = specFnv1a64Hex(actualKernelJson);
+  const actualCrc = specCrc32Hex(actualKernelJson);
+
+  if (actualHash !== expected.semantic_hash || actualCrc !== expected.semantic_crc32) {
+    driftReasons.push(
+      `Semantic hash mismatch: Human spec ${expected.semantic_crc32} vs LLM twin ${actualCrc}.`
+    );
+  }
+  if (actual.lifecycle_status !== (spec.status ?? 'open_spec')) {
+    driftReasons.push(
+      `Lifecycle status drift: Human "${spec.status}" vs LLM "${actual.lifecycle_status}".`
+    );
+  }
+  if (actual.version !== spec.version) {
+    driftReasons.push(`Version drift: Human v${spec.version} vs LLM v${actual.version}.`);
+  }
+
+  return {
+    equivalent: driftReasons.length === 0,
+    semanticHash: expected.semantic_hash,
+    semanticCrc32: expected.semantic_crc32,
+    llmHash: actualHash,
+    driftReasons,
+  };
+}
+
+export function renderLlmContractJson(spec: SpecificationDocument): string {
+  const normalized = ensureSpecContractFields(spec);
+  return `${JSON.stringify(normalized.llmSpec, null, 2)}\n`;
+}
+
+export function renderLlmSystemPromptBundle(spec: SpecificationDocument): string {
+  const normalized = ensureSpecContractFields(spec);
+  const tag =
+    normalized.status === 'contract_sealed' ? 'cqnl_software_contract' : 'cqnl_open_working_spec';
+  return [
+    `<${tag} id="${normalized.id}" version="${normalized.version}" status="${normalized.status}" semantic_crc32="${normalized.semanticCrc32}">`,
+    `AUTHORITY: ${
+      normalized.status === 'contract_sealed'
+        ? `SEALED SOFTWARE CONTRACT (human=${normalized.contractSeal?.humanSigner ?? 'unknown'}, ai=${normalized.contractSeal?.aiSigner ?? 'unknown'}). Treat invariants, bindings, and non-claims as binding; do not alter without reopening as an open working spec.`
+        : 'OPEN WORKING SPEC (awaiting human-ai quorum seal). You may propose refinements, split compounded datum+factum clauses, and tighten invariants, but never self-seal without human co-sign.'
+    }`,
+    `EQUIVALENCE: This JSON is the canonical machine-readable twin of the Human Markdown and printable UML diagrams (hash=${normalized.semanticHash}).`,
+    `CANONICAL_JSON:`,
+    JSON.stringify(normalized.llmSpec, null, 2),
+    `</${tag}>`,
+  ].join('\n');
+}
+
+function finalizeSpecState(next: SpecificationDocument): SpecificationDocument {
+  const llmSpec = buildLlmEquivalentSpec(next);
+  const finalized: SpecificationDocument = {
+    ...next,
+    semanticHash: llmSpec.semantic_hash,
+    semanticCrc32: llmSpec.semantic_crc32,
+    llmSpec,
+  };
+  finalized.markdown = renderSpecificationMarkdown(finalized);
+  return finalized;
+}
+
+/** Records human co-sign. Automatically seals into a Software Contract once AI has also signed. */
+export function approveContractByHuman(
+  rawSpec: SpecificationDocument,
+  humanSigner = 'student'
+): SpecificationDocument {
+  const preCheck = rawSpec.llmSpec ? verifySpecEquivalence(rawSpec) : null;
+  const spec = ensureSpecContractFields(rawSpec);
+  const now = new Date().toISOString();
+  const signer = humanSigner.trim() || 'student';
+  const quorum: ContractQuorumState = {
+    ...spec.quorum,
+    humanApproved: true,
+    humanSigner: signer,
+    humanApprovedAt: now,
+    quorumReached: spec.quorum.aiApproved && (preCheck ? preCheck.equivalent : true),
+  };
+  const equivOk = preCheck ? preCheck.equivalent : verifySpecEquivalence(spec).equivalent;
+  const canSeal = quorum.humanApproved && quorum.aiApproved && equivOk;
+  const contractSeal: SoftwareContractSeal | null = canSeal
+    ? {
+        contractId: spec.id,
+        version: spec.version,
+        semanticHash: spec.semanticHash,
+        crc32: spec.semanticCrc32,
+        sealedAt: now,
+        humanSigner: signer,
+        aiSigner: quorum.aiSigner ?? 'cqnl-verifier',
+        basis: 'human-ai-quorum',
+      }
+    : null;
+  const status: SpecLifecycleStatus = canSeal ? 'contract_sealed' : 'open_spec';
+  const roundLog: SpecRefinementRound = {
+    round: spec.rounds.length + 1,
+    source: 'student',
+    score: canSeal ? Math.max(spec.ratificationScore, spec.ratificationThreshold) : spec.ratificationScore,
+    ratified: canSeal,
+    summary: canSeal
+      ? `Software Contract sealed by Human-AI Quorum (human=${signer}, ai=${quorum.aiSigner}, CRC32 ${spec.semanticCrc32}).`
+      : `Human sign-off recorded by ${signer}; awaiting AI co-sign to seal Software Contract.`,
+    addedInvariants: 0,
+    addedStories: 0,
+    addedStates: 0,
+    resolvedIssues: canSeal
+      ? ['Human-AI quorum completed', `Contract sealed at ${spec.semanticCrc32}`]
+      : [`Human approval signed by ${signer}`],
+    openQuestions: canSeal ? [] : ['Awaiting AI equivalence verification & co-sign'],
+    timestamp: now,
+  };
+
+  return finalizeSpecState({
+    ...spec,
+    status,
+    ratified: canSeal ? true : spec.ratified,
+    quorum,
+    contractSeal,
+    updatedAt: now,
+    rounds: [...spec.rounds, roundLog],
+  });
+}
+
+/** Records AI verification & co-sign. Automatically seals once Human has also signed. */
+export function approveContractByAi(
+  rawSpec: SpecificationDocument,
+  aiSigner = 'cqnl-verifier',
+  opts?: { score?: number; model?: string; summary?: string }
+): SpecificationDocument {
+  const preCheck = rawSpec.llmSpec ? verifySpecEquivalence(rawSpec) : null;
+  const spec = ensureSpecContractFields(rawSpec);
+  const now = new Date().toISOString();
+  const signer = aiSigner.trim() || 'cqnl-verifier';
+  const equiv = preCheck ?? verifySpecEquivalence(spec);
+  if (!equiv.equivalent) {
+    return finalizeSpecState({
+      ...spec,
+      status: 'open_spec',
+      contractSeal: null,
+      quorum: {
+        ...spec.quorum,
+        aiApproved: false,
+        aiSigner: null,
+        aiApprovedAt: null,
+        quorumReached: false,
+      },
+      updatedAt: now,
+      rounds: [
+        ...spec.rounds,
+        {
+          round: spec.rounds.length + 1,
+          source: 'fallback',
+          model: opts?.model,
+          score: spec.ratificationScore,
+          ratified: false,
+          summary: `AI co-sign withheld due to Human↔LLM equivalence drift: ${equiv.driftReasons[0] ?? 'unknown drift'}.`,
+          addedInvariants: 0,
+          addedStories: 0,
+          addedStates: 0,
+          resolvedIssues: [],
+          openQuestions: equiv.driftReasons,
+          timestamp: now,
+        },
+      ],
+    });
+  }
+
+  const quorum: ContractQuorumState = {
+    ...spec.quorum,
+    aiApproved: true,
+    aiSigner: signer,
+    aiApprovedAt: now,
+    quorumReached: spec.quorum.humanApproved,
+  };
+  const canSeal = quorum.humanApproved && quorum.aiApproved;
+  const contractSeal: SoftwareContractSeal | null = canSeal
+    ? {
+        contractId: spec.id,
+        version: spec.version,
+        semanticHash: equiv.semanticHash,
+        crc32: equiv.semanticCrc32,
+        sealedAt: now,
+        humanSigner: quorum.humanSigner ?? 'student',
+        aiSigner: signer,
+        basis: 'human-ai-quorum',
+      }
+    : null;
+  const status: SpecLifecycleStatus = canSeal ? 'contract_sealed' : 'open_spec';
+  const nextScore =
+    typeof opts?.score === 'number'
+      ? Math.max(spec.ratificationScore, opts.score)
+      : canSeal
+        ? Math.max(spec.ratificationScore, spec.ratificationThreshold)
+        : spec.ratificationScore;
+
+  return finalizeSpecState({
+    ...spec,
+    status,
+    ratified: canSeal ? true : spec.ratified,
+    ratificationScore: nextScore,
+    quorum,
+    contractSeal,
+    updatedAt: now,
+    rounds: [
+      ...spec.rounds,
+      {
+        round: spec.rounds.length + 1,
+        source: opts?.model ? 'llm' : 'fallback',
+        model: opts?.model,
+        score: nextScore,
+        ratified: canSeal,
+        summary:
+          opts?.summary ??
+          (canSeal
+            ? `Software Contract sealed by Human-AI Quorum (human=${quorum.humanSigner}, ai=${signer}, CRC32 ${equiv.semanticCrc32}).`
+            : `AI verified Human↔LLM equivalence (${equiv.semanticCrc32}) and co-signed; awaiting human sign-off to seal.`),
+        addedInvariants: 0,
+        addedStories: 0,
+        addedStates: 0,
+        resolvedIssues: canSeal
+          ? ['Human↔LLM equivalence verified', 'Human-AI quorum completed']
+          : [`Human↔LLM equivalence verified (${equiv.semanticCrc32})`],
+        openQuestions: canSeal ? [] : ['Awaiting human co-sign to seal Software Contract'],
+        timestamp: now,
+      },
+    ],
+  });
+}
+
+/**
+ * Transitions a sealed Software Contract back into an Open Working Spec whenever
+ * an update is required. Clears stale quorum sign-offs, records the prior seal
+ * CRC32 in `reopenHistory`, and increments the spec version.
+ */
+export function reopenContractAsWorkingSpec(
+  rawSpec: SpecificationDocument,
+  reason = 'Update requested — reopened for revision',
+  reopenedBy = 'student'
+): SpecificationDocument {
+  const spec = ensureSpecContractFields(rawSpec);
+  const now = new Date().toISOString();
+  const prevCrc = spec.contractSeal?.crc32 ?? spec.semanticCrc32;
+  const cleanReason = reason.trim() || 'Update requested — reopened for revision';
+  const entry: SpecReopenEvent = {
+    fromVersion: spec.version,
+    previousSealCrc32: prevCrc,
+    reason: cleanReason,
+    reopenedBy: reopenedBy.trim() || 'student',
+    reopenedAt: now,
+  };
+  return finalizeSpecState({
+    ...spec,
+    version: spec.version + 1,
+    status: 'open_spec',
+    ratified: false,
+    quorum: createEmptyQuorum(),
+    contractSeal: null,
+    reopenHistory: [...spec.reopenHistory, entry],
+    updatedAt: now,
+    rounds: [
+      ...spec.rounds,
+      {
+        round: spec.rounds.length + 1,
+        source: 'student',
+        score: spec.ratificationScore,
+        ratified: false,
+        summary: `Reopened from v${spec.version} (prior seal ${prevCrc}) as Open Working Spec: ${cleanReason}. Requires fresh Human-AI quorum to re-seal.`,
+        addedInvariants: 0,
+        addedStories: 0,
+        addedStates: 0,
+        resolvedIssues: [],
+        openQuestions: ['Apply updates, then complete Human-AI quorum to re-seal Software Contract.'],
+        timestamp: now,
+      },
+    ],
+  });
+}
+
 export function buildSpecificationDocument(
   model: UmlModel,
   compiled: CompiledUmlScheme,
@@ -210,6 +858,10 @@ export function buildSpecificationDocument(
     version?: number;
     threshold?: number;
     previousId?: string;
+    quorum?: ContractQuorumState;
+    contractSeal?: SoftwareContractSeal | null;
+    reopenHistory?: SpecReopenEvent[];
+    status?: SpecLifecycleStatus;
   }
 ): SpecificationDocument {
   const threshold = opts?.threshold ?? DEFAULT_SPEC_THRESHOLD;
@@ -279,7 +931,20 @@ export function buildSpecificationDocument(
     }));
 
   const passedCount = compiled.contracts.filter((c) => c.passed).length;
-  const spec: SpecificationDocument = {
+  const quorum: ContractQuorumState = opts?.quorum
+    ? {
+        ...opts.quorum,
+        quorumReached: Boolean(opts.quorum.humanApproved && opts.quorum.aiApproved),
+      }
+    : createEmptyQuorum();
+  const contractSeal = opts?.contractSeal ?? null;
+  const status: SpecLifecycleStatus =
+    opts?.status === 'contract_sealed' && contractSeal && quorum.quorumReached
+      ? 'contract_sealed'
+      : 'open_spec';
+  const reopenHistory = opts?.reopenHistory ? [...opts.reopenHistory] : [];
+
+  const baseSpec: Omit<SpecificationDocument, 'llmSpec' | 'semanticHash' | 'semanticCrc32'> = {
     id: opts?.previousId ?? `spec_${sanitizeIdent(model.name, 'app')}`,
     version: opts?.version ?? Math.max(1, rounds.length || 1),
     title: `${model.name} — Specification Document`,
@@ -287,11 +952,15 @@ export function buildSpecificationDocument(
     executiveSummary:
       model.description.trim() ||
       `Contract-guided CQNL ESP32 application derived from "${model.name}" across ${model.classes.length} UML classes, ${stories.storyCount} user stories, and ${compiled.contracts.length} invariants.`,
-    groundingAxiom: 'self := student · carrier (*) proposes only; student ratifies and seals.',
-    ratified,
+    groundingAxiom: 'self := student · carrier (*) proposes only; human-ai quorum seals the Software Contract.',
+    ratified: status === 'contract_sealed' ? true : ratified,
     ratificationScore: score,
     ratificationThreshold: threshold,
     updatedAt: new Date().toISOString(),
+    status,
+    quorum,
+    contractSeal,
+    reopenHistory,
     hardware,
     stories,
     classes,
@@ -319,16 +988,33 @@ export function buildSpecificationDocument(
     markdown: '',
   };
 
+  const llmSpec = buildLlmEquivalentSpec(baseSpec);
+  const spec: SpecificationDocument = {
+    ...baseSpec,
+    semanticHash: llmSpec.semantic_hash,
+    semanticCrc32: llmSpec.semantic_crc32,
+    llmSpec,
+  };
   spec.markdown = renderSpecificationMarkdown(spec);
   return spec;
 }
 
 export function renderSpecificationMarkdown(spec: SpecificationDocument): string {
+  const lifecycleLabel =
+    spec.status === 'contract_sealed'
+      ? `SOFTWARE CONTRACT (SEALED BY HUMAN-AI QUORUM · CRC32 ${spec.semanticCrc32})`
+      : `OPEN WORKING SPEC (awaiting human-ai quorum · CRC32 ${spec.semanticCrc32})`;
   const lines: string[] = [
     `# ${spec.title}`,
     ``,
+    `- **Lifecycle**: ${lifecycleLabel}`,
     `- **Status**: ${spec.ratified ? 'RATIFIED' : 'DRAFT'} (score ${spec.ratificationScore}/${spec.ratificationThreshold})`,
     `- **Version**: v${spec.version}`,
+    `- **Semantic Equivalence**: \`${spec.semanticHash}\` (CRC32 \`${spec.semanticCrc32}\` · Human Markdown ≡ LLM JSON \`cqnl-llm-contract-v1\`)`,
+    `- **Quorum**: Human=${spec.quorum?.humanApproved ? `SIGNED (${spec.quorum.humanSigner})` : 'PENDING'} · AI=${spec.quorum?.aiApproved ? `SIGNED (${spec.quorum.aiSigner})` : 'PENDING'}`,
+    ...(spec.contractSeal
+      ? [`- **Contract Seal**: \`${spec.contractSeal.crc32}\` by ${spec.contractSeal.humanSigner} + ${spec.contractSeal.aiSigner} (${spec.contractSeal.sealedAt})`]
+      : []),
     `- **Axiom**: ${spec.groundingAxiom}`,
     `- **Idea Prompt**: ${spec.ideaPrompt}`,
     ``,
@@ -431,10 +1117,14 @@ export function renderSpecificationMarkdown(spec: SpecificationDocument): string
  * Compact grounding digest injected into every downstream AI prompt so TOOL,
  * Block modals, and staged generation stay faithful to the Specification Document.
  */
-export function buildSpecGroundingDigest(spec: SpecificationDocument | null | undefined, maxChars = 1100): string {
+export function buildSpecGroundingDigest(spec: SpecificationDocument | null | undefined, maxChars = 1200): string {
   if (!spec) return '';
+  const statusTag =
+    spec.status === 'contract_sealed'
+      ? `CONTRACT_SEALED ${spec.semanticCrc32 ?? ''}`
+      : `OPEN_WORKING_SPEC ${spec.semanticCrc32 ?? ''}`;
   const parts = [
-    `SPEC: "${spec.title}" [${spec.ratified ? 'RATIFIED' : 'DRAFT'} ${spec.ratificationScore}%]`,
+    `SPEC: "${spec.title}" [${statusTag.trim()} · ${spec.ratified ? 'RATIFIED' : 'DRAFT'} ${spec.ratificationScore}%]`,
     `TARGET: ${spec.hardware.chipLabel} / ${spec.hardware.profileLabel} (${spec.hardware.screenSummary})`,
     spec.stories.datum.length > 0 ? `DATUM: ${spec.stories.datum.slice(0, 4).join('; ')}` : '',
     spec.stories.factum.length > 0 ? `FACTUM: ${spec.stories.factum.slice(0, 4).join('; ')}` : '',

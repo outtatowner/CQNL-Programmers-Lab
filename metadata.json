@@ -1,6 +1,7 @@
 {
-  "name": "(. asm (.lisp ())) — ESP32 CQNL IDE",
-  "description": "Stand-alone ESP32 development environment from napkin sketch to reality: sketch UI and hardware blocks, compile to mocless Qt<T>, CQNL Lisp/ASM holons, simulate pins and dual framebuffers, and export ready-to-flash PlatformIO firmware.",
+  "name": "(. asm (.lisp ()))",
+  "description": "A minimalist Lisp-to-assembly compiler, interactive REPL, and step-by-step register machine workbench with live cons-cell heap visualization.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
+

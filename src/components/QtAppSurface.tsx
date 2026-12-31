@@ -6,7 +6,7 @@ import {
   type QtLispHandler,
 } from '../engine/lisp_handlers';
 import { evaluateQtButtonAction } from '../engine/qt_fb1';
-import { resolveStaticLayout } from '../engine/qt_nested_layout';
+import { getDirectChildren, getTabTitlesForWidget, resolveStaticLayout } from '../engine/qt_nested_layout';
 import {
   VIRTUAL_VERB_LABELS,
   getVirtualProfileForWidget,
@@ -31,6 +31,7 @@ interface QtAppSurfaceProps {
   onCalcEquals: () => void;
   onCustomLispEval: (expr: string, output: string[], error: string | null) => void;
   onUpdateWidgetValue?: (id: string, value: string) => void;
+  onUpdateWidgetActiveChild?: (id: string, activeChildIdx: number) => void;
   onTriggerWidgetEvent?: (widgetId: string, event: HandlerEventType) => boolean;
   onSimulateVirtualStep?: (widgetId: string, verb?: VirtualInteractionVerb) => string | null;
 }
@@ -50,6 +51,7 @@ export function QtAppSurface({
   onCalcEquals,
   onCustomLispEval,
   onUpdateWidgetValue,
+  onUpdateWidgetActiveChild,
   onTriggerWidgetEvent,
   onSimulateVirtualStep,
 }: QtAppSurfaceProps) {
@@ -170,6 +172,10 @@ export function QtAppSurface({
                 const attached = getHandlersForWidget(handlers, w.id);
                 const clickHandler = attached.find((h) => h.event === 'onClick');
                 const isPopulatedContainer = entry.isContainer && entry.directChildCount > 0;
+                const isTabWidget = w.qtClass === 'QTabWidget';
+                const tabTitles = isTabWidget
+                  ? getTabTitlesForWidget(w, getDirectChildren(widgets, w.id))
+                  : undefined;
                 return (
                   <div
                     key={w.id}
@@ -179,7 +185,7 @@ export function QtAppSurface({
                       width: entry.absW * scale,
                       height: entry.absH * scale,
                     }}
-                    className={`absolute overflow-hidden ${isPopulatedContainer ? 'pointer-events-none' : ''}`}
+                    className={`absolute overflow-hidden ${isPopulatedContainer && !isTabWidget ? 'pointer-events-none' : ''}`}
                   >
                     <QtWidgetFace
                       widget={w}
@@ -189,6 +195,16 @@ export function QtAppSurface({
                       lastTrace={lastTrace}
                       hasNestedChildren={isPopulatedContainer}
                       nestedChildCount={entry.directChildCount}
+                      tabTitles={tabTitles}
+                      onSelectTabChild={
+                        isTabWidget
+                          ? (idx) => {
+                              onUpdateWidgetActiveChild?.(w.id, idx);
+                              const label = tabTitles?.[idx] ?? `Page ${idx + 1}`;
+                              setLastAction(`#${w.id} tab → ${label}`);
+                            }
+                          : undefined
+                      }
                       hasClickHandler={Boolean(clickHandler)}
                       clickHandlerLabel={
                         clickHandler

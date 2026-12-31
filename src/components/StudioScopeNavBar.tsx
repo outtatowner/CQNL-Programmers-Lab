@@ -4,11 +4,13 @@ import {
   BookOpen,
   Code2,
   Compass,
+  FileCode2,
   GitBranch,
   Globe2,
   Grid3X3,
   HardDrive,
   LayoutTemplate,
+  ShieldCheck,
   Sparkles,
   Workflow,
 } from 'lucide-react';
@@ -33,6 +35,9 @@ interface StudioScopeNavBarProps {
   onSelectPrimary: (tab: PrimaryStudioTabId) => void;
   onSelectSecondary: (tab: SecondaryIdeTabId) => void;
   onOpenTextbook?: () => void;
+  onOpenSpec?: () => void;
+  specScore?: number | null;
+  isContractSealed?: boolean;
   rightSlot?: ReactNode;
 }
 
@@ -63,6 +68,9 @@ export function StudioScopeNavBar({
   onSelectPrimary,
   onSelectSecondary,
   onOpenTextbook,
+  onOpenSpec,
+  specScore,
+  isContractSealed = false,
   rightSlot,
 }: StudioScopeNavBarProps) {
   const studioActive = activeTab === 'studio';
@@ -101,6 +109,37 @@ export function StudioScopeNavBar({
               TOOL
             </span>
           </button>
+
+          {onOpenSpec && (
+            <button
+              type="button"
+              onClick={onOpenSpec}
+              aria-label={isContractSealed ? 'Open sealed software contract' : 'Open specification document'}
+              title={
+                isContractSealed
+                  ? 'Software Contract — sealed by Human-AI quorum (click to inspect, export, or reopen)'
+                  : 'Open Working Spec — awaiting Human-AI quorum seal'
+              }
+              className={`ml-0.5 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 py-1 font-mono text-[10.5px] font-semibold transition-colors ${
+                isContractSealed
+                  ? 'border-emerald-400 bg-emerald-100/90 text-emerald-900 hover:bg-emerald-200/80 dark:border-emerald-400/60 dark:bg-emerald-500/20 dark:text-emerald-100 dark:hover:bg-emerald-500/30'
+                  : 'border-emerald-300 bg-emerald-50/90 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25'
+              }`}
+            >
+              {isContractSealed ? (
+                <ShieldCheck className="h-3 w-3" />
+              ) : (
+                <FileCode2 className="h-3 w-3" />
+              )}
+              <span>
+                {isContractSealed
+                  ? 'Contract'
+                  : typeof specScore === 'number'
+                    ? `Spec ${specScore}%`
+                    : 'Spec'}
+              </span>
+            </button>
+          )}
 
           <span
             aria-hidden="true"

@@ -226,6 +226,16 @@ export async function runSpecRefinementRound(opts: {
   }
 
   const compiledAfter = compileUmlToScheme(nextModel, config);
+  const priorReopenHistory = existingSpec?.reopenHistory ? [...existingSpec.reopenHistory] : [];
+  if (existingSpec?.status === 'contract_sealed' && existingSpec.contractSeal) {
+    priorReopenHistory.push({
+      fromVersion: existingSpec.version,
+      previousSealCrc32: existingSpec.contractSeal.crc32,
+      reason: `Refinement round ${round} applied (${roundLog.source})`,
+      reopenedBy: roundLog.model ?? roundLog.source,
+      reopenedAt: roundLog.timestamp,
+    });
+  }
   const rounds = [...(existingSpec?.rounds ?? []), roundLog];
   const spec = buildSpecificationDocument(nextModel, compiledAfter, config, {
     ideaPrompt: ideaPrompt ?? existingSpec?.ideaPrompt ?? model.description,
@@ -233,6 +243,18 @@ export async function runSpecRefinementRound(opts: {
     rounds,
     version: (existingSpec?.version ?? 0) + 1,
     previousId: existingSpec?.id,
+    reopenHistory: priorReopenHistory,
+    status: 'open_spec',
+    contractSeal: null,
+    quorum: {
+      humanApproved: false,
+      humanSigner: null,
+      humanApprovedAt: null,
+      aiApproved: roundLog.ratified,
+      aiSigner: roundLog.ratified ? (roundLog.model ? `ollama:${roundLog.model}` : 'cqnl-verifier') : null,
+      aiApprovedAt: roundLog.ratified ? roundLog.timestamp : null,
+      quorumReached: false,
+    },
   });
 
   return { model: nextModel, spec, roundLog };

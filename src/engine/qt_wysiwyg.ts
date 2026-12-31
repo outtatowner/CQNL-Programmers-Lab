@@ -11,6 +11,7 @@ import { compileLispToAsm } from './lisp';
 import { getEsp32Profile, type Esp32DisplayProfile } from './esp32s3';
 import type { QtElementCategory } from './qt_mocless';
 import {
+  createMultiPageTabbedPreset,
   createNestedDashboardPreset,
   formatHwaHierarchySexpr,
   resolveStaticLayout,
@@ -192,6 +193,88 @@ export interface QtCanvasWidget {
   layoutCols?: number;
   /** Active visible child index for QTabWidget / QStackedWidget (default 0). */
   activeChildIdx?: number;
+  /** Optional base font size in px (clamped 7..28). */
+  fontSize?: number;
+  /** Optional base font bold toggle. */
+  fontBold?: boolean;
+  /** Optional base font italic toggle. */
+  fontItalic?: boolean;
+  /** Optional proportional weight inside QVBoxLayout / QHBoxLayout / QSplitter (default 1). */
+  layoutWeight?: number;
+  /** Optional fixed integer span (height in QVBoxLayout, width in QHBoxLayout). */
+  layoutFixedSize?: number;
+}
+
+export const MIN_QT_FONT_SIZE = 7;
+export const MAX_QT_FONT_SIZE = 28;
+
+export function clampFontSize(size?: number): number | undefined {
+  if (size === undefined || !Number.isFinite(size)) return undefined;
+  return Math.max(MIN_QT_FONT_SIZE, Math.min(MAX_QT_FONT_SIZE, Math.round(size)));
+}
+
+export function defaultBaseFontSizeForClass(qtClass: QtElementClass, compact = false): number {
+  const scale = compact ? 0.85 : 1;
+  let base = 10;
+  switch (qtClass) {
+    case 'QLCDNumber':
+      base = compact ? 14 : 16;
+      break;
+    case 'QLineEdit':
+    case 'QPushButton':
+      base = 11;
+      break;
+    case 'QLabel':
+    case 'QToolButton':
+    case 'QDateTimeEdit':
+      base = 10;
+      break;
+    case 'QProgressBar':
+    case 'QStatusBar':
+    case 'QMenuBar':
+    case 'QToolBar':
+    case 'QTabWidget':
+    case 'QGroupBox':
+    case 'QTableWidget':
+      base = 8.5;
+      break;
+    default:
+      base = 9;
+      break;
+  }
+  return Math.max(MIN_QT_FONT_SIZE, Math.round(base * scale * 2) / 2);
+}
+
+export function getEffectiveBaseFont(
+  widget: Pick<QtCanvasWidget, 'qtClass' | 'fontSize' | 'fontBold' | 'fontItalic'>,
+  compact = false
+): { fontSize: number; fontBold: boolean; fontItalic: boolean } {
+  const customSize = clampFontSize(widget.fontSize);
+  const defaultBold =
+    widget.qtClass === 'QLCDNumber' ||
+    widget.qtClass === 'QLineEdit' ||
+    widget.qtClass === 'QPushButton' ||
+    widget.qtClass === 'QToolButton' ||
+    widget.qtClass === 'QGroupBox';
+  return {
+    fontSize: customSize ?? defaultBaseFontSizeForClass(widget.qtClass, compact),
+    fontBold: widget.fontBold ?? defaultBold,
+    fontItalic: Boolean(widget.fontItalic),
+  };
+}
+
+export function formatFontFlagsCpp(widget: Pick<QtCanvasWidget, 'fontBold' | 'fontItalic'>): number {
+  return (widget.fontBold ? 1 : 0) | (widget.fontItalic ? 2 : 0);
+}
+
+export function formatFontStyleBadge(
+  widget: Pick<QtCanvasWidget, 'fontSize' | 'fontBold' | 'fontItalic'>
+): string {
+  const parts: string[] = [];
+  if (widget.fontSize) parts.push(`${clampFontSize(widget.fontSize)}px`);
+  if (widget.fontBold) parts.push('B');
+  if (widget.fontItalic) parts.push('I');
+  return parts.join(' ');
 }
 
 export function getCatalogItem(qtClass: QtElementClass): QtElementCatalogItem {
@@ -262,13 +345,16 @@ export function clampWidgetToCircle(
 
 export function defaultWysiwygWidgets(
   profile: Esp32DisplayProfile,
-  preset: 'calculator' | 'sensor' | 'nested' | 'blank' = 'calculator'
+  preset: 'calculator' | 'sensor' | 'nested' | 'multipage' | 'blank' = 'calculator'
 ): QtCanvasWidget[] {
   if (preset === 'blank') {
     return [];
   }
   if (preset === 'nested') {
     return createNestedDashboardPreset(profile);
+  }
+  if (preset === 'multipage') {
+    return createMultiPageTabbedPreset(profile);
   }
 
   const meta = getEsp32Profile(profile);
@@ -451,7 +537,11 @@ ${lispRows.join('\n') || "  '(empty label root \"Empty\")"}
       const pinsAttr = item.pins && item.pins.length > 0 ? item.pins.join(',') : '';
       const parentAttr = entry.parentId ?? '';
       const visFlag = entry.visible ? 1 : 0;
-      return `  { "${item.id}", "${item.qtClass}", "${item.label.replace(/"/g, '\\"')}", ${entry.absX}, ${entry.absY}, ${entry.absW}, ${entry.absH}, "${item.value.replace(/"/g, '\\"')}", "${item.action.replace(/"/g, '\\"')}", "${item.color}", "${partAttr}", "${pinsAttr}", "${parentAttr}", ${entry.depth}, ${visFlag} },`;
+      const effFont = getEffectiveBaseFont(item, profile === 'ssd1306_128');
+      const fontPx = Math.round(effFont.fontSize);
+      const fontFlags = formatFontFlagsCpp({ fontBold: effFont.fontBold, fontItalic: effFont.fontItalic });
+      const activeIdx = Math.max(0, Math.round(item.activeChildIdx ?? 0));
+      return `  { "${item.id}", "${item.qtClass}", "${item.label.replace(/"/g, '\\"')}", ${entry.absX}, ${entry.absY}, ${entry.absW}, ${entry.absH}, "${item.value.replace(/"/g, '\\"')}", "${item.action.replace(/"/g, '\\"')}", "${item.color}", "${partAttr}", "${pinsAttr}", "${parentAttr}", ${entry.depth}, ${visFlag}, ${fontPx}, ${fontFlags}, ${activeIdx} },`;
     })
     .join('\n');
 
@@ -461,6 +551,7 @@ ${lispRows.join('\n') || "  '(empty label root \"Empty\")"}
 #pragma once
 #include <cstdint>
 
+// font_flags bit0 = bold, bit1 = italic
 struct QtFb1Widget {
   const char* id;
   const char* qt_class;
@@ -474,6 +565,9 @@ struct QtFb1Widget {
   const char* parent_id;
   uint8_t depth;
   uint8_t visible;
+  uint8_t font_size;
+  uint8_t font_flags;
+  uint8_t active_child;
 };
 
 static constexpr int CQNL_UI_W = ${w};
@@ -491,7 +585,7 @@ inline void cqnl_render_qt_fb1(DrawFn&& draw_rect, const char* live_result) {
   for (int i = 0; i < CQNL_UI_COUNT; ++i) {
     const auto& el = CQNL_UI_WIDGETS[i];
     if (!el.visible) continue;
-    draw_rect(el.x, el.y, el.w, el.h, el.qt_class, el.label, el.value, el.accent, live_result);
+    draw_rect(el.x, el.y, el.w, el.h, el.qt_class, el.label, el.value, el.accent, el.font_size, el.font_flags, live_result);
   }
 }`;
 

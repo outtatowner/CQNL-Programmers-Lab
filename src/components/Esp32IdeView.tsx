@@ -133,7 +133,11 @@ import { OllamaModelConfig } from './OllamaModelConfig';
 import { SpecDocumentPanel } from './SpecDocumentPanel';
 import { CqnlNetProofPanel } from './CqnlNetProofPanel';
 import {
+  approveContractByAi,
+  approveContractByHuman,
   buildSpecificationDocument,
+  ensureSpecContractFields,
+  reopenContractAsWorkingSpec,
   type SpecificationDocument,
 } from '../engine/uml_spec_doc';
 import {
@@ -241,7 +245,14 @@ import { ManifoldBackdrop5d } from './ManifoldBackdrop5d';
 import { NerdyAppHeaderExpr } from './NerdyAppHeaderExpr';
 import { OscilloscopeDebuggerView } from './OscilloscopeDebuggerView';
 import { ScopePanelFrame } from './ScopePanelFrame';
+import { HeaderFileMenu } from './HeaderFileMenu';
 import { StudioScopeNavBar } from './StudioScopeNavBar';
+import {
+  buildPrintableSpecHtml,
+  openCqnlProject,
+  sealCqnlProject,
+  type CqnlProjectWorkingSet,
+} from '../engine/cqnl_project_bundle';
 import type { ActiveTab } from './TopBar';
 import type { GuideIdeTab } from '../engine/esp32_guide';
 
@@ -974,6 +985,7 @@ export function Esp32IdeView({
 
   const handleRefineActiveSpec = useCallback(async () => {
     if (specRefining) return;
+    const wasSealed = specDoc?.status === 'contract_sealed';
     setSpecRefining(true);
     try {
       const refined = await runSpecRefinementRound({
@@ -985,39 +997,114 @@ export function Esp32IdeView({
       });
       setUmlModel(refined.model);
       setSpecDoc(refined.spec);
+      if (wasSealed) {
+        setToasts([
+          {
+            id: `spec-reopen-refine-${Date.now().toString(36)}`,
+            severity: 'warning',
+            source: 'Spec · Reopened',
+            message: `Refinement moved Contract v${specDoc?.version} back to Open Working Spec v${refined.spec.version}. Complete Human-AI quorum to re-seal.`,
+          },
+        ]);
+      }
     } finally {
       setSpecRefining(false);
     }
   }, [config, epocPlanet, specDoc, specRefining, umlModel]);
 
-  const handleRatifyActiveSpec = useCallback(() => {
+  const handleHumanApproveSpec = useCallback(() => {
     if (!specDoc) return;
-    const compiled = compileUmlToScheme(umlModel, config);
-    const sealed = buildSpecificationDocument(umlModel, compiled, config, {
-      ideaPrompt: specDoc.ideaPrompt,
-      epocPlanet,
-      rounds: [
-        ...specDoc.rounds,
+    const next = approveContractByHuman(specDoc, 'student');
+    setSpecDoc(next);
+    setToasts([
+      {
+        id: `spec-human-${Date.now().toString(36)}`,
+        severity: 'ok',
+        source: next.status === 'contract_sealed' ? 'Contract · Sealed' : 'Spec · Human Signed',
+        message:
+          next.status === 'contract_sealed'
+            ? `Software Contract v${next.version} sealed by Human-AI quorum (${next.contractSeal?.crc32}).`
+            : `Human sign-off recorded on v${next.version}. Awaiting AI verification & co-sign.`,
+      },
+    ]);
+  }, [specDoc]);
+
+  const handleAiApproveSpec = useCallback(() => {
+    if (!specDoc) return;
+    const next = approveContractByAi(specDoc, 'cqnl-verifier');
+    setSpecDoc(next);
+    const sealed = next.status === 'contract_sealed';
+    setToasts([
+      {
+        id: `spec-ai-${Date.now().toString(36)}`,
+        severity: next.quorum.aiApproved ? 'ok' : 'error',
+        source: sealed ? 'Contract · Sealed' : next.quorum.aiApproved ? 'Spec · AI Signed' : 'Spec · Drift Blocked',
+        message: sealed
+          ? `Software Contract v${next.version} sealed by Human-AI quorum (${next.contractSeal?.crc32}).`
+          : next.quorum.aiApproved
+            ? `AI verified Human↔LLM equivalence (${next.semanticCrc32}). Awaiting human co-sign.`
+            : 'AI withheld co-sign because Human and LLM specs drifted.',
+      },
+    ]);
+  }, [specDoc]);
+
+  const handleReopenSpecForUpdate = useCallback(
+    (reason: string) => {
+      if (!specDoc) return;
+      const reopened = reopenContractAsWorkingSpec(specDoc, reason, 'student');
+      setSpecDoc(reopened);
+      setToasts([
         {
-          round: specDoc.rounds.length + 1,
-          source: 'student',
-          score: Math.max(specDoc.ratificationScore, specDoc.ratificationThreshold),
-          ratified: true,
-          summary: 'Ratified & sealed by student (self := student).',
-          addedInvariants: 0,
-          addedStories: 0,
-          addedStates: 0,
-          resolvedIssues: ['Student sealed specification'],
-          openQuestions: [],
-          timestamp: new Date().toISOString(),
+          id: `spec-reopen-${Date.now().toString(36)}`,
+          severity: 'warning',
+          source: 'Spec · Reopened',
+          message: `Converted Software Contract to Open Working Spec v${reopened.version}. Re-seal by Human-AI quorum after updates.`,
         },
-      ],
-      ratifiedOverride: true,
-      version: specDoc.version + 1,
-      previousId: specDoc.id,
-    });
-    setSpecDoc(sealed);
-  }, [config, epocPlanet, specDoc, umlModel]);
+      ]);
+    },
+    [specDoc]
+  );
+
+  const handleChangeUmlModel = useCallback(
+    (nextModel: UmlModel) => {
+      setUmlModel(nextModel);
+      if (specDoc && specDoc.status === 'contract_sealed') {
+        const compiled = compileUmlToScheme(nextModel, config);
+        const priorReopen = specDoc.reopenHistory ? [...specDoc.reopenHistory] : [];
+        if (specDoc.contractSeal) {
+          priorReopen.push({
+            fromVersion: specDoc.version,
+            previousSealCrc32: specDoc.contractSeal.crc32,
+            reason: 'UML model edited after Contract seal',
+            reopenedBy: 'student',
+            reopenedAt: new Date().toISOString(),
+          });
+        }
+        const reopened = buildSpecificationDocument(nextModel, compiled, config, {
+          ideaPrompt: specDoc.ideaPrompt,
+          epocPlanet,
+          rounds: specDoc.rounds,
+          version: specDoc.version + 1,
+          previousId: specDoc.id,
+          reopenHistory: priorReopen,
+          status: 'open_spec',
+          contractSeal: null,
+        });
+        setSpecDoc(reopened);
+        setToasts([
+          {
+            id: `spec-auto-reopen-${Date.now().toString(36)}`,
+            severity: 'warning',
+            source: 'Contract · Auto-Reopened',
+            message: `UML updated — Contract v${specDoc.version} reopened as Open Working Spec v${reopened.version} until re-sealed by Human-AI quorum.`,
+          },
+        ]);
+      }
+    },
+    [config, epocPlanet, specDoc]
+  );
+
+  const handleRatifyActiveSpec = handleHumanApproveSpec;
 
   const handleLoadCqnlNetBundle = useCallback(
     (bundle: CqnlNetProjectBundle, targetView: 'studio' | 'wysiwyg' | 'trace') => {
@@ -1642,6 +1729,187 @@ export function Esp32IdeView({
     downloadBytes(zipBytes, `esp32s3_cqnl_${liveSummary.safeIdent}.zip`, 'application/zip');
   };
 
+  const handleDownloadPrintableSpec = useCallback(() => {
+    const doc =
+      specDoc ??
+      buildSpecificationDocument(umlModel, compileUmlToScheme(umlModel, config), config, {
+        ideaPrompt,
+        epocPlanet,
+      });
+    const html = buildPrintableSpecHtml(doc);
+    const safe =
+      (doc.title || liveSummary.safeIdent || 'cqnl_spec')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'cqnl_spec';
+    downloadBytes(
+      new TextEncoder().encode(html),
+      `${safe}_uml_spec.html`,
+      'text/html;charset=utf-8'
+    );
+    setToasts([
+      {
+        id: `spec-export-${Date.now().toString(36)}`,
+        severity: 'ok',
+        source: 'Spec · Print Export',
+        message: `Downloaded printable UML specification "${safe}_uml_spec.html".`,
+      },
+    ]);
+  }, [config, epocPlanet, ideaPrompt, liveSummary.safeIdent, specDoc, umlModel]);
+
+  const handleSaveProjectToDisk = useCallback(() => {
+    const workingSet: CqnlProjectWorkingSet = {
+      schema: 'cqnl-working-set-v1',
+      projectId: activeProjectId,
+      name: wysiwygAppName || napkinDoc.title || liveSummary.safeIdent || 'cqnl_project',
+      config: { ...config, pins: { ...config.pins } },
+      uiSpec,
+      logicMode,
+      displaySource,
+      lispCode,
+      asmCode,
+      qtLayoutCpp,
+      wysiwygAppName,
+      wysiwygWidgets,
+      appliedAppName,
+      appliedWidgets,
+      ideaPrompt,
+      fbBindTarget,
+      fileOverrides,
+      customFiles,
+      handlers,
+      fsmStateId,
+      disk6nf,
+      hwaStore,
+      quadbitLattice,
+      voxelWorld,
+      epocPlanet,
+      umlModel,
+      projectScope,
+      activeKitProjectId,
+      napkinDoc: cloneNapkinDoc(napkinDoc),
+      specDoc,
+    };
+    const sealed = sealCqnlProject(workingSet, flashFiles);
+    downloadBytes(
+      new TextEncoder().encode(sealed.text),
+      sealed.filename,
+      'application/octet-stream'
+    );
+    setToasts([
+      {
+        id: `cqnl-save-${Date.now().toString(36)}`,
+        severity: 'ok',
+        source: 'CQNL · Sealed',
+        message: `Saved "${sealed.filename}" · CRC32 ${sealed.seal.payloadCrc32} · ${sealed.seal.deploymentFileCount} deployment files.`,
+      },
+    ]);
+  }, [
+    activeKitProjectId,
+    activeProjectId,
+    appliedAppName,
+    appliedWidgets,
+    asmCode,
+    config,
+    customFiles,
+    disk6nf,
+    displaySource,
+    epocPlanet,
+    fbBindTarget,
+    fileOverrides,
+    flashFiles,
+    fsmStateId,
+    handlers,
+    hwaStore,
+    ideaPrompt,
+    lispCode,
+    liveSummary.safeIdent,
+    logicMode,
+    napkinDoc,
+    projectScope,
+    qtLayoutCpp,
+    quadbitLattice,
+    specDoc,
+    uiSpec,
+    umlModel,
+    voxelWorld,
+    wysiwygAppName,
+    wysiwygWidgets,
+  ]);
+
+  const handleOpenProjectFromDisk = useCallback(
+    async (file: File) => {
+      try {
+        const rawText = await file.text();
+        const result = openCqnlProject(rawText);
+        if (!result.ok || !result.workingSet || !result.seal || !result.deploymentPackage) {
+          const detail = result.errors[0] ?? 'Invalid or corrupted CQNL project file.';
+          setToasts([
+            {
+              id: `cqnl-open-err-${Date.now().toString(36)}`,
+              severity: 'error',
+              source: result.driftDetected ? 'CQNL · Drift Detected' : 'CQNL · Open Failed',
+              message: detail,
+            },
+          ]);
+          return;
+        }
+        const ws = result.workingSet;
+        setActiveProjectId(ws.projectId ?? null);
+        setConfig({ ...ws.config, pins: { ...ws.config.pins } });
+        setUiSpec(ws.uiSpec);
+        setLogicMode(ws.logicMode);
+        setDisplaySource(ws.displaySource);
+        setLispCode(ws.lispCode);
+        setAsmCode(ws.asmCode);
+        setQtLayoutCpp(ws.qtLayoutCpp);
+        setWysiwygAppName(ws.wysiwygAppName);
+        setWysiwygWidgets(ws.wysiwygWidgets);
+        setAppliedAppName(ws.appliedAppName);
+        setAppliedWidgets(ws.appliedWidgets);
+        setIdeaPrompt(ws.ideaPrompt);
+        setFbBindTarget(ws.fbBindTarget);
+        setFileOverrides(ws.fileOverrides ? { ...ws.fileOverrides } : {});
+        setCustomFiles(ws.customFiles ? ws.customFiles.map((cf) => ({ ...cf })) : []);
+        setHandlers(ws.handlers);
+        setFsmStateId(ws.fsmStateId || 'BOOT');
+        updateDisk(() => ws.disk6nf);
+        setHwaStore(ws.hwaStore);
+        setQuadbitLattice(ws.quadbitLattice);
+        setVoxelWorld(ws.voxelWorld);
+        setEpocPlanet(ws.epocPlanet);
+        setUmlModel(ws.umlModel);
+        setProjectScope(ws.projectScope);
+        setActiveKitProjectId(ws.activeKitProjectId ?? null);
+        setNapkinDoc(cloneNapkinDoc(ws.napkinDoc));
+        setSpecDoc(ws.specDoc ? ensureSpecContractFields(ws.specDoc) : null);
+        setCustomOutOverride(null);
+        setFb0Epoch((e) => e + 1);
+        setHandlerFireLog([
+          `[cqnl] Restored "${ws.name}" · seal ${result.seal.payloadCrc32} verified (${result.deploymentPackage.fileCount} deployment files).`,
+        ]);
+        setToasts([
+          {
+            id: `cqnl-open-ok-${Date.now().toString(36)}`,
+            severity: 'ok',
+            source: 'CQNL · Verified',
+            message: `Opened "${ws.name}" · zero-drift seal ${result.seal.payloadCrc32} · ${result.deploymentPackage.fileCount} deployment files.`,
+          },
+        ]);
+      } catch (err) {
+        setToasts([
+          {
+            id: `cqnl-read-err-${Date.now().toString(36)}`,
+            severity: 'error',
+            source: 'CQNL · Read Error',
+            message: err instanceof Error ? err.message : 'Unable to read project file.',
+          },
+        ]);
+      }
+    },
+    [updateDisk]
+  );
+
   const handleDownloadSingleFile = () => {
     const enc = new TextEncoder();
     const baseName = activeFile.path.split('/').pop() ?? 'file.txt';
@@ -2139,6 +2407,9 @@ export function Esp32IdeView({
           onCalcEquals={handleEquals}
           onCustomLispEval={handleCustomLispEval}
           onDownloadZip={handleDownloadZip}
+          onDownloadPrintableSpec={handleDownloadPrintableSpec}
+          onSaveProjectToDisk={handleSaveProjectToDisk}
+          onOpenProjectFromDisk={handleOpenProjectFromDisk}
           onOpenIdeTab={(tab) => setIdeTab(tab)}
           onNavigateSuite={onNavigate}
           onOpenProjectsModal={() => setProjectModalTab('projects')}
@@ -2194,7 +2465,11 @@ export function Esp32IdeView({
               spec={specDoc}
               refining={specRefining}
               onRefineRound={() => void handleRefineActiveSpec()}
+              onHumanApprove={handleHumanApproveSpec}
+              onAiApprove={handleAiApproveSpec}
+              onReopenSpec={handleReopenSpecForUpdate}
               onRatify={handleRatifyActiveSpec}
+              onDownloadPrintable={handleDownloadPrintableSpec}
               onSendToStudio={() => {
                 setSpecModalOpen(false);
                 setIdeTab('studio');
@@ -2391,15 +2666,6 @@ export function Esp32IdeView({
             </button>
             <button
               type="button"
-              onClick={() => setSpecModalOpen(true)}
-              aria-label="Open specification document"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-300 bg-emerald-50/90 px-2 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
-            >
-              <FileCode2 className="h-3 w-3" />
-              <span className="hidden lg:inline">{specDoc ? `Spec ${specDoc.ratificationScore}%` : 'Spec'}</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setOllamaModalOpen(true)}
               aria-label="Open Ollama configuration"
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-violet-300 bg-violet-50/90 px-2 py-1 text-[11px] font-semibold text-violet-800 transition-colors hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
@@ -2417,14 +2683,12 @@ export function Esp32IdeView({
               <span className="hidden 2xl:inline">Serial</span>
             </button>
             <PWAInstallButton />
-            <button
-              type="button"
-              onClick={handleDownloadZip}
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
-            >
-              <Download className="h-3 w-3" />
-              <span className="hidden sm:inline">ZIP</span>
-            </button>
+            <HeaderFileMenu
+              onDownloadZip={handleDownloadZip}
+              onDownloadPrintableSpec={handleDownloadPrintableSpec}
+              onSaveProjectToDisk={handleSaveProjectToDisk}
+              onOpenProjectFromDisk={handleOpenProjectFromDisk}
+            />
             <button
               type="button"
               onClick={onToggleTheme}
@@ -2442,6 +2706,9 @@ export function Esp32IdeView({
           onSelectPrimary={(tab) => setIdeTab(tab)}
           onSelectSecondary={(tab) => setIdeTab(tab)}
           onOpenTextbook={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
+          onOpenSpec={() => setSpecModalOpen(true)}
+          specScore={specDoc?.ratificationScore ?? null}
+          isContractSealed={specDoc?.status === 'contract_sealed'}
           rightSlot={
             <>
               <select
@@ -2736,6 +3003,15 @@ export function Esp32IdeView({
                 );
                 setFb0Epoch((e) => e + 1);
               }}
+              onUpdateWidgetActiveChild={(id, activeChildIdx) => {
+                setAppliedWidgets((prev) =>
+                  prev.map((w) => (w.id === id ? { ...w, activeChildIdx } : w))
+                );
+                setWysiwygWidgets((prev) =>
+                  prev.map((w) => (w.id === id ? { ...w, activeChildIdx } : w))
+                );
+                setFb0Epoch((e) => e + 1);
+              }}
               onTriggerWidgetEvent={handleTriggerWidgetEvent}
               onSimulateVirtualStep={handleSimulateVirtualStep}
             />
@@ -2876,6 +3152,8 @@ export function Esp32IdeView({
             liveDisplayValue={effectiveDisplayValue}
             hasUnappliedChanges={hasUnappliedWysiwyg}
             focusWidgetId={focusWysiwygWidgetId}
+            specDoc={specDoc}
+            umlModel={umlModel}
             onChangeWidgets={handleLiveWidgetsMirror}
             onChangeAppName={(next) => {
               setWysiwygAppName(next);
@@ -3313,7 +3591,7 @@ export function Esp32IdeView({
           <UmlSchemeStudio
             config={config}
             model={umlModel}
-            onChangeModel={setUmlModel}
+            onChangeModel={handleChangeUmlModel}
             specDoc={specDoc}
             onChangeSpecDoc={setSpecDoc}
             onMaterializeToStudio={handleMaterializeUml}
@@ -3761,7 +4039,11 @@ export function Esp32IdeView({
               spec={specDoc}
               refining={specRefining}
               onRefineRound={() => void handleRefineActiveSpec()}
+              onHumanApprove={handleHumanApproveSpec}
+              onAiApprove={handleAiApproveSpec}
+              onReopenSpec={handleReopenSpecForUpdate}
               onRatify={handleRatifyActiveSpec}
+              onDownloadPrintable={handleDownloadPrintableSpec}
               onSendToStudio={() => {
                 setSpecModalOpen(false);
                 setIdeTab('studio');

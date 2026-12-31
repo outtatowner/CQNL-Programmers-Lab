@@ -15,6 +15,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Workflow,
 } from 'lucide-react';
@@ -38,27 +39,39 @@ import {
   type QtPlatformTargetId,
 } from '../engine/qt_mocless';
 import {
+  addTabPageToWidget,
   defaultGapForClass,
   defaultPaddingForClass,
   deleteWidgetCascade,
   getContainerBreadcrumbs,
+  getDescendantIds,
   getDirectChildren,
+  getTabTitlesForWidget,
   isAutoLayoutQtClass,
   isContainerQtClass,
   renameWidgetIdCascade,
+  reparentWidgetSafe,
   reorderSiblingInContainer,
   resolveStaticLayout,
+  syncTabWidgetTitles,
 } from '../engine/qt_nested_layout';
 import {
+  MAX_QT_FONT_SIZE,
+  MIN_QT_FONT_SIZE,
   QT_ELEMENT_CATALOG,
+  clampFontSize,
   clampWidgetToCircle,
   clampWidgetToScreen,
   defaultWysiwygWidgets,
+  formatFontStyleBadge,
   generateWysiwygCode,
   getCatalogItem,
+  getEffectiveBaseFont,
   type QtCanvasWidget,
   type QtElementClass,
 } from '../engine/qt_wysiwyg';
+import { buildMultiPageUiFromModel, type UmlModel } from '../engine/uml_to_scheme';
+import type { SpecificationDocument } from '../engine/uml_spec_doc';
 import {
   createHardwareQtWidget,
   generateCqnlNativeHeader,
@@ -78,6 +91,8 @@ interface QtWysiwygEditorProps {
   liveDisplayValue: string;
   hasUnappliedChanges?: boolean;
   focusWidgetId?: string | null;
+  specDoc?: SpecificationDocument | null;
+  umlModel?: UmlModel | null;
   onChangeWidgets: (next: QtCanvasWidget[]) => void;
   onChangeAppName: (next: string) => void;
   onRenameWidgetId?: (oldId: string, newId: string) => void;
@@ -127,6 +142,8 @@ export function QtWysiwygEditor({
   liveDisplayValue,
   hasUnappliedChanges = false,
   focusWidgetId = null,
+  specDoc = null,
+  umlModel = null,
   onChangeWidgets,
   onChangeAppName,
   onRenameWidgetId,
@@ -395,12 +412,40 @@ export function QtWysiwygEditor({
       if (activeContainerId === target.id) setActiveContainerId(nextId);
     }
 
+    // Keep parent QTabWidget pipe titles synced whenever a page label changes
+    if (patch.label !== undefined && target.parentId) {
+      updated = syncTabWidgetTitles(updated, target.parentId);
+    }
+
     onChangeWidgets(updated);
   };
 
   const handleUpdateSelected = (patch: Partial<QtCanvasWidget>) => {
     if (!inspected) return;
     handleUpdateWidgetById(inspected.id, patch);
+  };
+
+  const handleAddTabPage = (tabWidgetId: string, pageLabel?: string) => {
+    const res = addTabPageToWidget(widgets, tabWidgetId, pageLabel);
+    onChangeWidgets(res.widgets);
+    setSelectedId(res.newPageId);
+  };
+
+  const handleReparentWidget = (widgetId: string, nextParentId: string | null) => {
+    const next = reparentWidgetSafe(widgets, widgetId, nextParentId);
+    onChangeWidgets(next);
+  };
+
+  const handleApplyFontToAll = (fontPatch: Pick<QtCanvasWidget, 'fontSize' | 'fontBold' | 'fontItalic'>) => {
+    const cleanSize = clampFontSize(fontPatch.fontSize);
+    onChangeWidgets(
+      widgets.map((w) => ({
+        ...w,
+        ...(cleanSize !== undefined ? { fontSize: cleanSize } : {}),
+        ...(fontPatch.fontBold !== undefined ? { fontBold: fontPatch.fontBold } : {}),
+        ...(fontPatch.fontItalic !== undefined ? { fontItalic: fontPatch.fontItalic } : {}),
+      }))
+    );
   };
 
   const handleDuplicateSelected = () => {
@@ -438,17 +483,38 @@ export function QtWysiwygEditor({
     onChangeWidgets(reorderSiblingInContainer(widgets, widgetId, direction));
   };
 
-  const handlePreset = (preset: 'calculator' | 'sensor' | 'nested' | 'blank') => {
+  const handlePreset = (preset: 'calculator' | 'sensor' | 'nested' | 'multipage' | 'blank') => {
     const next = defaultWysiwygWidgets(config.profile, preset);
     onChangeWidgets(next);
     setActiveContainerId(null);
-    setShowFullPreview(false);
+    setShowFullPreview(preset === 'multipage');
     setSelectedId(next[0]?.id ?? null);
     setEditingId(null);
     if (preset === 'calculator') onChangeAppName('CQNL Calculator');
     else if (preset === 'sensor') onChangeAppName('Sensor HUD');
     else if (preset === 'nested') onChangeAppName('Nested HWA HUD');
+    else if (preset === 'multipage') onChangeAppName('Multi-Page Hub');
     else onChangeAppName('Custom () App');
+  };
+
+  const handleGenerateFromSpec = () => {
+    const sourceModel = umlModel ?? null;
+    if (sourceModel) {
+      const next = buildMultiPageUiFromModel(sourceModel, config, {
+        allContractsPass: specDoc ? specDoc.status === 'contract_sealed' || specDoc.classes.some((c) => c.invariants.length > 0) : true,
+        statusNote: specDoc
+          ? `${specDoc.status === 'contract_sealed' ? 'Contract' : 'Spec'} v${specDoc.version} · 0 heap`
+          : undefined,
+      });
+      onChangeWidgets(next);
+      onChangeAppName(sourceModel.name);
+      setActiveContainerId(null);
+      setShowFullPreview(true);
+      setSelectedId(next.find((w) => w.qtClass === 'QTabWidget')?.id ?? next[0]?.id ?? null);
+      setEditingId(null);
+      return;
+    }
+    handlePreset('multipage');
   };
 
   const handleWidgetPointerDown = (e: React.PointerEvent, w: QtCanvasWidget) => {
@@ -588,26 +654,43 @@ export function QtWysiwygEditor({
           </label>
 
           <div className="flex flex-wrap items-center gap-1">
-            {(['calculator', 'sensor', 'nested', 'blank'] as const).map((p) => (
+            {(['calculator', 'sensor', 'nested', 'multipage', 'blank'] as const).map((p) => (
               <button
                 key={p}
                 type="button"
                 onClick={() => handlePreset(p)}
-                className={`rounded border px-2.5 py-1 text-xs transition-colors ${
-                  p === 'nested'
-                    ? 'border-sky-300 bg-sky-50 font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800'
+                className={`rounded border px-2 py-1 text-xs transition-colors ${
+                  p === 'multipage'
+                    ? 'border-emerald-300 bg-emerald-50 font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25'
+                    : p === 'nested'
+                      ? 'border-sky-300 bg-sky-50 font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800'
                 }`}
               >
                 {p === 'sensor'
                   ? 'Sensor HUD'
                   : p === 'nested'
                     ? 'Nested HWA'
-                    : p === 'blank'
-                      ? '() Blank'
-                      : 'Calculator'}
+                    : p === 'multipage'
+                      ? 'Multi-Page'
+                      : p === 'blank'
+                        ? '() Blank'
+                        : 'Calculator'}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={handleGenerateFromSpec}
+              title={
+                umlModel
+                  ? `Generate tabbed multi-page UI from "${umlModel.name}"`
+                  : 'Generate tabbed multi-page embedded UI'
+              }
+              className="inline-flex items-center gap-1 rounded border border-violet-300 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-800 transition-colors hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>From Spec</span>
+            </button>
           </div>
 
           <button
@@ -683,6 +766,37 @@ export function QtWysiwygEditor({
               aria-label="Filter Qt mocless elements"
               className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pr-2 pl-8 text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
             />
+          </div>
+
+          {/* Quick Layout Components Strip */}
+          <div className="flex flex-col gap-1 rounded border border-sky-200/70 bg-sky-50/50 p-1.5 dark:border-sky-500/25 dark:bg-sky-500/5">
+            <span className="font-mono text-[9.5px] font-semibold uppercase tracking-wide text-sky-800 dark:text-sky-300">
+              Layout Components
+            </span>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { cls: 'QVBoxLayout', short: 'VBox' },
+                  { cls: 'QHBoxLayout', short: 'HBox' },
+                  { cls: 'QGridLayout', short: 'Grid' },
+                  { cls: 'QTabWidget', short: 'Tabs' },
+                  { cls: 'QStackedWidget', short: 'Stack' },
+                  { cls: 'QGroupBox', short: 'Group' },
+                  { cls: 'QScrollArea', short: 'Scroll' },
+                  { cls: 'QSplitter', short: 'Split' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.cls}
+                  type="button"
+                  title={`Add ${item.cls}`}
+                  onClick={() => handleAddElement(item.cls)}
+                  className="rounded border border-sky-300/70 bg-white px-1 py-0.5 font-mono text-[9.5px] font-medium text-sky-800 transition-colors hover:bg-sky-100 dark:border-sky-500/35 dark:bg-[#0B0F17] dark:text-sky-200 dark:hover:bg-sky-500/20"
+                >
+                  +{item.short}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Category Filters */}
@@ -880,6 +994,10 @@ export function QtWysiwygEditor({
                       .map((entry) => {
                         const isPopulated = entry.isContainer && entry.directChildCount > 0;
                         const isHighlightedContainer = entry.widget.id === safeActiveContainerId;
+                        const isTabWidget = entry.widget.qtClass === 'QTabWidget';
+                        const tabTitles = isTabWidget
+                          ? getTabTitlesForWidget(entry.widget, getDirectChildren(widgets, entry.widget.id))
+                          : undefined;
                         return (
                           <div
                             key={entry.widget.id}
@@ -891,7 +1009,7 @@ export function QtWysiwygEditor({
                             }}
                             className={`absolute overflow-hidden ${
                               isHighlightedContainer ? 'ring-2 ring-sky-400/90' : ''
-                            }`}
+                            } ${isPopulated && !isTabWidget ? 'pointer-events-none' : ''}`}
                           >
                             <QtWidgetFace
                               widget={entry.widget}
@@ -899,6 +1017,15 @@ export function QtWysiwygEditor({
                               compact={config.profile === 'ssd1306_128'}
                               hasNestedChildren={isPopulated}
                               nestedChildCount={entry.directChildCount}
+                              tabTitles={tabTitles}
+                              onSelectTabChild={
+                                isTabWidget
+                                  ? (idx) => {
+                                      handleUpdateWidgetById(entry.widget.id, { activeChildIdx: idx });
+                                      setSelectedId(entry.widget.id);
+                                    }
+                                  : undefined
+                              }
                             />
                           </div>
                         );
@@ -1095,6 +1222,19 @@ export function QtWysiwygEditor({
                                         compact={config.profile === 'ssd1306_128'}
                                         hasNestedChildren={nestedDescendants.length > 0}
                                         nestedChildCount={entry.directChildCount}
+                                        tabTitles={
+                                          w.qtClass === 'QTabWidget'
+                                            ? getTabTitlesForWidget(w, getDirectChildren(widgets, w.id))
+                                            : undefined
+                                        }
+                                        onSelectTabChild={
+                                          w.qtClass === 'QTabWidget'
+                                            ? (idx) => {
+                                                handleUpdateWidgetById(w.id, { activeChildIdx: idx });
+                                                setSelectedId(w.id);
+                                              }
+                                            : undefined
+                                        }
                                       />
                                       {/* Live miniature static preview of nested children inside this container */}
                                       {nestedDescendants.length > 0 && (
@@ -1517,8 +1657,92 @@ export function QtWysiwygEditor({
                     )}
                   </div>
 
-                  {/* Direct Children List */}
-                  {inspectedDirectChildren.length > 0 && (
+                  {/* Direct Children List / Tab Page Manager */}
+                  {(inspected.qtClass === 'QTabWidget' || inspected.qtClass === 'QStackedWidget') && (
+                    <div className="flex flex-col gap-1.5 rounded border border-violet-300/60 bg-white/80 p-1.5 dark:border-violet-500/35 dark:bg-[#0B0F17]">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono text-[10px] font-semibold text-violet-800 dark:text-violet-300">
+                          {inspected.qtClass === 'QTabWidget' ? 'Tab Pages' : 'Stacked Pages'} ({inspectedDirectChildren.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddTabPage(inspected.id)}
+                          className="inline-flex items-center gap-0.5 rounded bg-violet-600 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-white hover:bg-violet-700"
+                        >
+                          <Plus className="h-2.5 w-2.5" />
+                          <span>Add Page</span>
+                        </button>
+                      </div>
+                      {inspectedDirectChildren.length === 0 ? (
+                        <span className="font-mono text-[9.5px] text-slate-500">
+                          No pages yet — click Add Page to create a tab container.
+                        </span>
+                      ) : (
+                        <div className="flex flex-col gap-1">
+                          {inspectedDirectChildren.map((child, idx) => {
+                            const isActivePage = (inspected.activeChildIdx ?? 0) === idx;
+                            return (
+                              <div
+                                key={child.id}
+                                className={`flex items-center gap-1 rounded border px-1 py-0.5 ${
+                                  isActivePage
+                                    ? 'border-violet-400 bg-violet-50 dark:border-violet-500/60 dark:bg-violet-500/15'
+                                    : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-900'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateWidgetById(inspected.id, { activeChildIdx: idx })
+                                  }
+                                  title="Activate tab page"
+                                  className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-bold ${
+                                    isActivePage
+                                      ? 'bg-violet-600 text-white'
+                                      : 'bg-slate-200 text-slate-600 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {idx + 1}
+                                </button>
+                                <input
+                                  type="text"
+                                  value={child.label}
+                                  aria-label={`Tab ${idx + 1} title`}
+                                  onChange={(e) =>
+                                    handleUpdateWidgetById(child.id, { label: e.target.value })
+                                  }
+                                  className="min-w-0 flex-1 bg-transparent font-mono text-[10px] text-slate-900 focus:outline-none dark:text-slate-100"
+                                />
+                                <button
+                                  type="button"
+                                  title="Edit inside page"
+                                  onClick={() => {
+                                    handleUpdateWidgetById(inspected.id, { activeChildIdx: idx });
+                                    handleDrillIntoContainer(child.id);
+                                  }}
+                                  className="rounded px-1 py-0.5 font-mono text-[9px] text-sky-700 hover:bg-sky-100 dark:text-sky-300 dark:hover:bg-sky-500/20"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Delete page ${child.label}`}
+                                  onClick={() => handleDeleteWidgetById(child.id)}
+                                  className="rounded p-0.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/15"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {inspectedDirectChildren.length > 0 &&
+                    inspected.qtClass !== 'QTabWidget' &&
+                    inspected.qtClass !== 'QStackedWidget' && (
                     <div className="flex flex-col gap-1">
                       <span className="font-mono text-[9.5px] text-slate-500 dark:text-slate-400">
                         Static Children Order:
@@ -1754,9 +1978,198 @@ export function QtWysiwygEditor({
                 )}
               </div>
 
+              {/* Parent Container Reparenting */}
+              {(() => {
+                const descendants = getDescendantIds(widgets, inspected.id);
+                const candidateParents = widgets.filter(
+                  (w) =>
+                    isContainerQtClass(w.qtClass) &&
+                    w.id !== inspected.id &&
+                    !descendants.has(w.id)
+                );
+                return (
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Container Parent
+                    </span>
+                    <select
+                      aria-label="Container parent"
+                      value={inspected.parentId ?? ''}
+                      onChange={(e) =>
+                        handleReparentWidget(inspected.id, e.target.value || null)
+                      }
+                      className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                    >
+                      <option value="">Root Screen ({screenW}×{screenH})</option>
+                      {candidateParents.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.qtClass} · #{p.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })()}
+
+              {/* Base Font Controls (size / bold / italic) */}
+              {(() => {
+                const effFont = getEffectiveBaseFont(inspected, config.profile === 'ssd1306_128');
+                const badge = formatFontStyleBadge(inspected);
+                const curSize = Math.round(effFont.fontSize);
+                return (
+                  <div className="flex flex-col gap-1.5 rounded-md border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-[#0B0F17]">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        Base Font
+                      </span>
+                      <span className="font-mono text-[9.5px] text-slate-500 tabular-nums dark:text-slate-400">
+                        {badge || `${curSize}px auto`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Decrease font size"
+                        onClick={() =>
+                          handleUpdateSelected({
+                            fontSize: Math.max(MIN_QT_FONT_SIZE, curSize - 1),
+                          })
+                        }
+                        className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        −
+                      </button>
+                      <input
+                        type="number"
+                        aria-label="Base font size"
+                        min={MIN_QT_FONT_SIZE}
+                        max={MAX_QT_FONT_SIZE}
+                        value={curSize}
+                        onChange={(e) =>
+                          handleUpdateSelected({
+                            fontSize: clampFontSize(Number(e.target.value) || curSize),
+                          })
+                        }
+                        className="w-12 rounded border border-slate-200 bg-white px-1.5 py-1 text-center font-mono text-xs text-slate-900 tabular-nums focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Increase font size"
+                        onClick={() =>
+                          handleUpdateSelected({
+                            fontSize: Math.min(MAX_QT_FONT_SIZE, curSize + 1),
+                          })
+                        }
+                        className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Toggle bold font"
+                        aria-pressed={effFont.fontBold}
+                        onClick={() => handleUpdateSelected({ fontBold: !effFont.fontBold })}
+                        className={`rounded border px-2.5 py-1 font-mono text-xs font-bold transition-colors ${
+                          effFont.fontBold
+                            ? 'border-sky-500 bg-sky-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                        }`}
+                      >
+                        B
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Toggle italic font"
+                        aria-pressed={effFont.fontItalic}
+                        onClick={() => handleUpdateSelected({ fontItalic: !effFont.fontItalic })}
+                        className={`rounded border px-2.5 py-1 font-mono text-xs italic transition-colors ${
+                          effFont.fontItalic
+                            ? 'border-sky-500 bg-sky-600 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                        }`}
+                      >
+                        I
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1">
+                        {[8, 10, 12, 16].map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() => handleUpdateSelected({ fontSize: sz })}
+                            className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums ${
+                              curSize === sz
+                                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
+                                : 'bg-slate-200/70 text-slate-600 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {sz}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleApplyFontToAll({
+                            fontSize: curSize,
+                            fontBold: effFont.fontBold,
+                            fontItalic: effFont.fontItalic,
+                          })
+                        }
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9.5px] text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                      >
+                        Apply All
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {inspectedParentEntry?.isAutoLayout ? (
-                <div className="rounded border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-[10px] text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-400">
-                  Auto-placed statically by {inspectedParentEntry.widget.qtClass} #{inspectedParentEntry.widget.id} (0 runtime layout math).
+                <div className="flex flex-col gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-[10px] text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-400">
+                  <div>
+                    Auto-placed statically by {inspectedParentEntry.widget.qtClass} #{inspectedParentEntry.widget.id}.
+                  </div>
+                  {(inspectedParentEntry.widget.qtClass === 'QVBoxLayout' ||
+                    inspectedParentEntry.widget.qtClass === 'QHBoxLayout' ||
+                    inspectedParentEntry.widget.qtClass === 'QSplitter') && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="flex items-center justify-between gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 dark:border-slate-700 dark:bg-slate-900">
+                        <span className="text-[9.5px] text-slate-500">Weight</span>
+                        <input
+                          type="number"
+                          step="0.25"
+                          min="0.25"
+                          max="10"
+                          value={inspected.layoutWeight ?? 1}
+                          onChange={(e) =>
+                            handleUpdateSelected({
+                              layoutWeight: Math.max(0.25, Math.min(10, Number(e.target.value) || 1)),
+                            })
+                          }
+                          className="w-10 bg-transparent text-right text-[10.5px] text-slate-900 tabular-nums focus:outline-none dark:text-slate-100"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 dark:border-slate-700 dark:bg-slate-900">
+                        <span className="text-[9.5px] text-slate-500">Fixed px</span>
+                        <input
+                          type="number"
+                          min="0"
+                          max={screenH}
+                          placeholder="auto"
+                          value={inspected.layoutFixedSize ?? ''}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            handleUpdateSelected({
+                              layoutFixedSize: raw === '' ? undefined : Math.max(0, Math.min(screenH, Number(raw) || 0)) || undefined,
+                            });
+                          }}
+                          className="w-10 bg-transparent text-right text-[10.5px] text-slate-900 tabular-nums focus:outline-none dark:text-slate-100"
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-2">
