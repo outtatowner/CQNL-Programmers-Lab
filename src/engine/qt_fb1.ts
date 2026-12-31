@@ -5,6 +5,15 @@ import { assemble, createInitialVMState, runVM } from './vm';
 import type { QtCanvasWidget, QtElementClass } from './qt_wysiwyg';
 import { resolveStaticLayout } from './qt_nested_layout';
 import type { CalcOp } from './ui_hwa';
+import {
+  computeFb0QuadGeometry,
+  formatQuadPacketHexRows,
+  hasQ16SignBitSet,
+  packQuadQ16,
+  type QuadPixelColorFormat,
+  type QuadPixelPackingMode,
+  type QuadQ16SummaryMeta,
+} from './fb_q16_quad';
 
 export type FbBindTarget = 'fb1' | 'fb0' | 'mix';
 
@@ -17,6 +26,7 @@ export interface Fb1FrameData {
   widgetCount: number;
   epoch: number;
   packetHexRows: string[];
+  quadQ16?: QuadQ16SummaryMeta;
 }
 
 export type QtButtonIntent =
@@ -52,7 +62,8 @@ export function buildFb1FrameData(
   config: Esp32BoardConfig,
   widgets: ReadonlyArray<QtCanvasWidget>,
   displayValue: string,
-  epoch: number
+  epoch: number,
+  quadOpts?: { packing?: QuadPixelPackingMode; format?: QuadPixelColorFormat }
 ): Fb1FrameData {
   const meta = getEsp32Profile(config.profile);
   const width = meta.hasScreen ? meta.width : 240;
@@ -118,6 +129,18 @@ export function buildFb1FrameData(
     packetHexRows.push(`${addr}: ${hex}`);
   }
 
+  // Pack the 32B sample into 8 Q16.16 quad-pixel words for direct-blit inspection
+  const packing: QuadPixelPackingMode = quadOpts?.packing ?? '2x2';
+  const format: QuadPixelColorFormat = quadOpts?.format ?? 'rgb332';
+  const quadWords = new Int32Array(Math.ceil(bytes.length / 4));
+  let negativeWordCount = 0;
+  for (let i = 0; i < quadWords.length; i += 1) {
+    const off = i * 4;
+    const w = packQuadQ16(bytes[off] ?? 0, bytes[off + 1] ?? 0, bytes[off + 2] ?? 0, bytes[off + 3] ?? 0);
+    quadWords[i] = w;
+    if (hasQ16SignBitSet(w)) negativeWordCount += 1;
+  }
+
   return {
     width,
     height,
@@ -127,6 +150,13 @@ export function buildFb1FrameData(
     widgetCount: widgets.length,
     epoch,
     packetHexRows,
+    quadQ16: {
+      packing,
+      format,
+      geometry: computeFb0QuadGeometry(width, height, packing),
+      negativeWordCount,
+      quadHexRows: formatQuadPacketHexRows(quadWords, 8),
+    },
   };
 }
 

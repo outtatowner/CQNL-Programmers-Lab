@@ -145,53 +145,13 @@ function splitIntoClauses(body: string): string[] {
     .filter((s) => s.length >= 4);
 }
 
-/**
- * Truncates text cleanly on a word boundary so tokens, words, and quotes are
- * never chopped in half. Drops dangling unmatched quotes/punctuation.
- */
-export function truncateWordSafe(raw: string, maxLen: number): string {
-  const cleaned = raw.trim().replace(/\s+/g, ' ');
-  if (maxLen <= 0) return '';
-  if (cleaned.length <= maxLen) return cleaned;
-  const slice = cleaned.slice(0, maxLen);
-  const lastSpace = slice.lastIndexOf(' ');
-  const cut = lastSpace >= Math.floor(maxLen * 0.45) ? slice.slice(0, lastSpace) : slice;
-  let out = cut.replace(/[,;:.\-–—(\s]+$/g, '').trim();
-  // Drop an unbalanced trailing double quote so generated C++/JSON/Lisp stays crisp.
-  const quoteCount = (out.match(/"/g) ?? []).length;
-  if (quoteCount % 2 === 1) {
-    out = out.replace(/"[^"]*$/, '').trim() || out.replace(/"/g, '').trim();
-  }
-  return out;
-}
-
 function extractMatchedSnippet(clause: string, re: RegExp): string {
-  const cleaned = clause.trim().replace(/\s+/g, ' ');
-  const m = cleaned.match(re);
-  if (!m || m.index === undefined) return truncateWordSafe(cleaned, 56);
-  const maxWin = 72;
-  let start = Math.max(0, m.index - 18);
-  let end = Math.min(cleaned.length, m.index + m[0].length + 28);
-
-  // Snap start backward to a word boundary (never cut mid-word).
-  while (start > 0 && /[A-Za-z0-9_"']/.test(cleaned[start - 1])) {
-    start -= 1;
-  }
-  // Snap end forward to a word boundary.
-  while (end < cleaned.length && /[A-Za-z0-9_"']/.test(cleaned[end])) {
-    end += 1;
-  }
-  // If snippet is still huge, keep the matched word centered and trim on word boundaries.
-  let frag = cleaned.slice(start, end).trim();
-  if (frag.length > maxWin) {
-    frag = truncateWordSafe(frag, maxWin);
-  }
-  // Strip unbalanced outer quotes so we never leave `e" so...` or `tic-t`.
-  const qCount = (frag.match(/"/g) ?? []).length;
-  if (qCount % 2 === 1) {
-    frag = frag.replace(/^"|"$/g, '');
-  }
-  return frag.replace(/^[,.;:\s]+|[,.;:\s]+$/g, '').trim();
+  const m = clause.match(re);
+  if (!m || m.index === undefined) return clause.slice(0, 48);
+  const start = Math.max(0, m.index - 12);
+  const end = Math.min(clause.length, m.index + m[0].length + 22);
+  const frag = clause.slice(start, end).trim();
+  return frag.replace(/^[,.\s]+|[,.\s]+$/g, '');
 }
 
 /**
@@ -453,13 +413,13 @@ function buildStoryProvenanceHeader(
     `; Stories: ${aggregated.storyCount} · Compounded splits: ${aggregated.compoundedCount}`,
   ];
   if (aggregated.datum.length > 0) {
-    lines.push(`; DATUM: ${truncateWordSafe(aggregated.datum.slice(0, 3).join(' | '), 140)}`);
+    lines.push(`; DATUM: ${aggregated.datum.slice(0, 3).join(' | ').slice(0, 120)}`);
   }
   if (aggregated.factum.length > 0) {
-    lines.push(`; FACTUM: ${truncateWordSafe(aggregated.factum.slice(0, 3).join(' | '), 140)}`);
+    lines.push(`; FACTUM: ${aggregated.factum.slice(0, 3).join(' | ').slice(0, 120)}`);
   }
   if (aggregated.qualia.length > 0) {
-    lines.push(`; QUALIA: ${truncateWordSafe(aggregated.qualia.slice(0, 3).join(' | '), 140)}`);
+    lines.push(`; QUALIA: ${aggregated.qualia.slice(0, 3).join(' | ').slice(0, 120)}`);
   }
   return lines.join('\n');
 }
@@ -483,16 +443,8 @@ export function applyEnrichedBundleToMaterialized(
   const header = buildStoryProvenanceHeader(aggregated, source, modelLabel);
   const mergedWidgets = enriched.widgets.length > 0 ? enriched.widgets : base.widgets;
   const lispParts = [header, base.lispCode];
-  const baseTrim = base.lispCode.trim();
-  const extraTrim = (enriched.lispLoop ?? '').trim();
-  const isDuplicateLoop =
-    !extraTrim ||
-    extraTrim === baseTrim ||
-    baseTrim.includes(extraTrim) ||
-    extraTrim.includes(baseTrim) ||
-    extraTrim.includes('; --- User Story Superset');
-  if (!isDuplicateLoop) {
-    lispParts.push('', `; Enriched story logic loop`, extraTrim);
+  if (enriched.lispLoop && enriched.lispLoop.trim() && !base.lispCode.includes(enriched.lispLoop.trim())) {
+    lispParts.push('', `; Enriched story logic loop`, enriched.lispLoop.trim());
   }
 
   return {
@@ -527,113 +479,48 @@ export function synthesizeFallbackFromStories(
   const widgets: QtCanvasWidget[] = [];
   const usedPartIds = new Set<string>();
 
-  const isBoardGame = /tic[\s-]?tac|board\s*game|connect\s*4|checkers/i.test(
-    `${model.name} ${model.description} ${aggregated.datum.join(' ')} ${aggregated.factum.join(' ')}`
-  );
-
-  // 1. Bind domain-specific widgets (board game vs sensor hardware)
-  if (isBoardGame && widgets.length === 0) {
-    const cellDial: QtCanvasWidget = {
-      id: 'qt_cell_dial',
-      qtClass: 'QDial',
-      label: 'Cell 0-8',
-      value: '0',
-      x: 12,
-      y: 44,
-      w: Math.min(84, Math.round(screenW * 0.36)),
-      h: 64,
-      action: '(emit 0)',
-      color: 'amber',
+  // 1. Bind Datum-suggested native hardware parts
+  const candidates = aggregated.suggestedPartIds.slice(0, 4);
+  candidates.forEach((partId, idx) => {
+    const binding = CQNL_NATIVE_BINDINGS.find((b) => b.partId === partId);
+    if (!binding || usedPartIds.has(binding.partId)) return;
+    usedPartIds.add(binding.partId);
+    const meta = getCatalogItem(binding.qtClass);
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const rawWidget: QtCanvasWidget = {
+      id: `${binding.hwKind === 'sensor' ? 'sns' : 'hw'}_story_${idx + 1}`,
+      qtClass: binding.qtClass,
+      label: binding.defaultLabel,
+      value: binding.defaultValue,
+      x: 10 + col * Math.max(96, Math.round(screenW * 0.48)),
+      y: 44 + row * 68,
+      w: Math.min(108, Math.max(68, Math.round(screenW * 0.42))),
+      h: binding.qtClass === 'QDial' ? 60 : 42,
+      action: binding.hwKind === 'sensor' ? '(emit 1)' : '(emit 42)',
+      color: meta.defaultColor,
+      partId: binding.partId,
+      hwInterface: binding.hwInterface,
+      pins: [...binding.defaultPins],
+      unit: binding.unit,
     };
-    const placeBtn: QtCanvasWidget = {
-      id: 'qt_place_btn',
-      qtClass: 'QPushButton',
-      label: 'Place X/O',
-      value: 'Place',
-      x: Math.min(screenW - 110, Math.round(screenW * 0.48)),
-      y: 44,
-      w: Math.min(104, Math.round(screenW * 0.44)),
-      h: 36,
-      action: '(emit 1)',
-      color: 'emerald',
-    };
-    const resetBtn: QtCanvasWidget = {
-      id: 'qt_reset_btn',
-      qtClass: 'QPushButton',
-      label: 'Reset Board',
-      value: 'Reset',
-      x: Math.min(screenW - 110, Math.round(screenW * 0.48)),
-      y: 86,
-      w: Math.min(104, Math.round(screenW * 0.44)),
-      h: 34,
-      action: '(emit 0)',
-      color: 'rose',
-    };
-    const boardLbl: QtCanvasWidget = {
-      id: 'qt_board_lbl',
-      qtClass: 'QLabel',
-      label: 'Board',
-      value: '. . . | . . . | . . .',
-      x: 12,
-      y: Math.min(screenH - 64, 130),
-      w: Math.min(216, screenW - 24),
-      h: 52,
-      action: '(emit 0)',
-      color: 'sky',
-    };
-    for (const w of [cellDial, placeBtn, resetBtn, boardLbl]) {
-      widgets.push(
-        metaScreen.hasScreen
-          ? metaScreen.shape === 'round'
-            ? clampWidgetToCircle(w, screenW)
-            : clampWidgetToScreen(w, screenW, screenH)
-          : w
-      );
-    }
-  } else {
-    const candidates = aggregated.suggestedPartIds.slice(0, 4);
-    candidates.forEach((partId, idx) => {
-      const binding = CQNL_NATIVE_BINDINGS.find((b) => b.partId === partId);
-      if (!binding || usedPartIds.has(binding.partId)) return;
-      usedPartIds.add(binding.partId);
-      const meta = getCatalogItem(binding.qtClass);
-      const col = idx % 2;
-      const row = Math.floor(idx / 2);
-      const rawWidget: QtCanvasWidget = {
-        id: `${binding.hwKind === 'sensor' ? 'sns' : 'hw'}_story_${idx + 1}`,
-        qtClass: binding.qtClass,
-        label: binding.defaultLabel,
-        value: binding.defaultValue,
-        x: 10 + col * Math.max(96, Math.round(screenW * 0.48)),
-        y: 44 + row * 68,
-        w: Math.min(108, Math.max(68, Math.round(screenW * 0.42))),
-        h: binding.qtClass === 'QDial' ? 60 : 42,
-        action: binding.hwKind === 'sensor' ? '(emit 1)' : '(emit 42)',
-        color: meta.defaultColor,
-        partId: binding.partId,
-        hwInterface: binding.hwInterface,
-        pins: [...binding.defaultPins],
-        unit: binding.unit,
-      };
-      const fitted = metaScreen.hasScreen
-        ? metaScreen.shape === 'round'
-          ? clampWidgetToCircle(rawWidget, screenW)
-          : clampWidgetToScreen(rawWidget, screenW, screenH)
-        : rawWidget;
-      widgets.push(fitted);
-    });
-  }
+    const fitted = metaScreen.hasScreen
+      ? metaScreen.shape === 'round'
+        ? clampWidgetToCircle(rawWidget, screenW)
+        : clampWidgetToScreen(rawWidget, screenW, screenH)
+      : rawWidget;
+    widgets.push(fitted);
+  });
 
   // 2. Humanist Qualia header label
-  const qualiaBadgeText = isBoardGame
-    ? 'Turn: X'
-    : aggregated.qualia.length > 0
-      ? truncateWordSafe(aggregated.qualia[0], 26)
-      : truncateWordSafe(model.name, 20);
+  const qualiaBadgeText =
+    aggregated.qualia.length > 0
+      ? aggregated.qualia[0].slice(0, 22)
+      : model.name.slice(0, 20);
   const headerWidget: QtCanvasWidget = {
     id: 'qt_story_hdr',
     qtClass: 'QLabel',
-    label: truncateWordSafe(model.name, 20),
+    label: model.name.slice(0, 18),
     value: qualiaBadgeText,
     x: 10,
     y: 8,
@@ -656,7 +543,7 @@ export function synthesizeFallbackFromStories(
     const fallbackWidget: QtCanvasWidget = {
       id: 'qt_story_readout',
       qtClass: (aggregated.suggestedQtClasses[0] as QtElementClass) || 'QLCDNumber',
-      label: truncateWordSafe(firstClass?.name || 'Status', 16),
+      label: firstClass?.name.slice(0, 14) || 'Status',
       value: base.compiled.vmOutput[0] ?? '1',
       x: 10,
       y: 48,
@@ -674,135 +561,82 @@ export function synthesizeFallbackFromStories(
     );
   }
 
-  // 4. Factum-driven handlers with semantic FSM state names (never truncated word fragments)
-  const deriveTargetState = (rule: string, idx: number): string => {
-    const lower = rule.toLowerCase();
-    if (/\b(win|winner|draw|victory)\b/.test(lower)) return 'GAME_OVER';
-    if (/\b(reset|clear|restart|idle)\b/.test(lower)) return 'IDLE';
-    if (/\b(fault|error|invalid|clamp|deny)\b/.test(lower)) return 'FAULT_SAFE';
-    if (/\b(place|move|turn|next)\b/.test(lower)) return idx % 2 === 0 ? 'PLAYER_O' : 'PLAYER_X';
-    if (/\b(commit|confirm|lock|save|store|persist|6nf)\b/.test(lower)) return 'COMMITTED';
-    if (/\b(alert|alarm|warn|buzz)\b/.test(lower)) return 'ALERT';
-    if (/\b(display|show|render|indicator|led|glow)\b/.test(lower)) return 'DISPLAY_READY';
-    return idx === 0 ? 'ACTIVE' : idx === 1 ? 'COMMITTED' : `STATE_${idx + 1}`;
-  };
-
+  // 4. Factum-driven handlers (compiled & verified through compileAndTestHandler)
   const handlers: QtLispHandler[] = [];
-  if (isBoardGame) {
-    const gameEdges: Array<{
-      id: string;
-      widgetId: string;
-      event: QtLispHandler['event'];
-      label: string;
-      fromState: string;
-      targetState: string;
-      rawExpr: string;
-    }> = [
-      { id: 'story_h_1', widgetId: 'qt_cell_dial', event: 'onChange', label: 'Select Cell 0-8', fromState: 'PLAYER_X', targetState: 'CELL_SELECTED', rawExpr: '(emit 0)' },
-      { id: 'story_h_2', widgetId: 'qt_place_btn', event: 'onClick', label: 'Place Mark & Swap Turn', fromState: 'CELL_SELECTED', targetState: 'PLAYER_O', rawExpr: '(emit 1)' },
-      { id: 'story_h_3', widgetId: 'qt_reset_btn', event: 'onClick', label: 'Reset Board', fromState: 'PLAYER_O', targetState: 'PLAYER_X', rawExpr: '(emit 0)' },
-    ];
-    for (const ge of gameEdges) {
-      const h: QtLispHandler = {
-        id: ge.id,
-        widgetId: ge.widgetId,
-        event: ge.event,
-        label: ge.label,
-        fromState: ge.fromState,
-        targetState: ge.targetState,
-        guardExpr: '1',
-        blocks: [{ id: `${ge.id}_b0`, kind: 'raw_lisp', rawExpr: ge.rawExpr }],
-      };
-      if (compileAndTestHandler(h).errors.length === 0) handlers.push(h);
+  const primaryWidget = widgets.find((w) => w.partId) ?? widgets[1] ?? widgets[0];
+  const factumItems = aggregated.factum.slice(0, 3);
+  const rulesToEmit = factumItems.length > 0 ? factumItems : [`Enforce ${model.name} contract`];
+
+  rulesToEmit.forEach((rule, idx) => {
+    const hid = `story_h_${idx + 1}`;
+    const event =
+      primaryWidget.qtClass === 'QPushButton'
+        ? 'onClick'
+        : primaryWidget.qtClass === 'QDial' || primaryWidget.qtClass === 'QSlider'
+          ? 'onChange'
+          : 'onTick';
+    const targetState = sanitizeIdent(rule.split(/\s+/).slice(0, 2).join('_'), `STATE_${idx + 1}`).toUpperCase();
+    const h: QtLispHandler = {
+      id: hid,
+      widgetId: primaryWidget.id,
+      event,
+      label: rule.slice(0, 30),
+      fromState: idx === 0 ? 'IDLE' : 'ACTIVE',
+      targetState,
+      guardExpr: '1',
+      blocks: [
+        { id: `${hid}_b0`, kind: 'raw_lisp', rawExpr: `(emit ${idx + 1})` },
+        {
+          id: `${hid}_db`,
+          kind: 'db_put',
+          entityType: 'factum',
+          entityId: sanitizeIdent(model.name, 'uml_app'),
+          attr: `rule_${idx + 1}`,
+          value: rule.slice(0, 32),
+        },
+      ],
+    };
+    if (compileAndTestHandler(h).errors.length === 0) {
+      handlers.push(h);
     }
-  } else {
-    const primaryWidget = widgets.find((w) => w.partId) ?? widgets[1] ?? widgets[0];
-    const factumItems = aggregated.factum.slice(0, 3);
-    const rulesToEmit = factumItems.length > 0 ? factumItems : [`Enforce ${model.name} contract`];
-    const entitySlug = sanitizeIdent(model.name, 'uml_app');
+  });
 
-    rulesToEmit.forEach((rule, idx) => {
-      const hid = `story_h_${idx + 1}`;
-      const event =
-        primaryWidget.qtClass === 'QPushButton'
-          ? 'onClick'
-          : primaryWidget.qtClass === 'QDial' || primaryWidget.qtClass === 'QSlider'
-            ? 'onChange'
-            : 'onTick';
-      const targetState = deriveTargetState(rule, idx);
-      const h: QtLispHandler = {
-        id: hid,
-        widgetId: primaryWidget.id,
-        event,
-        label: truncateWordSafe(rule, 32),
-        fromState: idx === 0 ? 'IDLE' : 'ACTIVE',
-        targetState,
-        guardExpr: '1',
-        blocks: [
-          { id: `${hid}_b0`, kind: 'raw_lisp', rawExpr: `(emit ${idx + 1})` },
-          {
-            id: `${hid}_db`,
-            kind: 'db_put',
-            entityType: 'factum',
-            entityId: entitySlug,
-            attr: `rule_${idx + 1}`,
-            value: truncateWordSafe(rule, 48).replace(/"/g, "'"),
-          },
-        ],
-      };
-      if (compileAndTestHandler(h).errors.length === 0) {
-        handlers.push(h);
-      }
-    });
-  }
-
-  // 5. 6NF atoms capturing Datum, Factum, and Qualia provenance (word-boundary safe)
+  // 5. 6NF atoms capturing Datum, Factum, and Qualia provenance
   const atoms6nf: NormalizedAtom6nf[] = [];
   const entityId = sanitizeIdent(model.name, 'uml_app');
-  if (isBoardGame && aggregated.datum.length === 0) {
-    atoms6nf.push(
-      { entityType: 'game', entityId, attr: 'selected_cell', value: '0', valueType: 'int' },
-      { entityType: 'game', entityId, attr: 'active_turn', value: 'X', valueType: 'text' },
-      { entityType: 'game', entityId, attr: 'moves_count', value: '0', valueType: 'int' },
-      { entityType: 'game', entityId, attr: 'winner', value: 'NONE', valueType: 'text' }
-    );
-  } else {
-    aggregated.datum.slice(0, 3).forEach((d, i) => {
-      atoms6nf.push({
-        entityType: 'datum',
-        entityId,
-        attr: `input_${i + 1}`,
-        value: truncateWordSafe(d, 56),
-        valueType: 'text',
-      });
+  aggregated.datum.slice(0, 3).forEach((d, i) => {
+    atoms6nf.push({
+      entityType: 'datum',
+      entityId,
+      attr: `input_${i + 1}`,
+      value: d.slice(0, 44),
+      valueType: 'text',
     });
-    aggregated.factum.slice(0, 3).forEach((f, i) => {
-      atoms6nf.push({
-        entityType: 'factum',
-        entityId,
-        attr: `rule_${i + 1}`,
-        value: truncateWordSafe(f, 56),
-        valueType: 'text',
-      });
+  });
+  aggregated.factum.slice(0, 3).forEach((f, i) => {
+    atoms6nf.push({
+      entityType: 'factum',
+      entityId,
+      attr: `rule_${i + 1}`,
+      value: f.slice(0, 44),
+      valueType: 'text',
     });
-    aggregated.qualia.slice(0, 2).forEach((q, i) => {
-      atoms6nf.push({
-        entityType: 'qualia',
-        entityId,
-        attr: `feel_${i + 1}`,
-        value: truncateWordSafe(q, 56),
-        valueType: 'text',
-      });
+  });
+  aggregated.qualia.slice(0, 2).forEach((q, i) => {
+    atoms6nf.push({
+      entityType: 'qualia',
+      entityId,
+      attr: `feel_${i + 1}`,
+      value: q.slice(0, 44),
+      valueType: 'text',
     });
-  }
+  });
 
   const normalized: NormalizedAiAppBundle = normalizeAiAppBundle(
     {
-      appName: model.name,
+      appName: `${model.name} (Stories)`,
       summary: `Deterministic fallback from ${aggregated.storyCount} user stor${aggregated.storyCount === 1 ? 'y' : 'ies'} (${aggregated.datum.length} datum, ${aggregated.factum.length} factum, ${aggregated.qualia.length} qualia).`,
-      lispLoop: isBoardGame
-        ? `(define cell 0)\n(define turn 1)\n(define moves 0)\n(emit moves)`
-        : '',
+      lispLoop: `(emit ${Math.max(1, aggregated.datum.length + aggregated.factum.length)})`,
       widgets: [],
       handlers: [],
       atoms6nf,

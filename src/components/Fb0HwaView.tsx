@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Check,
+  Copy,
   Layers,
   Link2,
   Moon,
@@ -12,6 +14,15 @@ import {
   Trash2,
   Unlink2,
 } from 'lucide-react';
+import {
+  computeFb0QuadGeometry,
+  decodeQuadQ16ToRgba,
+  encodeRgbaToQuadQ16,
+  generateQuadPixelQ16CHeader,
+  renderArgb8888RawScanoutRgba,
+  type QuadPixelColorFormat,
+  type QuadPixelPackingMode,
+} from '../engine/fb_q16_quad';
 import {
   BAN3,
   FB0_SIZE,
@@ -196,11 +207,25 @@ export function Fb0HwaView({ theme, onToggleTheme, onLoadInWorkbench }: Fb0HwaVi
   const [paused, setPaused] = useState(false);
   const [stimulus, setStimulus] = useState('klein');
   const [meshTab, setMeshTab] = useState<'hwa' | 'self'>('self');
+  const [quadMode, setQuadMode] = useState<QuadPixelPackingMode>('2x2');
+  const [quadFormat, setQuadFormat] = useState<QuadPixelColorFormat>('rgb332');
+  const [quadScanout, setQuadScanout] = useState<'linear' | 'q16_unpacked' | 'raw_argb'>('linear');
+  const [quadStatus, setQuadStatus] = useState<{ negWords: number; lastBlit: string | null }>({
+    negWords: 0,
+    lastBlit: null,
+  });
+  const [copiedQuadHeader, setCopiedQuadHeader] = useState(false);
   const [hud, setHud] = useState<HudSnapshot>(() => snapshotFrom(stateRef.current!));
   const pausedRef = useRef(paused);
   const themeRef = useRef(theme);
+  const quadModeRef = useRef(quadMode);
+  const quadFormatRef = useRef(quadFormat);
+  const quadScanoutRef = useRef(quadScanout);
   pausedRef.current = paused;
   themeRef.current = theme;
+  quadModeRef.current = quadMode;
+  quadFormatRef.current = quadFormat;
+  quadScanoutRef.current = quadScanout;
 
   const paintAll = () => {
     const st = stateRef.current!;
@@ -208,11 +233,63 @@ export function Fb0HwaView({ theme, onToggleTheme, onLoadInWorkbench }: Fb0HwaVi
     if (fb0Canvas) {
       const ctx = fb0Canvas.getContext('2d');
       if (ctx) {
-        if (!imageDataRef.current) {
-          imageDataRef.current = ctx.createImageData(FB0_SIZE, FB0_SIZE);
+        const mode = quadScanoutRef.current;
+        if (mode === 'linear') {
+          if (fb0Canvas.width !== FB0_SIZE || fb0Canvas.height !== FB0_SIZE) {
+            fb0Canvas.width = FB0_SIZE;
+            fb0Canvas.height = FB0_SIZE;
+            imageDataRef.current = ctx.createImageData(FB0_SIZE, FB0_SIZE);
+          }
+          if (!imageDataRef.current) {
+            imageDataRef.current = ctx.createImageData(FB0_SIZE, FB0_SIZE);
+          }
+          imageDataRef.current.data.set(st.fb0Pixels);
+          ctx.putImageData(imageDataRef.current, 0, 0);
+        } else {
+          const enc = encodeRgbaToQuadQ16(
+            st.fb0Pixels,
+            FB0_SIZE,
+            FB0_SIZE,
+            quadFormatRef.current,
+            quadModeRef.current
+          );
+          if (mode === 'q16_unpacked') {
+            if (fb0Canvas.width !== FB0_SIZE || fb0Canvas.height !== FB0_SIZE) {
+              fb0Canvas.width = FB0_SIZE;
+              fb0Canvas.height = FB0_SIZE;
+              imageDataRef.current = ctx.createImageData(FB0_SIZE, FB0_SIZE);
+            }
+            const dec = decodeQuadQ16ToRgba(
+              enc.words,
+              FB0_SIZE,
+              FB0_SIZE,
+              quadFormatRef.current,
+              quadModeRef.current
+            );
+            if (!imageDataRef.current) {
+              imageDataRef.current = ctx.createImageData(FB0_SIZE, FB0_SIZE);
+            }
+            imageDataRef.current.data.set(dec);
+            ctx.putImageData(imageDataRef.current, 0, 0);
+          } else {
+            const raw = renderArgb8888RawScanoutRgba(
+              enc.words,
+              FB0_SIZE,
+              FB0_SIZE,
+              quadModeRef.current
+            );
+            if (fb0Canvas.width !== raw.width || fb0Canvas.height !== raw.height) {
+              fb0Canvas.width = raw.width;
+              fb0Canvas.height = raw.height;
+              imageDataRef.current = ctx.createImageData(raw.width, raw.height);
+            }
+            if (!imageDataRef.current) {
+              imageDataRef.current = ctx.createImageData(raw.width, raw.height);
+            }
+            imageDataRef.current.data.set(raw.rgba);
+            ctx.putImageData(imageDataRef.current, 0, 0);
+          }
         }
-        imageDataRef.current.data.set(st.fb0Pixels);
-        ctx.putImageData(imageDataRef.current, 0, 0);
       }
     }
     const scopeCanvas = scopeCanvasRef.current;
@@ -246,10 +323,10 @@ export function Fb0HwaView({ theme, onToggleTheme, onLoadInWorkbench }: Fb0HwaVi
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // Re-paint oscilloscope immediately when theme changes
+  // Re-paint immediately when theme or Q16.16 display settings change
   useEffect(() => {
     paintAll();
-  }, [theme]);
+  }, [theme, quadMode, quadFormat, quadScanout]);
 
   const handleToggleBind = () => {
     const st = stateRef.current!;
@@ -364,6 +441,43 @@ export function Fb0HwaView({ theme, onToggleTheme, onLoadInWorkbench }: Fb0HwaVi
       onLoadInWorkbench(emitHwaStub(slot, 'lisp', st.self.pers16, st.mesh.meshSeal), 'lisp');
     }
   };
+
+  const handleQuadRoundTripBlit = () => {
+    const st = stateRef.current!;
+    const enc = encodeRgbaToQuadQ16(st.fb0Pixels, FB0_SIZE, FB0_SIZE, quadFormat, quadMode);
+    const dec = decodeQuadQ16ToRgba(enc.words, FB0_SIZE, FB0_SIZE, quadFormat, quadMode);
+    // Re-encode the decoded buffer to confirm idempotent Q16.16 pixel parity
+    const reEnc = encodeRgbaToQuadQ16(dec, FB0_SIZE, FB0_SIZE, quadFormat, quadMode);
+    let exactWords = reEnc.words.length === enc.words.length;
+    if (exactWords) {
+      for (let i = 0; i < enc.words.length; i += 1) {
+        if (reEnc.words[i] !== enc.words[i]) {
+          exactWords = false;
+          break;
+        }
+      }
+    }
+    st.fb0Pixels.set(dec);
+    setQuadStatus({
+      negWords: enc.negativeWordCount,
+      lastBlit: `${exactWords ? 'PASS' : 'DIFF'} · ${enc.words.length}w (${(enc.geometry.packedQ16Bytes / 1024).toFixed(1)} KB)`,
+    });
+    paintAll();
+  };
+
+  const handleCopyQuadHeader = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        generateQuadPixelQ16CHeader(FB0_SIZE, FB0_SIZE, quadMode, quadFormat)
+      );
+      setCopiedQuadHeader(true);
+      window.setTimeout(() => setCopiedQuadHeader(false), 1500);
+    } catch {
+      /* ignore clipboard denial */
+    }
+  };
+
+  const quadGeom = computeFb0QuadGeometry(FB0_SIZE, FB0_SIZE, quadMode);
 
   const pers = decodePers16(hud.pers16);
 
@@ -527,6 +641,78 @@ export function Fb0HwaView({ theme, onToggleTheme, onLoadInWorkbench }: Fb0HwaVi
                 </button>
               );
             })}
+          </div>
+
+          {/* Q16_16_QUAD_PIXEL Direct-Blit Bar for live /dev/fb0 */}
+          <div className="mt-3 flex flex-col gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono text-[10px] dark:border-slate-800 dark:bg-[#0B0F17]">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                Q16.16 Quad · {quadGeom.argbPackedWidth}×{quadGeom.argbPackedHeight} ARGB
+              </span>
+              <span className="tabular-nums">
+                {(quadGeom.packedQ16Bytes / 1024).toFixed(1)} KB ({quadGeom.bandwidthReductionVsArgb.toFixed(1)}×)
+                {quadStatus.lastBlit ? ` · ${quadStatus.lastBlit}` : ''}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setQuadMode((m) => (m === '2x2' ? '1x4' : '2x2'))}
+                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
+              >
+                {quadMode}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setQuadFormat((f) => (f === 'rgb332' ? 'y8' : f === 'y8' ? 'palette' : 'rgb332'))
+                }
+                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
+              >
+                {quadFormat === 'rgb332' ? 'RGB332' : quadFormat === 'y8' ? 'Y8' : 'PAL'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setQuadScanout((s) =>
+                    s === 'linear' ? 'q16_unpacked' : s === 'q16_unpacked' ? 'raw_argb' : 'linear'
+                  )
+                }
+                className={`rounded border px-1.5 py-0.5 font-semibold transition-colors ${
+                  quadScanout === 'raw_argb'
+                    ? 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200'
+                    : quadScanout === 'q16_unpacked'
+                      ? 'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200'
+                }`}
+              >
+                {quadScanout === 'linear'
+                  ? 'Linear'
+                  : quadScanout === 'q16_unpacked'
+                    ? 'Q16 Unpack'
+                    : '1/4w ARGB'}
+              </button>
+              <button
+                type="button"
+                onClick={handleQuadRoundTripBlit}
+                className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300"
+              >
+                Blit Round-Trip
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyQuadHeader()}
+                title="Copy q16_16_quad_pixel.h C header"
+                className="ml-auto inline-flex items-center gap-0.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
+              >
+                {copiedQuadHeader ? (
+                  <Check className="h-2.5 w-2.5 text-emerald-500" />
+                ) : (
+                  <Copy className="h-2.5 w-2.5" />
+                )}
+                <span>.h</span>
+              </button>
+            </div>
           </div>
         </section>
 

@@ -10,11 +10,11 @@ import os from 'os';
 import path from 'path';
 import {
   buildCqnlStageSystemPrompt,
-  resolveCqnlSpecMode,
+  normalizeCqnlSpecMode,
+  normalizeCqnlSpecStage,
   sanitizeCustomContextBlock,
-  sanitizeSelectedSpecSections,
+  type CqnlAiMode,
   type CqnlSpecMode,
-  type CqnlSpecSectionId,
 } from './src/engine/cqnl_llm_spec';
 
 dotenv.config();
@@ -124,19 +124,7 @@ function detectHostHardware(): DetectedHardware {
   };
 }
 
-type AiAssistMode =
-  | 'idea'
-  | 'handler'
-  | 'lisp_loop'
-  | '6nf'
-  | 'uml_draft'
-  | 'uml_critique'
-  | 'ux_plan'
-  | 'ui_synthesize'
-  | 'logic_synthesize'
-  | 'ux_polish'
-  | 'data_synthesize'
-  | 'visual_verify';
+type AiAssistMode = CqnlAiMode;
 
 const ALLOWED_AI_MODES = new Set<AiAssistMode>([
   'idea',
@@ -145,10 +133,10 @@ const ALLOWED_AI_MODES = new Set<AiAssistMode>([
   '6nf',
   'uml_draft',
   'uml_critique',
-  'ux_plan',
+  'ux_pre_layout',
   'ui_synthesize',
   'logic_synthesize',
-  'ux_polish',
+  'ux_post_tidy',
   'data_synthesize',
   'visual_verify',
 ]);
@@ -230,16 +218,6 @@ const UML_CRITIQUE_SCHEMA_HINT = `{
   "openQuestions": []
 }`;
 
-const UX_PLAN_SCHEMA_HINT = `{
-  "summary": "one crisp sentence describing layout & UX strategy",
-  "layoutPattern": "single_screen|tabbed_pages|split_dashboard|round_dial",
-  "pages": [{ "name": "Main", "purpose": "short purpose", "primaryMetric": "optional" }],
-  "typography": { "headingSize": 13, "bodySize": 10, "metricSize": 16, "boldHeadings": true, "italicHints": true },
-  "spacing": { "margin": 8, "gap": 6, "minTapHeight": 28 },
-  "elementPlan": [{ "role": "title|metric|input|action|status|nav|sensor", "qtClass": "QLabel|QLCDNumber|QPushButton|QDial|QSlider|QProgressBar", "label": "short label", "page": "Main", "partId": "", "weight": 1, "rationale": "concise UX reason" }],
-  "uxGuidelines": ["short ergonomic rule"]
-}`;
-
 const UI_SYNTH_SCHEMA_HINT = `{
   "appName": "string",
   "summary": "one sentence",
@@ -252,11 +230,26 @@ const LOGIC_SYNTH_SCHEMA_HINT = `{
   "explanation": ""
 }`;
 
-const UX_POLISH_SCHEMA_HINT = `{
-  "score": 90,
-  "summary": "one crisp sentence summarizing final UI+UX tidy-up",
-  "widgetFixes": [{ "widgetId": "existing_id", "x": 10, "y": 32, "w": 120, "h": 30, "label": "optional", "fontSize": 11, "fontBold": true, "fontItalic": false, "layoutWeight": 1 }],
-  "findings": [{ "severity": "error|warn|info", "widgetId": "optional", "category": "bounds|overlap|touch|typography|wiring|label|layout", "message": "", "actionTaken": "" }]
+const UX_PRE_LAYOUT_SCHEMA_HINT = `{
+  "theme": "compact_hud|instrument|multipage_console|round_dial",
+  "density": "airy|balanced|dense",
+  "useTabs": false,
+  "recommendedTabs": ["Live", "Controls"],
+  "gridUnit": 4,
+  "safeMarginPx": 8,
+  "minTouchHeight": 28,
+  "baseFontSize": 10,
+  "rationale": "one crisp UX sentence",
+  "zones": [{ "id": "header|primary|controls|status", "label": "", "purpose": "", "yRatio": 0, "heightRatio": 0.2 }],
+  "elements": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|QProgressBar|QSwitch|QComboBox", "label": "", "role": "readout|control|status|nav|action", "priority": 1, "partId": "", "accent": "sky|emerald|violet|amber|rose|slate" }]
+}`;
+
+const UX_POST_TIDY_SCHEMA_HINT = `{
+  "summary": "one crisp sentence describing UX tidy-up changes",
+  "uxScore": 92,
+  "notes": ["concise tidy action taken"],
+  "widgetUpdates": [{ "id": "existing_widget_id", "label": "optional concise label", "color": "sky|emerald|violet|amber|rose|slate", "x": 12, "y": 24, "w": 100, "h": 32, "fontSize": 10 }],
+  "flaggedUnwiredIds": ["optional widget id with no handler"]
 }`;
 
 const VISUAL_VERIFY_SCHEMA_HINT = `{
@@ -270,53 +263,15 @@ const VISUAL_VERIFY_SCHEMA_HINT = `{
 
 function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<string, unknown>): string {
   const specDigest = typeof ctx.specDigest === 'string' ? ctx.specDigest.trim().slice(0, 1400) : '';
-  const uxPlanDigest = typeof ctx.uxPlanDigest === 'string' ? ctx.uxPlanDigest.trim().slice(0, 1100) : '';
-  const handlersSummary = typeof ctx.handlersSummary === 'string' ? ctx.handlersSummary.trim().slice(0, 800) : '';
-  const stepNum = typeof ctx.step === 'number' && Number.isFinite(ctx.step) ? Math.floor(ctx.step) : null;
-  const totalSteps =
-    typeof ctx.totalSteps === 'number' && Number.isFinite(ctx.totalSteps)
-      ? Math.floor(ctx.totalSteps)
-      : null;
-  const priorOutput =
-    typeof ctx.priorOutput === 'string'
-      ? ctx.priorOutput.trim().slice(0, 1200)
-      : ctx.priorOutput && typeof ctx.priorOutput === 'object'
-        ? JSON.stringify(ctx.priorOutput).slice(0, 1200)
-        : '';
-  const openQuestionsList = Array.isArray(ctx.openQuestions)
-    ? ctx.openQuestions
-        .map((q) => (typeof q === 'string' ? q.trim() : ''))
-        .filter((q) => q.length > 0)
-        .slice(0, 8)
-    : [];
   const blockCtx =
     ctx.selectedBlock && typeof ctx.selectedBlock === 'object'
       ? JSON.stringify(ctx.selectedBlock).slice(0, 420)
       : '';
   const safeCtx: Record<string, unknown> = { ...ctx };
   delete safeCtx.fbImageBase64;
-  delete safeCtx.priorOutput;
-  delete safeCtx.openQuestions;
-  delete safeCtx.uxPlanDigest;
-  delete safeCtx.handlersSummary;
   const ctxSummary = JSON.stringify(safeCtx).slice(0, 1600);
-  const passBanner =
-    stepNum !== null
-      ? `RECURSIVE PASS ${stepNum}${totalSteps ? `/${totalSteps}` : ''}${
-          stepNum > 1
-            ? ' — Improve on the prior output, eliminate duplicates/truncation, and resolve open questions.'
-            : ' — Produce a complete, well-formed initial output matching the schema.'
-        }`
-      : '';
   const groundingPrefix = [
-    passBanner,
     specDigest ? `RATIFIED SPEC DOCUMENT:\n${specDigest}` : '',
-    uxPlanDigest ? `DESIGNER/UX PLAN:\n${uxPlanDigest}` : '',
-    handlersSummary ? `WORKING HANDLERS & FSM EDGES:\n${handlersSummary}` : '',
-    openQuestionsList.length > 0
-      ? `OPEN QUESTIONS TO RESOLVE:\n${openQuestionsList.map((q, i) => `${i + 1}. ${q}`).join('\n')}`
-      : '',
-    priorOutput ? `PRIOR OUTPUT TO REFINE:\n${priorOutput}` : '',
     blockCtx ? `FOCUSED 5D BLOCK CONTEXT:\n${blockCtx}` : '',
   ]
     .filter(Boolean)
@@ -367,18 +322,19 @@ function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<strin
       `Respond with JSON only matching this shape:\n${UML_CRITIQUE_SCHEMA_HINT}`
     );
   }
-  if (mode === 'ux_plan') {
+  if (mode === 'ux_pre_layout') {
     return (
       `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
-      `Act as an embedded Qt<T> Designer/UX Expert and define the layout blueprint, pages/tabs, typography scale, spacing, and element plan BEFORE UI synthesis for: "${prompt}".\n` +
+      `You are the Qt<T> Designer/UX Expert running BEFORE UI & Sensors synthesis.\n` +
+      `Plan the layout architecture, visual hierarchy, touch targets, safe margins, and ordered element/sensor list for: "${prompt}".\n` +
       `Context: ${ctxSummary}\n` +
-      `Respond with JSON only matching this shape:\n${UX_PLAN_SCHEMA_HINT}`
+      `Respond with JSON only matching this shape:\n${UX_PRE_LAYOUT_SCHEMA_HINT}`
     );
   }
   if (mode === 'ui_synthesize') {
     return (
       `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
-      `Synthesize Qt<T> UI widgets and valid CQNL native sensor/actuator partIds following the Designer/UX plan for: "${prompt}".\n` +
+      `Synthesize Qt<T> UI widgets and valid CQNL native sensor/actuator partIds for: "${prompt}".\n` +
       `Context: ${ctxSummary}\n` +
       `Respond with JSON only matching this shape:\n${UI_SYNTH_SCHEMA_HINT}`
     );
@@ -391,13 +347,14 @@ function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<strin
       `Respond with JSON only matching this shape:\n${LOGIC_SYNTH_SCHEMA_HINT}`
     );
   }
-  if (mode === 'ux_polish') {
+  if (mode === 'ux_post_tidy') {
     return (
       `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
-      `Act as an embedded Qt<T> Designer/UX Expert performing the final post-logic tidy-up on the working UI + Lisp/Handlers model for: "${prompt}".\n` +
-      `Refine coordinates, fontSize (7..28px), fontBold/fontItalic, labels, spacing, and flag any unwired interactive controls.\n` +
+      `You are the Qt<T> Designer/UX Expert running AFTER Lisp & Handlers synthesis.\n` +
+      `Perform a final tidy-up on the working UI+UX model for: "${prompt}".\n` +
+      `Fix overlapping coordinates, edge clipping, cramped touch targets, inconsistent accents, verbose labels, and flag unwired controls.\n` +
       `Context: ${ctxSummary}\n` +
-      `Respond with JSON only matching this shape:\n${UX_POLISH_SCHEMA_HINT}`
+      `Respond with JSON only matching this shape:\n${UX_POST_TIDY_SCHEMA_HINT}`
     );
   }
   if (mode === 'visual_verify') {
@@ -1115,8 +1072,8 @@ async function startServer() {
         model?: string;
         keepAlive?: string;
         numPredict?: number;
-        cqnlSpecMode?: CqnlSpecMode;
-        selectedSpecSections?: CqnlSpecSectionId[];
+        specMode?: CqnlSpecMode;
+        selectedSpecStage?: CqnlAiMode;
         sendCqnlSpec?: boolean;
         customContextBlock?: unknown;
       };
@@ -1160,12 +1117,13 @@ async function startServer() {
       return;
     }
 
-    const cqnlSpecMode = resolveCqnlSpecMode(body.ollama?.cqnlSpecMode, body.ollama?.sendCqnlSpec);
-    const selectedSpecSections = sanitizeSelectedSpecSections(body.ollama?.selectedSpecSections);
+    const specMode = normalizeCqnlSpecMode(body.ollama?.specMode, body.ollama?.sendCqnlSpec);
+    const selectedSpecStage = normalizeCqnlSpecStage(body.ollama?.selectedSpecStage, mode);
     const customContextBlock = sanitizeCustomContextBlock(body.ollama?.customContextBlock);
     const systemPrompt = buildCqnlStageSystemPrompt(mode, SYSTEM_BASE, {
-      cqnlSpecMode,
-      selectedSpecSections,
+      specMode,
+      selectedSpecStage,
+      sendCqnlSpec: specMode !== 'none',
       customContextBlock,
     });
 
@@ -1215,8 +1173,8 @@ async function startServer() {
         model?: string;
         keepAlive?: string;
         numPredict?: number;
-        cqnlSpecMode?: CqnlSpecMode;
-        selectedSpecSections?: CqnlSpecSectionId[];
+        specMode?: CqnlSpecMode;
+        selectedSpecStage?: CqnlAiMode;
         sendCqnlSpec?: boolean;
         customContextBlock?: unknown;
       };
@@ -1259,12 +1217,13 @@ async function startServer() {
       return;
     }
 
-    const cqnlSpecMode = resolveCqnlSpecMode(body.ollama?.cqnlSpecMode, body.ollama?.sendCqnlSpec);
-    const selectedSpecSections = sanitizeSelectedSpecSections(body.ollama?.selectedSpecSections);
+    const specMode = normalizeCqnlSpecMode(body.ollama?.specMode, body.ollama?.sendCqnlSpec);
+    const selectedSpecStage = normalizeCqnlSpecStage(body.ollama?.selectedSpecStage, mode);
     const customContextBlock = sanitizeCustomContextBlock(body.ollama?.customContextBlock);
     const systemPrompt = buildCqnlStageSystemPrompt(mode, SYSTEM_BASE, {
-      cqnlSpecMode,
-      selectedSpecSections,
+      specMode,
+      selectedSpecStage,
+      sendCqnlSpec: specMode !== 'none',
       customContextBlock,
     });
 
@@ -1343,7 +1302,6 @@ async function startServer() {
       let buf = '';
       let thinkingAcc = '';
       let contentAcc = '';
-      let doneReason = '';
 
       while (true) {
         const { value, done } = await reader.read();
@@ -1358,16 +1316,12 @@ async function startServer() {
             const chunk = JSON.parse(trimmed) as {
               message?: { content?: string; thinking?: string };
               response?: string;
-              done_reason?: string;
               error?: string;
             };
             if (chunk.error) {
               writeEvt({ type: 'error', error: chunk.error });
               res.end();
               return;
-            }
-            if (typeof chunk.done_reason === 'string' && chunk.done_reason) {
-              doneReason = chunk.done_reason;
             }
             const th = chunk.message?.thinking;
             if (typeof th === 'string' && th) {
@@ -1394,14 +1348,10 @@ async function startServer() {
       try {
         parsed = extractJson(contentAcc);
       } catch (e) {
-        const budget = Number.isFinite(reqNumPredict) && reqNumPredict > 0 ? reqNumPredict : 4096;
-        const truncated = doneReason === 'length';
         writeEvt({
           type: 'error',
           status: 502,
-          error: truncated
-            ? `Model hit num_predict (${budget}) before finishing JSON (${thinkingAcc.length} thinking chars, ${contentAcc.length} output chars). Increase num_predict or disable thinking for this stage.`
-            : `Ollama returned non-JSON output: ${e instanceof Error ? e.message : String(e)}`,
+          error: `Ollama returned non-JSON output: ${e instanceof Error ? e.message : String(e)}`,
         });
         res.end();
         return;

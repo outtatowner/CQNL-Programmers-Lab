@@ -11,12 +11,40 @@ export type CqnlAiMode =
   | '6nf'
   | 'uml_draft'
   | 'uml_critique'
-  | 'ux_plan'
+  | 'ux_pre_layout'
   | 'ui_synthesize'
   | 'logic_synthesize'
-  | 'ux_polish'
+  | 'ux_post_tidy'
   | 'data_synthesize'
   | 'visual_verify';
+
+export type CqnlSpecMode = 'selected' | 'stage_specific' | 'none';
+
+export const CQNL_SPEC_MODES: ReadonlyArray<{
+  id: CqnlSpecMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: 'selected',
+    label: 'Selected Spec + User Text',
+    shortLabel: 'Selected + Text',
+    description: 'Always attach the single stage spec you choose below alongside your custom text.',
+  },
+  {
+    id: 'stage_specific',
+    label: 'Stage Specific + User Text',
+    shortLabel: 'Stage Spec + Text',
+    description: 'Automatically attach the CQNL spec tailored to each active pipeline stage plus your custom text.',
+  },
+  {
+    id: 'none',
+    label: 'No Additional Spec (User Text Only)',
+    shortLabel: 'User Text Only',
+    description: 'Skip the CQNL system spec and send only the base JSON instruction plus your custom text.',
+  },
+];
 
 export type CqnlSpecSectionId =
   | 'CORE'
@@ -30,43 +58,8 @@ export type CqnlSpecSectionId =
   | 'DUAL_FB'
   | 'REACT_FSM';
 
-export type CqnlSpecMode = 'stage' | 'selected' | 'none';
-
 export const CQNL_SPEC_VERSION = 'CQNL-1.0/4dOS';
 export const CQNL_CUSTOM_CONTEXT_MAX_CHARS = 4000;
-
-export const CQNL_SPEC_SECTION_ORDER: ReadonlyArray<CqnlSpecSectionId> = [
-  'CORE',
-  'UX_DESIGN',
-  'QT_UI',
-  'HW_PINS',
-  'VM_LISP',
-  'REACT_FSM',
-  'DATA_6NF',
-  'UML_R5RS',
-  'QUORUM',
-  'DUAL_FB',
-];
-
-export const CQNL_SPEC_SECTION_META: Record<CqnlSpecSectionId, { label: string; hint: string }> = {
-  CORE: { label: 'Core Substrate', hint: 'Q16.16, opcodes, authorship & JSON rules' },
-  UX_DESIGN: { label: 'UX Design', hint: 'Hierarchy, tabs, typography & tap ergonomics' },
-  QT_UI: { label: 'Qt<T> Layout', hint: 'Zero-moc widgets, containers & base font' },
-  HW_PINS: { label: 'HW PartIds', hint: 'Allowed FNK0082/FNK0083 & net partIds' },
-  VM_LISP: { label: 'VM Lisp', hint: 'Deterministic Lisp primitives & loops' },
-  REACT_FSM: { label: 'Reactive FSM', hint: 'Event hooks & unique state transitions' },
-  DATA_6NF: { label: '6NF Store', hint: 'Atomic disk persistence tuples' },
-  UML_R5RS: { label: 'UML / R5RS', hint: 'Contracts, invariants & stories' },
-  QUORUM: { label: 'Quorum Seal', hint: 'open_spec <-> contract_sealed rules' },
-  DUAL_FB: { label: 'Dual FB', hint: '/dev/fb0 + /dev/fb1 bezel & bounds' },
-};
-
-export const DEFAULT_SELECTED_SPEC_SECTIONS: ReadonlyArray<CqnlSpecSectionId> = [
-  'CORE',
-  'UX_DESIGN',
-  'QT_UI',
-  'VM_LISP',
-];
 
 export const CQNL_AI_MODE_ORDER: ReadonlyArray<CqnlAiMode> = [
   'idea',
@@ -75,10 +68,10 @@ export const CQNL_AI_MODE_ORDER: ReadonlyArray<CqnlAiMode> = [
   '6nf',
   'uml_draft',
   'uml_critique',
-  'ux_plan',
+  'ux_pre_layout',
   'ui_synthesize',
   'logic_synthesize',
-  'ux_polish',
+  'ux_post_tidy',
   'data_synthesize',
   'visual_verify',
 ];
@@ -108,9 +101,9 @@ export const CQNL_STAGE_META: Record<CqnlAiMode, { label: string; summary: strin
     label: 'Spec Critique',
     summary: 'Datum/Factum/Qualia audit, invariants & Human-AI quorum readiness',
   },
-  ux_plan: {
-    label: 'Designer / UX Plan',
-    summary: 'Pre-UI layout architecture, pages/tabs, typography & element plan',
+  ux_pre_layout: {
+    label: 'UX Expert · Pre Layout',
+    summary: 'Pre UI & Sensors layout architecture, visual hierarchy, zones & element plan',
   },
   ui_synthesize: {
     label: 'UI & Sensors',
@@ -120,9 +113,9 @@ export const CQNL_STAGE_META: Record<CqnlAiMode, { label: string; summary: strin
     label: 'Logic Synthesize',
     summary: 'Runnable CQNL Lisp loop & event handlers grounded in the Spec',
   },
-  ux_polish: {
-    label: 'Designer / UX Tidy',
-    summary: 'Post-logic tidy-up for alignment, font scale, labels & unwired controls',
+  ux_post_tidy: {
+    label: 'UX Expert · Post Tidy',
+    summary: 'Post Lisp & Handlers cleanup: overlap reflow, bounds, labels & wiring audit',
   },
   data_synthesize: {
     label: 'Data Synthesize',
@@ -138,13 +131,11 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
   CORE: {
     heading: 'CORE_SUBSTRATE',
     body: [
-      `- Spec: ${CQNL_SPEC_VERSION} | Magic: QNL1 (0x314C4E51 LE) | 4dOS Wire Magic: 0x34644F53 | Version: 0x0100 | Zero-heap deterministic execution.`,
+      `- Spec: ${CQNL_SPEC_VERSION} | Magic: QNL1 (0x314C4E51 LE) | Version: 0x0100 | Zero-heap deterministic execution.`,
       `- Authorship axiom: self := student. Assistant is * (carrier): propose only; never claim self or unilaterally seal.`,
       `- Fixed-point Q16.16: UNITY=0x00010000 (65536), HALF=0x00008000 (32768), SANCTUARY/BAN3=0x00007000 (7/16=28672), PERMEABILITY=0x0000E000 (0.875), BANACH_GAMMA=0x0000F333 (~0.95), LYAP_DELTA=0x00000100 (256), HOST_MAX_REGS=16.`,
       `- Arithmetic: SMUL uses two's-complement arithmetic right-shift (oracle: mul(-1,1)===-1, NOT trunc-toward-zero). SADD/SSUB saturate to signed int32. Strict decimal parser (parseQ16Strict) admits only positive literals quantizing into [1,65535].`,
       `- 9 normative opcodes: STAS(0x00 identity pre-flight), SADD(0x01), SSUB(0x02), SMUL(0x03), LYAP(0x07 E-=0x0100), BOND(0x0A commit bond), THAL(0x0D thalamic close), HALT(0x0E terminal halt), BAN3(0x0F clamp |x|<=0x7000).`,
-      `- Output discipline: emit COMPLETE, valid JSON with whole words and balanced quotes. NEVER truncate tokens mid-word, mid-identifier, or mid-quote.`,
-      `- Recursive passes: when step > 1 or priorOutput/openQuestions are supplied, refine and resolve prior gaps explicitly instead of repeating pass 1 verbatim.`,
     ].join('\n'),
   },
   VM_LISP: {
@@ -153,8 +144,7 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
       `- Allowed primitives ONLY: define, if, emit, +, -, *, /, <, <=, >, >=, =, and, or, not.`,
       `- Forbidden: closures/lambda captures, recursion, dynamic heap allocation, floats, or invented helpers (NEVER emit make-6nf-entity-type, make-6nf-entity-tuple, set-game-state-*, get-game-state-*, makeMove).`,
       `- Keep expressions concise, deterministic integer or Q16.16 forms ending in (emit <expr>).`,
-      `- Return ONLY the incremental new lispLoop body; NEVER echo or duplicate the existing base Lisp source or provenance comments.`,
-      `- For turn/board games (e.g. tic-tac-toe): model real game state (cellIndex 0-8, turn, moves, board) with QDial cell 0-8, Place button, Reset button, turn label, board label—NOT generic SensorInput or rgb_led.`,
+      `- For dial/board games (e.g. tic-tac-toe): prefer QDial cell 0-8, Place button, Reset button, turn label, board label.`,
     ].join('\n'),
   },
   REACT_FSM: {
@@ -162,7 +152,6 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
     body: [
       `- Supported event hooks: onClick | onChange | onToggle | onTick | onBoot | onDbCommit.`,
       `- Bind each handler explicitly to an existing widgetIndex/widgetId with deterministic fromState -> targetState transitions.`,
-      `- Never emit duplicate (fromState, event, targetState) edges or garbage state names truncated from English clauses.`,
       `- Prefer explicit fail-closed fault/reset transitions (e.g. ACTIVE -> FAULT_SAFE or IDLE).`,
     ].join('\n'),
   },
@@ -173,17 +162,16 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
       `- Widgets: QLabel, QLCDNumber, QPushButton, QSlider, QDial, QProgressBar, QSwitch, QComboBox, QLineEdit, QChart.`,
       `- Containers/layouts: QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget, QStackedWidget, QGroupBox, QScrollArea, QSplitter.`,
       `- Multi-page apps: use QTabWidget with clearly named pages (e.g. Live / Controls / Data), weighted spans (layoutWeight, layoutFixedSize), and base font props (fontSize 7..28px, fontBold, fontItalic).`,
-      `- Always return a real non-empty appName (never "Untitled ()") and at least 2 domain-specific widgets; clamp all x, y, w, h integers strictly inside active target display bounds.`,
+      `- Clamp all widget x, y, w, h integers strictly inside the active target display bounds.`,
     ].join('\n'),
   },
   UX_DESIGN: {
-    heading: 'EMBEDDED_UX_DESIGN_SYSTEM',
+    heading: 'UX_EXPERT_DESIGN_SYSTEM',
     body: [
-      `- Hierarchy first: one primary metric/status focus per screen, concise action verbs on buttons (1–2 words), zero redundant chrome or duplicate labels.`,
-      `- Navigation: use single_screen for compact OLED (<=128px wide), round_dial with 6%-14% bezel safe-circle inset for round displays, and tabbed_pages (QTabWidget, max 4 short tabs) or split_dashboard when >4 elements need breathing room.`,
-      `- Typography scale: keep base fonts strictly 7..28px (headings bold 11–14px, primary metrics bold 14–22px, body 9–11px, subtle hints italic 8–10px).`,
-      `- Ergonomics: maintain consistent outer margins (6–16px), vertical gaps (4–10px), zero overlapping sibling rects, and comfortable tap target heights (>=28px on TFT when space allows).`,
-      `- Working UI+UX alignment: during post-logic tidy-up, verify every interactive control aligns with an attached handler, flag unwired controls cleanly, preserve valid partIds, and never break bounds or introduce mid-word label truncation.`,
+      `- Role: Embedded Designer/UX Expert optimizing tiny ESP32 panels (128x64 OLED, 240x240 rect/round, 320x240 TFT, 466x466 AMOLED).`,
+      `- Pre UI & Sensors: establish a calm 3-zone hierarchy (header status, primary readout, action/control deck), 4px grid alignment, generous touch targets (buttons >= 28px tall on >= 240px panels), and round-bezel safe-circle inset (10%-14%).`,
+      `- Group >5 controls inside QTabWidget or nested QVBoxLayout/QHBoxLayout containers instead of crowding one canvas.`,
+      `- Post Lisp & Handlers tidy-up: eliminate overlapping siblings, clamp off-screen geometry, shorten verbose labels (<= 16 chars on narrow panels), ensure consistent accent hierarchy (sky=primary, emerald=ok/live, amber=warn/adjust, rose=reset/fault), and flag dead/unwired controls.`,
     ].join('\n'),
   },
   HW_PINS: {
@@ -194,7 +182,7 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
       `  Displays/LEDs: lcd1602_i2c, seg7_display, led_bar, rgb_led, red_led, green_led, blue_led, st7789_240, ili9341_320, ssd1306_128, gc9a01_240, sh8601_466.`,
       `  Actuators/IO: servo_sg90, dc_motor, motor_driver_l293d, active_buzzer, passive_buzzer, speaker, shift_74hc595, camera_ov2640, microsd_1gb.`,
       `  Network: wifi_client, http_client, ws_client, mqtt_client, ble_gatt, mesh_peer.`,
-      `- Leave partId as "" for pure UI widgets (e.g. board game cells, score labels, buttons) with no physical hardware binding.`,
+      `- Leave partId as "" for pure UI widgets with no physical hardware binding.`,
     ].join('\n'),
   },
   DATA_6NF: {
@@ -202,7 +190,7 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
     body: [
       `- 6th Normal Form atomic disk persistence tuples: { entityType, entityId, attr, value, valueType }.`,
       `- valueType MUST be one of: "int" | "q16" | "text" | "bool".`,
-      `- Exactly one atomic fact per tuple; zero null, composite, truncated, or redundant columns. Complements the HTTP module with deterministic disk save/restore.`,
+      `- Exactly one atomic fact per tuple; zero null, composite, or redundant columns. Complements the HTTP module with deterministic disk save/restore.`,
     ].join('\n'),
   },
   UML_R5RS: {
@@ -210,9 +198,8 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
     body: [
       `- Stereotypes: boundary | state-machine | specialist | entity | contract | actor.`,
       `- Operations carry pure integer/Lisp schemeExpr; invariants are Design-by-Contract predicates (e.g. "(>= reading 0)").`,
-      `- Separate humanist user stories into concise, complete phrases: datum (observable input), factum (deterministic transition/effect), qualia (operator feel/feedback). Never embed the full prompt as a broken quote or cut words.`,
-      `- For turn/board games, define game entities/states (e.g. BoardCellInput, PLAYER_X, PLAYER_O, GAME_OVER) rather than SensorInput or rgb_led.`,
-      `- Include explicit safety invariants and unique fail-closed state transitions (e.g. onFault -> FAULT_SAFE once, never duplicated).`,
+      `- Separate humanist user stories into: datum (observable input), factum (deterministic transition/effect), qualia (operator feel/feedback). Avoid compounded clauses.`,
+      `- Include explicit safety invariants and fail-closed state transitions (e.g. onFault -> FAULT_SAFE).`,
     ].join('\n'),
   },
   QUORUM: {
@@ -220,7 +207,7 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
     body: [
       `- Lifecycle states: open_spec (editable draft) <-> contract_sealed (ratified Software Contract).`,
       `- Human-AI quorum seals the contract; carrier * may critique and propose refinements but never unilaterally seal.`,
-      `- Set ratified=true ONLY when score >= 80 AND openQuestions is empty. Remove resolved openQuestions rather than repeating them.`,
+      `- Set ratified=true ONLY when score >= 80 AND openQuestions is empty.`,
     ].join('\n'),
   },
   DUAL_FB: {
@@ -240,12 +227,12 @@ export const CQNL_STAGE_SECTIONS: Record<CqnlAiMode, ReadonlyArray<CqnlSpecSecti
   '6nf': ['CORE', 'DATA_6NF'],
   uml_draft: ['CORE', 'UML_R5RS', 'HW_PINS', 'DATA_6NF', 'QUORUM'],
   uml_critique: ['CORE', 'UML_R5RS', 'QUORUM'],
-  ux_plan: ['CORE', 'UX_DESIGN', 'QT_UI', 'HW_PINS', 'DUAL_FB'],
+  ux_pre_layout: ['CORE', 'QT_UI', 'UX_DESIGN', 'HW_PINS', 'DUAL_FB'],
   ui_synthesize: ['CORE', 'QT_UI', 'UX_DESIGN', 'HW_PINS', 'DUAL_FB'],
   logic_synthesize: ['CORE', 'VM_LISP', 'REACT_FSM', 'DATA_6NF'],
-  ux_polish: ['CORE', 'UX_DESIGN', 'QT_UI', 'REACT_FSM', 'DUAL_FB'],
+  ux_post_tidy: ['CORE', 'QT_UI', 'UX_DESIGN', 'REACT_FSM', 'DUAL_FB'],
   data_synthesize: ['CORE', 'DATA_6NF'],
-  visual_verify: ['CORE', 'QT_UI', 'UX_DESIGN', 'DUAL_FB'],
+  visual_verify: ['CORE', 'QT_UI', 'DUAL_FB'],
 };
 
 export interface CqnlStageSpecBundle {
@@ -274,57 +261,9 @@ export function sanitizeCustomContextBlock(raw: unknown): string {
     : cleaned;
 }
 
-/**
- * Normalizes a user-chosen list of CQNL spec section IDs in canonical order.
- */
-export function sanitizeSelectedSpecSections(raw: unknown): CqnlSpecSectionId[] {
-  if (!Array.isArray(raw)) return [...DEFAULT_SELECTED_SPEC_SECTIONS];
-  const allowed = new Set<string>(CQNL_SPEC_SECTION_ORDER);
-  const picked = new Set<CqnlSpecSectionId>();
-  for (const item of raw) {
-    if (typeof item === 'string' && allowed.has(item)) {
-      picked.add(item as CqnlSpecSectionId);
-    }
-  }
-  return CQNL_SPEC_SECTION_ORDER.filter((id) => picked.has(id));
-}
-
-/**
- * Resolves the active 3-mode CQNL spec setting with backward compatibility for
- * legacy `sendCqnlSpec: boolean` payloads/configs.
- */
-export function resolveCqnlSpecMode(
-  rawMode: unknown,
-  legacySendCqnlSpec?: unknown
-): CqnlSpecMode {
-  if (rawMode === 'stage' || rawMode === 'selected' || rawMode === 'none') {
-    return rawMode;
-  }
-  if (legacySendCqnlSpec === false) return 'none';
-  return 'stage';
-}
-
 export function estimateSpecTokens(text: string): number {
   if (!text) return 0;
   return Math.ceil(text.length / 4);
-}
-
-function buildSpecTextFromSections(
-  sections: ReadonlyArray<CqnlSpecSectionId>,
-  headerSuffix: string
-): string {
-  if (sections.length === 0) return '';
-  const body = sections
-    .map((id) => {
-      const sec = SPEC_SECTIONS[id];
-      return `[${sec.heading}]\n${sec.body}`;
-    })
-    .join('\n\n');
-  return [
-    `=== ${CQNL_SPEC_VERSION} SPEC (${headerSuffix}) ===`,
-    body,
-    `=== END ${CQNL_SPEC_VERSION} SPEC ===`,
-  ].join('\n');
 }
 
 /**
@@ -334,7 +273,17 @@ export function getCqnlStageSpec(mode: CqnlAiMode): CqnlStageSpecBundle {
   const safeMode: CqnlAiMode = CQNL_STAGE_SECTIONS[mode] ? mode : 'idea';
   const sections = CQNL_STAGE_SECTIONS[safeMode];
   const meta = CQNL_STAGE_META[safeMode];
-  const text = buildSpecTextFromSections(sections, `STAGE: ${safeMode}`);
+  const body = sections
+    .map((id) => {
+      const sec = SPEC_SECTIONS[id];
+      return `[${sec.heading}]\n${sec.body}`;
+    })
+    .join('\n\n');
+  const text = [
+    `=== ${CQNL_SPEC_VERSION} SPEC (STAGE: ${safeMode}) ===`,
+    body,
+    `=== END ${CQNL_SPEC_VERSION} SPEC ===`,
+  ].join('\n');
 
   return {
     mode: safeMode,
@@ -347,42 +296,41 @@ export function getCqnlStageSpec(mode: CqnlAiMode): CqnlStageSpecBundle {
   };
 }
 
-/**
- * Builds a deterministic CQNL spec bundle from an explicit user-selected section list.
- */
-export function getCqnlCustomSectionSpec(
-  sections: ReadonlyArray<CqnlSpecSectionId>,
-  mode: CqnlAiMode = 'idea'
-): CqnlStageSpecBundle {
-  const cleanSections = sanitizeSelectedSpecSections(sections);
-  const text = buildSpecTextFromSections(
-    cleanSections,
-    cleanSections.length > 0 ? `SELECTED: ${cleanSections.join(', ')}` : 'SELECTED: NONE'
-  );
-  return {
-    mode,
-    version: CQNL_SPEC_VERSION,
-    title: 'Selected Spec Modules',
-    sections: cleanSections,
-    text,
-    chars: text.length,
-    approxTokens: estimateSpecTokens(text),
-  };
-}
-
 export interface ComposeSystemPromptOptions {
-  cqnlSpecMode?: CqnlSpecMode;
-  selectedSpecSections?: ReadonlyArray<CqnlSpecSectionId>;
-  /** Legacy boolean fallback; `false` maps to `cqnlSpecMode: 'none'`. */
+  /** Legacy boolean toggle (mapped to 'stage_specific' when true, 'none' when false if specMode omitted). */
   sendCqnlSpec?: boolean;
+  /** 3-way CQNL System Spec mode: selected + user text, stage specific + user text, or none (user text only). */
+  specMode?: CqnlSpecMode;
+  /** Stage spec to attach when specMode === 'selected'. */
+  selectedSpecStage?: CqnlAiMode;
   customContextBlock?: unknown;
 }
 
+export function normalizeCqnlSpecMode(
+  raw: unknown,
+  legacySendCqnlSpec?: boolean
+): CqnlSpecMode {
+  if (raw === 'selected' || raw === 'stage_specific' || raw === 'none') {
+    return raw;
+  }
+  if (legacySendCqnlSpec === false) return 'none';
+  return 'stage_specific';
+}
+
+export function normalizeCqnlSpecStage(
+  raw: unknown,
+  fallback: CqnlAiMode = 'idea'
+): CqnlAiMode {
+  if (typeof raw === 'string' && Object.prototype.hasOwnProperty.call(CQNL_STAGE_SECTIONS, raw)) {
+    return raw as CqnlAiMode;
+  }
+  return fallback;
+}
+
 /**
- * Composes the final system prompt sent to Ollama for any stage:
- *   - 'stage'    : Stage-specific CQNL spec + user custom context block
- *   - 'selected' : User-selected CQNL spec sections + user custom context block
- *   - 'none'     : Base JSON instruction only (no additional spec and no user text)
+ * Composes the final system prompt sent to Ollama for any stage, preserving the
+ * base JSON-only instruction while attaching the selected spec, stage-scoped spec,
+ * or no extra spec — plus the user's custom Ollama context block.
  */
 export function buildCqnlStageSystemPrompt(
   mode: CqnlAiMode,
@@ -390,17 +338,13 @@ export function buildCqnlStageSystemPrompt(
   opts?: ComposeSystemPromptOptions
 ): string {
   const parts: string[] = [baseSystemPrompt.trim()];
-  const specMode = resolveCqnlSpecMode(opts?.cqnlSpecMode, opts?.sendCqnlSpec);
+  const specMode = normalizeCqnlSpecMode(opts?.specMode, opts?.sendCqnlSpec);
 
-  if (specMode === 'none') {
-    return parts.filter(Boolean).join('\n\n');
-  }
-
-  if (specMode === 'selected') {
-    const customSpec = getCqnlCustomSectionSpec(opts?.selectedSpecSections, mode);
-    if (customSpec.text) parts.push(customSpec.text);
-  } else {
+  if (specMode === 'stage_specific') {
     parts.push(getCqnlStageSpec(mode).text);
+  } else if (specMode === 'selected') {
+    const targetStage = normalizeCqnlSpecStage(opts?.selectedSpecStage, mode);
+    parts.push(getCqnlStageSpec(targetStage).text);
   }
 
   const custom = sanitizeCustomContextBlock(opts?.customContextBlock);

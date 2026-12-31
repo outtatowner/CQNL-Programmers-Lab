@@ -8,21 +8,10 @@ import type { QtCanvasWidget } from './qt_wysiwyg';
 import { loadOllamaConfig } from './ollama_config';
 import type { SelectedBlockAiContext } from './uml_spec_doc';
 
-import { resolveCqnlSpecMode, sanitizeSelectedSpecSections } from './cqnl_llm_spec';
+import type { CqnlAiMode } from './cqnl_llm_spec';
+import { normalizeCqnlSpecMode, normalizeCqnlSpecStage } from './cqnl_llm_spec';
 
-export type Mc5dAiMode =
-  | 'idea'
-  | 'handler'
-  | 'lisp_loop'
-  | '6nf'
-  | 'uml_draft'
-  | 'uml_critique'
-  | 'ux_plan'
-  | 'ui_synthesize'
-  | 'logic_synthesize'
-  | 'ux_polish'
-  | 'data_synthesize'
-  | 'visual_verify';
+export type Mc5dAiMode = CqnlAiMode;
 
 export interface Mc5dAiContext {
   appName?: string;
@@ -32,8 +21,6 @@ export interface Mc5dAiContext {
   activeBlock?: string;
   selectedBlock?: SelectedBlockAiContext;
   specDigest?: string;
-  uxPlanDigest?: string;
-  handlersSummary?: string;
   epocSummary?: string;
   currentLisp?: string;
   atomCount?: number;
@@ -43,6 +30,8 @@ export interface Mc5dAiContext {
   priorOutput?: string;
   openQuestions?: string[];
   modelJson?: string;
+  uxPlanJson?: string;
+  handlersSummary?: string;
   fbReportJson?: string;
   fbImageBase64?: string;
   fbHttpUrl?: string;
@@ -88,9 +77,6 @@ export async function requestMc5dAiAssist(
   const cfg = loadOllamaConfig();
   const model = (opts?.modelOverride?.trim() || cfg.model).trim();
 
-  const cqnlSpecMode = resolveCqnlSpecMode(cfg.cqnlSpecMode, cfg.sendCqnlSpec);
-  const selectedSpecSections = sanitizeSelectedSpecSections(cfg.selectedSpecSections);
-
   const res = await fetch('/api/mc5d/ai-assist', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -103,9 +89,9 @@ export async function requestMc5dAiAssist(
         model,
         keepAlive: cfg.keepAlive,
         numPredict: cfg.numPredict,
-        cqnlSpecMode,
-        selectedSpecSections,
-        sendCqnlSpec: cqnlSpecMode !== 'none',
+        specMode: normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec),
+        selectedSpecStage: normalizeCqnlSpecStage(cfg.selectedSpecStage, 'idea'),
+        sendCqnlSpec: normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec) !== 'none',
         customContextBlock: cfg.customContextBlock ?? '',
       },
       context: {
@@ -119,10 +105,6 @@ export async function requestMc5dAiAssist(
           y: w.y,
           w: w.w,
           h: w.h,
-          fontSize: w.fontSize,
-          fontBold: w.fontBold,
-          fontItalic: w.fontItalic,
-          parentId: w.parentId,
         })),
       },
     }),
@@ -163,9 +145,6 @@ export async function requestMc5dAiStream(
   const model = (opts?.modelOverride?.trim() || cfg.model).trim();
   const enableThinking = opts?.enableThinking ?? (cfg.enableThinkingStream !== false);
 
-  const cqnlSpecMode = resolveCqnlSpecMode(cfg.cqnlSpecMode, cfg.sendCqnlSpec);
-  const selectedSpecSections = sanitizeSelectedSpecSections(cfg.selectedSpecSections);
-
   const res = await fetch('/api/mc5d/ai-stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -179,9 +158,9 @@ export async function requestMc5dAiStream(
         model,
         keepAlive: cfg.keepAlive,
         numPredict: cfg.numPredict,
-        cqnlSpecMode,
-        selectedSpecSections,
-        sendCqnlSpec: cqnlSpecMode !== 'none',
+        specMode: normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec),
+        selectedSpecStage: normalizeCqnlSpecStage(cfg.selectedSpecStage, 'idea'),
+        sendCqnlSpec: normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec) !== 'none',
         customContextBlock: cfg.customContextBlock ?? '',
       },
       context: {
@@ -195,10 +174,6 @@ export async function requestMc5dAiStream(
           y: w.y,
           w: w.w,
           h: w.h,
-          fontSize: w.fontSize,
-          fontBold: w.fontBold,
-          fontItalic: w.fontItalic,
-          parentId: w.parentId,
         })),
       },
     }),

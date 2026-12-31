@@ -61,12 +61,16 @@ import {
 import {
   CQNL_AI_MODE_ORDER,
   CQNL_CUSTOM_CONTEXT_MAX_CHARS,
+  CQNL_SPEC_MODES,
   CQNL_SPEC_VERSION,
   CQNL_STAGE_META,
   estimateSpecTokens,
   getCqnlStageSpec,
+  normalizeCqnlSpecMode,
+  normalizeCqnlSpecStage,
   sanitizeCustomContextBlock,
   type CqnlAiMode,
+  type CqnlSpecMode,
 } from '../engine/cqnl_llm_spec';
 
 interface OllamaModelConfigProps {
@@ -78,8 +82,10 @@ interface OllamaModelConfigProps {
 const STAGE_STEP_LABELS: Record<keyof StageRecursionConfig, { label: string; hint: string }> = {
   uml_draft: { label: 'UML Draft', hint: 'Classes & stories' },
   uml_critique: { label: 'Spec Critique', hint: 'Audit & ratify' },
+  ux_pre_layout: { label: 'UX Pre Layout', hint: 'Zones & hierarchy' },
   ui_synthesize: { label: 'UI & Sensors', hint: 'Qt<T> & partIds' },
   logic_synthesize: { label: 'Lisp & Handlers', hint: 'VM loop & events' },
+  ux_post_tidy: { label: 'UX Post Tidy', hint: 'Reflow & audit' },
   data_synthesize: { label: '6NF Data', hint: 'Atomic tuples' },
   visual_verify: { label: 'Visual Verify', hint: '/dev/fb LLM pass' },
 };
@@ -164,7 +170,9 @@ export function OllamaModelConfig({
   const [deletingTag, setDeletingTag] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [showSpecPreview, setShowSpecPreview] = useState(false);
-  const [previewStage, setPreviewStage] = useState<CqnlAiMode>('idea');
+  const [previewStage, setPreviewStage] = useState<CqnlAiMode>(() =>
+    normalizeCqnlSpecStage(loadOllamaConfig().selectedSpecStage, 'idea')
+  );
 
   const activeTier: OllamaTierId = cfg.activeTier ?? 'default';
   const tierModels: Record<OllamaTierId, string> = useMemo(
@@ -431,7 +439,10 @@ export function OllamaModelConfig({
     setMsg({ kind: 'ok', text: `Applied ${label} recursive step preset.` });
   };
 
-  const previewSpec = useMemo(() => getCqnlStageSpec(previewStage), [previewStage]);
+  const specMode: CqnlSpecMode = normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec);
+  const selectedSpecStage: CqnlAiMode = normalizeCqnlSpecStage(cfg.selectedSpecStage, previewStage);
+  const effectivePreviewStage: CqnlAiMode = specMode === 'selected' ? selectedSpecStage : previewStage;
+  const previewSpec = useMemo(() => getCqnlStageSpec(effectivePreviewStage), [effectivePreviewStage]);
   const customContextValue = cfg.customContextBlock ?? '';
   const customContextTokens = useMemo(
     () => estimateSpecTokens(customContextValue.trim()),
@@ -441,13 +452,16 @@ export function OllamaModelConfig({
   const handleSave = () => {
     const normalizedBase = normalizeOllamaBaseUrl(cfg.baseUrl);
     const sanitizedCustom = sanitizeCustomContextBlock(cfg.customContextBlock);
-    const sendSpec = cfg.sendCqnlSpec !== false;
+    const nextSpecMode = normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec);
+    const nextSelectedStage = normalizeCqnlSpecStage(cfg.selectedSpecStage, previewStage);
     const nextCfg: OllamaStudioConfig = {
       ...cfg,
       baseUrl: normalizedBase,
       visualModel: (cfg.visualModel ?? '').trim(),
       enableThinkingStream: cfg.enableThinkingStream !== false,
-      sendCqnlSpec: sendSpec,
+      specMode: nextSpecMode,
+      selectedSpecStage: nextSelectedStage,
+      sendCqnlSpec: nextSpecMode !== 'none',
       customContextBlock: sanitizedCustom,
       stageSteps,
       activeTier,
@@ -457,9 +471,15 @@ export function OllamaModelConfig({
     };
     setCfg(nextCfg);
     saveOllamaConfig(nextCfg);
+    const modeLabel =
+      nextSpecMode === 'selected'
+        ? `selected (${nextSelectedStage})`
+        : nextSpecMode === 'stage_specific'
+          ? 'stage-specific'
+          : 'user text only';
     setMsg({
       kind: 'ok',
-      text: `Saved · ${nextCfg.model} · CQNL spec ${sendSpec ? 'ON' : 'OFF'}${sanitizedCustom ? ' + custom' : ''}`,
+      text: `Saved · ${nextCfg.model} · spec ${modeLabel}${sanitizedCustom ? ' + text' : ''}`,
     });
     onSaved?.(nextCfg);
   };
@@ -981,7 +1001,7 @@ export function OllamaModelConfig({
               type="button"
               onClick={() =>
                 applyStepPreset(
-                  { uml_draft: 1, uml_critique: 1, ui_synthesize: 1, logic_synthesize: 1, data_synthesize: 1, visual_verify: 1 },
+                  { uml_draft: 1, uml_critique: 1, ux_pre_layout: 1, ui_synthesize: 1, logic_synthesize: 1, ux_post_tidy: 1, data_synthesize: 1, visual_verify: 1 },
                   'Fast 1×'
                 )
               }
@@ -1000,7 +1020,7 @@ export function OllamaModelConfig({
               type="button"
               onClick={() =>
                 applyStepPreset(
-                  { uml_draft: 2, uml_critique: 3, ui_synthesize: 2, logic_synthesize: 2, data_synthesize: 2, visual_verify: 2 },
+                  { uml_draft: 2, uml_critique: 3, ux_pre_layout: 1, ui_synthesize: 2, logic_synthesize: 2, ux_post_tidy: 2, data_synthesize: 2, visual_verify: 2 },
                   'Deep'
                 )
               }
@@ -1011,7 +1031,7 @@ export function OllamaModelConfig({
           </div>
         </div>
 
-        <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
           {STAGE_RECURSION_KEYS.map((key) => {
             const meta = STAGE_STEP_LABELS[key];
             return (
@@ -1096,22 +1116,61 @@ export function OllamaModelConfig({
               CQNL System Spec &amp; Custom Context
             </div>
             <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-              Attach the deterministic {CQNL_SPEC_VERSION} spec scoped to each stage, plus your own context block appended to every LLM request.
+              Choose whether Ollama receives the selected {CQNL_SPEC_VERSION} spec, the automatic stage-specific spec, or no extra spec alongside your user text.
             </p>
           </div>
-          <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300">
-            <input
-              type="checkbox"
-              checked={cfg.sendCqnlSpec !== false}
-              onChange={(e) => setCfg((c) => ({ ...c, sendCqnlSpec: e.target.checked }))}
-              className="h-3.5 w-3.5 accent-emerald-600"
-            />
-            Send Stage Spec
-          </label>
         </div>
 
-        {/* Stage Spec Preview Toggle & Drawer */}
-        <div className="mb-3 rounded-md border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#0E131D]">
+        {/* 3-Mode Spec Selector */}
+        <div
+          role="radiogroup"
+          aria-label="CQNL System Spec mode"
+          className="mb-3 grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+        >
+          {CQNL_SPEC_MODES.map((opt) => {
+            const active = specMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() =>
+                  setCfg((c) => ({
+                    ...c,
+                    specMode: opt.id,
+                    sendCqnlSpec: opt.id !== 'none',
+                    selectedSpecStage: normalizeCqnlSpecStage(c.selectedSpecStage, previewStage),
+                  }))
+                }
+                className={`flex flex-col items-start rounded-md border px-2.5 py-2 text-left transition-colors ${
+                  active
+                    ? 'border-emerald-500 bg-emerald-50/80 text-emerald-950 dark:border-emerald-400 dark:bg-emerald-500/15 dark:text-emerald-100'
+                    : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-[#0E131D] dark:text-slate-300 dark:hover:bg-slate-900'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between gap-1">
+                  <span className="font-mono text-[10.5px] font-bold">
+                    {opt.shortLabel}
+                  </span>
+                  {active && <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />}
+                </div>
+                <span className="mt-0.5 text-[10px] leading-snug text-slate-600 dark:text-slate-400">
+                  {opt.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Selected Spec Picker & Stage Spec Preview Drawer */}
+        <div
+          className={`mb-3 rounded-md border ${
+            specMode === 'none'
+              ? 'border-dashed border-slate-200 bg-slate-50/40 opacity-75 dark:border-slate-800 dark:bg-[#0E131D]/50'
+              : 'border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#0E131D]'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1120,12 +1179,18 @@ export function OllamaModelConfig({
                 className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white"
               >
                 {showSpecPreview ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                Inspect Stage Spec
+                {specMode === 'selected' ? 'Inspect Selected Spec' : 'Inspect Stage Spec'}
               </button>
               <select
-                aria-label="Preview CQNL spec stage"
-                value={previewStage}
-                onChange={(e) => setPreviewStage(e.target.value as CqnlAiMode)}
+                aria-label={specMode === 'selected' ? 'Selected CQNL spec stage' : 'Preview CQNL spec stage'}
+                value={effectivePreviewStage}
+                onChange={(e) => {
+                  const nextStage = e.target.value as CqnlAiMode;
+                  setPreviewStage(nextStage);
+                  if (specMode === 'selected') {
+                    setCfg((c) => ({ ...c, selectedSpecStage: nextStage }));
+                  }
+                }}
                 className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10.5px] text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
               >
                 {CQNL_AI_MODE_ORDER.map((m) => (
@@ -1136,25 +1201,35 @@ export function OllamaModelConfig({
               </select>
             </div>
             <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-              {previewSpec.sections.length} modules · {previewSpec.chars} chars · ~{previewSpec.approxTokens} tok
+              {specMode === 'none'
+                ? 'Skipped (user text only)'
+                : `${previewSpec.sections.length} modules · ${previewSpec.chars} chars · ~${previewSpec.approxTokens} tok`}
             </span>
           </div>
 
           {showSpecPreview && (
             <div className="border-t border-slate-200 px-2.5 py-2 dark:border-slate-800">
-              <div className="mb-1.5 flex flex-wrap items-center gap-1">
-                {previewSpec.sections.map((sec) => (
-                  <span
-                    key={sec}
-                    className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                  >
-                    {sec}
-                  </span>
-                ))}
-              </div>
-              <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-slate-200 bg-white p-2 font-mono text-[10px] leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-300">
-                {previewSpec.text}
-              </pre>
+              {specMode === 'none' ? (
+                <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  No CQNL system spec will be prepended. Only the JSON output rule and your Custom Context Block below are sent.
+                </p>
+              ) : (
+                <>
+                  <div className="mb-1.5 flex flex-wrap items-center gap-1">
+                    {previewSpec.sections.map((sec) => (
+                      <span
+                        key={sec}
+                        className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        {sec}
+                      </span>
+                    ))}
+                  </div>
+                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-slate-200 bg-white p-2 font-mono text-[10px] leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-300">
+                    {previewSpec.text}
+                  </pre>
+                </>
+              )}
             </div>
           )}
         </div>

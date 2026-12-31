@@ -56,6 +56,15 @@ import {
   type SpecificationDocument,
 } from './uml_spec_doc';
 import {
+  applyLlmUxPostTidy,
+  applyLlmUxPrePlan,
+  buildDeterministicUxPrePlan,
+  formatUxPlanSummary,
+  runDeterministicUxPostTidy,
+  type UxLayoutPlan,
+  type UxPostTidyResult,
+} from './qt_ux_expert';
+import {
   applyLlmVisualVerification,
   applyVisualWidgetFixes,
   buildDevFbHttpPayload,
@@ -69,8 +78,10 @@ export type PipelineStageId =
   | 'init'
   | 'uml_draft'
   | 'uml_critique'
+  | 'ux_pre_layout'
   | 'ui_synthesize'
   | 'logic_synthesize'
+  | 'ux_post_tidy'
   | 'data_synthesize'
   | 'visual_verify'
   | 'materialize';
@@ -111,6 +122,8 @@ export interface RecursivePipelineResult {
   model: UmlModel;
   spec: SpecificationDocument;
   bundle: MaterializedUmlBundle;
+  uxPlan?: UxLayoutPlan;
+  uxTidyReport?: UxPostTidyResult;
   visualReport?: VisualVerificationResult;
   stages: PipelineStageStatus[];
   stageSteps: StageRecursionConfig;
@@ -143,11 +156,6 @@ function makeModelCompactJson(model: UmlModel): string {
 function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true;
   return err instanceof DOMException && err.name === 'AbortError';
-}
-
-function isUnreachableOllamaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /not reachable|econnrefused|failed to fetch|networkerror|ollama serve|\(503\)|\b503\b/i.test(msg);
 }
 
 function resolveSteps(opts: RecursivePipelineOptions): StageRecursionConfig {
@@ -309,8 +317,10 @@ export async function runRecursiveAppPipeline(
     mode:
       | 'uml_draft'
       | 'uml_critique'
+      | 'ux_pre_layout'
       | 'ui_synthesize'
       | 'logic_synthesize'
+      | 'ux_post_tidy'
       | 'data_synthesize'
       | 'visual_verify',
     prompt: string,
@@ -354,7 +364,7 @@ export async function runRecursiveAppPipeline(
     state: 'done',
     step: 1,
     totalSteps: 1,
-    detail: `Anchored to ${config.chip ?? 'esp32_s3'} · ${config.profile} · steps ${stageSteps.uml_draft}/${stageSteps.uml_critique}/${stageSteps.ui_synthesize}/${stageSteps.logic_synthesize}/${stageSteps.data_synthesize}/${stageSteps.visual_verify}`,
+    detail: `Anchored to ${config.chip ?? 'esp32_s3'} · ${config.profile} · steps ${stageSteps.uml_draft}/${stageSteps.uml_critique}/${stageSteps.ux_pre_layout}/${stageSteps.ui_synthesize}/${stageSteps.logic_synthesize}/${stageSteps.ux_post_tidy}/${stageSteps.data_synthesize}/${stageSteps.visual_verify}`,
   });
 
   // Stage 1: UML Draft (1..stageSteps.uml_draft)
@@ -365,7 +375,6 @@ export async function runRecursiveAppPipeline(
   let currentModel = baselineModel;
   let draftSource: 'llm' | 'fallback' = 'fallback';
 
-  let lastDraftRetryHint = '';
   for (let step = 1; step <= stageSteps.uml_draft; step += 1) {
     if (signal?.aborted) {
       aborted = true;
@@ -394,7 +403,7 @@ export async function runRecursiveAppPipeline(
           'uml_draft',
           step === 1
             ? `Design an executable UML 2.x model with classes, relations, state transitions, Corriveau invariants, and humanist user stories (datum, factum, qualia) for: "${trimmedIdea}".`
-            : `Deepen and refine pass ${step}/${stageSteps.uml_draft} of the UML model for "${trimmedIdea}". Improve state completeness, class responsibilities, and datum/factum/qualia clarity.${lastDraftRetryHint}`,
+            : `Deepen and refine pass ${step}/${stageSteps.uml_draft} of the UML model for "${trimmedIdea}". Improve state completeness, class responsibilities, and datum/factum/qualia clarity.`,
           {
             appName: currentModel.name,
             chip: config.chip,
@@ -409,7 +418,6 @@ export async function runRecursiveAppPipeline(
         );
         currentModel = applyLlmUmlDraft(resp.data, currentModel);
         draftSource = 'llm';
-        lastDraftRetryHint = '';
         usedLlmStages += 1;
         lastModelLabel = resp.model;
         emit({
@@ -435,15 +443,10 @@ export async function runRecursiveAppPipeline(
           });
           break;
         }
-        const unreachable = isUnreachableOllamaError(err);
-        const reason = err instanceof Error ? err.message : 'invalid JSON';
-        lastDraftRetryHint = ' Return ONE compact, complete JSON object only; no prose or truncation.';
         onThinkingNote?.(
           'uml_draft',
           step,
-          unreachable
-            ? `[fallback] Ollama unreachable — using deterministic qualia draft (${currentModel.classes.length} classes).`
-            : `[retry-next] Pass ${step}/${stageSteps.uml_draft} failed (${reason.slice(0, 110)}); keeping draft and continuing.`
+          `[fallback] Ollama unavailable or returned invalid JSON — using deterministic qualia draft (${currentModel.classes.length} classes).`
         );
         emit({
           stage: 'uml_draft',
@@ -452,11 +455,9 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.uml_draft,
           durationMs: Date.now() - t0,
-          detail: unreachable
-            ? `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (offline draft)`
-            : `Pass ${step} fallback (${reason.slice(0, 48)}) · continuing`,
+          detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (deterministic qualia draft)`,
         });
-        if (unreachable) break;
+        break;
       }
     } else {
       onThinkingNote?.('uml_draft', step, `[offline] Synthesized deterministic UML model "${currentModel.name}".`);
@@ -546,6 +547,8 @@ export async function runRecursiveAppPipeline(
         durationMs: Date.now() - t0,
         detail: `Score ${spec.ratificationScore}% ${spec.ratified ? '· RATIFIED' : '· refining'}`,
       });
+
+      if (spec.ratified && stageSteps.uml_critique <= 2) break;
     } catch (err) {
       if (isAbortError(err, signal)) {
         aborted = true;
@@ -560,6 +563,97 @@ export async function runRecursiveAppPipeline(
   const aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
   const fallbackBundle = synthesizeFallbackFromStories(currentModel, baseBundle, aggregated, config);
   const specDigest = buildSpecGroundingDigest(spec);
+
+  // Stage 2.5: Designer/UX Expert Pre-Layout (runs BEFORE UI & Sensors)
+  let uxPlan: UxLayoutPlan = buildDeterministicUxPrePlan(
+    config,
+    currentModel.name || trimmedIdea,
+    fallbackBundle.widgets
+  );
+  for (let step = 1; step <= stageSteps.ux_pre_layout && !aborted; step += 1) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    const t0 = Date.now();
+    const label =
+      stageSteps.ux_pre_layout > 1 ? `UX Pre Layout (${step}/${stageSteps.ux_pre_layout})` : 'UX Pre Layout';
+    emit({
+      stage: 'ux_pre_layout',
+      label,
+      state: 'running',
+      step,
+      totalSteps: stageSteps.ux_pre_layout,
+      detail: 'Planning visual hierarchy, safe margins, touch targets & element zones…',
+    });
+
+    if (useLlm) {
+      try {
+        const preResp = await callStage(
+          'ux_pre_layout',
+          step,
+          stageSteps.ux_pre_layout,
+          label,
+          'ux_pre_layout',
+          step === 1
+            ? `Define the Designer/UX layout blueprint (theme, density, zones, safe margins, touch targets, and ordered Qt<T> elements) for "${currentModel.name}" before UI & Sensors synthesis.`
+            : `Refine UX layout plan pass ${step}/${stageSteps.ux_pre_layout} for "${currentModel.name}" to improve clarity, touch ergonomics, and sensor grouping.`,
+          {
+            appName: currentModel.name,
+            chip: config.chip,
+            profile: config.profile,
+            specDigest,
+            widgets: fallbackBundle.widgets,
+            uxPlanJson: formatUxPlanSummary(uxPlan),
+            step,
+            totalSteps: stageSteps.ux_pre_layout,
+          }
+        );
+        uxPlan = applyLlmUxPrePlan(preResp.data, uxPlan, preResp.model);
+        usedLlmStages += 1;
+        lastModelLabel = preResp.model;
+        emit({
+          stage: 'ux_pre_layout',
+          label,
+          state: 'done',
+          step,
+          totalSteps: stageSteps.ux_pre_layout,
+          model: preResp.model,
+          durationMs: Date.now() - t0,
+          detail: `${uxPlan.theme} · ${uxPlan.zones.length} zones · ${uxPlan.elements.length} elements via ${preResp.model}`,
+        });
+      } catch (err) {
+        if (isAbortError(err, signal)) {
+          aborted = true;
+          emit({ stage: 'ux_pre_layout', label, state: 'aborted', step, totalSteps: stageSteps.ux_pre_layout, detail: 'Stopped by user.' });
+          break;
+        }
+        onThinkingNote?.('ux_pre_layout', step, `[fallback] ${uxPlan.rationale}`);
+        emit({
+          stage: 'ux_pre_layout',
+          label,
+          state: 'fallback',
+          step,
+          totalSteps: stageSteps.ux_pre_layout,
+          durationMs: Date.now() - t0,
+          detail: `${uxPlan.theme} · ${uxPlan.density} · ${uxPlan.minTouchHeight}px touch (deterministic UX plan)`,
+        });
+        break;
+      }
+    } else {
+      onThinkingNote?.('ux_pre_layout', step, `[offline] ${uxPlan.rationale}`);
+      emit({
+        stage: 'ux_pre_layout',
+        label,
+        state: 'fallback',
+        step,
+        totalSteps: stageSteps.ux_pre_layout,
+        durationMs: Date.now() - t0,
+        detail: `${uxPlan.theme} · ${uxPlan.density} · ${uxPlan.zones.length} zones`,
+      });
+    }
+  }
+  const uxPlanSummary = formatUxPlanSummary(uxPlan);
 
   // Stage 3: UI & Sensor synthesis (1..stageSteps.ui_synthesize)
   let finalWidgets: QtCanvasWidget[] = fallbackBundle.widgets;
@@ -576,7 +670,7 @@ export async function runRecursiveAppPipeline(
       state: 'running',
       step,
       totalSteps: stageSteps.ui_synthesize,
-      detail: 'Synthesizing Qt<T> layout and native sensor/actuator bindings from Spec…',
+      detail: 'Synthesizing Qt<T> layout and native sensor/actuator bindings from UX plan & Spec…',
     });
 
     if (useLlm) {
@@ -588,7 +682,7 @@ export async function runRecursiveAppPipeline(
           label,
           'ui_synthesize',
           step === 1
-            ? `Generate Qt<T> widgets and valid CQNL native partId sensor/actuator bindings for "${currentModel.name}" strictly grounded in the ratified Specification Document.`
+            ? `Generate Qt<T> widgets and valid CQNL native partId sensor/actuator bindings for "${currentModel.name}" following the Designer/UX Pre-Layout plan and Specification Document.`
             : `Refine pass ${step}/${stageSteps.ui_synthesize}: improve spacing, avoid overlap, honor round/rect bezel bounds, and verify partId bindings for "${currentModel.name}".`,
           {
             appName: currentModel.name,
@@ -596,6 +690,7 @@ export async function runRecursiveAppPipeline(
             profile: config.profile,
             widgets: finalWidgets,
             specDigest,
+            uxPlanJson: uxPlanSummary,
             step,
             totalSteps: stageSteps.ui_synthesize,
             priorOutput: JSON.stringify(finalWidgets.map((w) => ({ id: w.id, qtClass: w.qtClass, label: w.label, x: w.x, y: w.y, w: w.w, h: w.h, partId: w.partId }))).slice(0, 1200),
@@ -621,15 +716,7 @@ export async function runRecursiveAppPipeline(
           emit({ stage: 'ui_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.ui_synthesize, detail: 'Stopped by user.' });
           break;
         }
-        const unreachable = isUnreachableOllamaError(err);
-        const reason = err instanceof Error ? err.message : 'invalid JSON';
-        onThinkingNote?.(
-          'ui_synthesize',
-          step,
-          unreachable
-            ? `[fallback] Ollama unreachable — kept ${finalWidgets.length} Spec-synthesized Qt<T> widgets.`
-            : `[retry-next] UI pass ${step}/${stageSteps.ui_synthesize} failed (${reason.slice(0, 110)}); keeping ${finalWidgets.length} widgets and continuing.`
-        );
+        onThinkingNote?.('ui_synthesize', step, `[fallback] Kept ${finalWidgets.length} Spec-synthesized Qt<T> widgets.`);
         emit({
           stage: 'ui_synthesize',
           label,
@@ -637,11 +724,9 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.ui_synthesize,
           durationMs: Date.now() - t0,
-          detail: unreachable
-            ? `${finalWidgets.length} widgets synthesized from Spec bindings`
-            : `Pass ${step} fallback (${reason.slice(0, 44)}) · continuing`,
+          detail: `${finalWidgets.length} widgets synthesized from Spec bindings`,
         });
-        if (unreachable) break;
+        break;
       }
     } else {
       onThinkingNote?.('ui_synthesize', step, `[offline] Bound ${finalWidgets.length} widgets from Spec matrix.`);
@@ -658,10 +743,8 @@ export async function runRecursiveAppPipeline(
   }
 
   // Stage 4: Logic (Lisp loop + reactive handlers) (1..stageSteps.logic_synthesize)
-  // Keep finalLispLoop separate from baseBundle.lispCode so applyEnrichedBundleToMaterialized never duplicates base.
-  let finalLispLoop = '';
+  let finalLispLoop = fallbackBundle.lispCode;
   let finalHandlers: QtLispHandler[] = fallbackBundle.handlers ?? [];
-  let lastLogicRetryHint = '';
   for (let step = 1; step <= stageSteps.logic_synthesize && !aborted; step += 1) {
     if (signal?.aborted) {
       aborted = true;
@@ -688,21 +771,14 @@ export async function runRecursiveAppPipeline(
           'logic_synthesize',
           step === 1
             ? `Generate a runnable integer CQNL Lisp loop and reactive widget handlers for "${currentModel.name}", honoring all Factum invariants and Qualia feedback from the Spec.`
-            : `Refine pass ${step}/${stageSteps.logic_synthesize}: verify pure integer VM ops, wire missing widget events, and tighten Lisp loop for "${currentModel.name}".${lastLogicRetryHint}`,
+            : `Refine pass ${step}/${stageSteps.logic_synthesize}: verify pure integer VM ops, wire missing widget events, and tighten Lisp loop for "${currentModel.name}".`,
           {
             appName: currentModel.name,
             chip: config.chip,
             profile: config.profile,
             widgets: finalWidgets,
             specDigest,
-            currentLisp: finalLispLoop || baseBundle.lispCode.slice(0, 1000),
-            priorOutput:
-              step > 1
-                ? JSON.stringify({
-                    lispLoop: finalLispLoop.slice(0, 600),
-                    handlers: finalHandlers.map((h) => ({ id: h.id, widgetId: h.widgetId, event: h.event, fromState: h.fromState, targetState: h.targetState })),
-                  }).slice(0, 1100)
-                : undefined,
+            currentLisp: finalLispLoop,
             step,
             totalSteps: stageSteps.logic_synthesize,
           }
@@ -716,7 +792,6 @@ export async function runRecursiveAppPipeline(
         if (Array.isArray(data.handlers) && data.handlers.length > 0) {
           finalHandlers = data.handlers.slice(0, 8).map((h) => normalizeAiSingleHandler(h, finalWidgets));
         }
-        lastLogicRetryHint = '';
         usedLlmStages += 1;
         lastModelLabel = logicResp.model;
         emit({
@@ -735,16 +810,7 @@ export async function runRecursiveAppPipeline(
           emit({ stage: 'logic_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.logic_synthesize, detail: 'Stopped by user.' });
           break;
         }
-        const unreachable = isUnreachableOllamaError(err);
-        const reason = err instanceof Error ? err.message : 'invalid JSON';
-        lastLogicRetryHint = ' Use ONLY define/if/emit/arithmetic and return ONE compact JSON object.';
-        onThinkingNote?.(
-          'logic_synthesize',
-          step,
-          unreachable
-            ? `[fallback] Ollama unreachable — retained ${finalHandlers.length} deterministic handlers and Lisp loop.`
-            : `[retry-next] Logic pass ${step}/${stageSteps.logic_synthesize} failed (${reason.slice(0, 110)}); keeping ${finalHandlers.length} handlers and continuing.`
-        );
+        onThinkingNote?.('logic_synthesize', step, `[fallback] Retained ${finalHandlers.length} deterministic handlers and Lisp loop.`);
         emit({
           stage: 'logic_synthesize',
           label,
@@ -752,11 +818,9 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.logic_synthesize,
           durationMs: Date.now() - t0,
-          detail: unreachable
-            ? `${finalHandlers.length} handlers + Lisp synthesized deterministically`
-            : `Pass ${step} fallback (${reason.slice(0, 44)}) · continuing`,
+          detail: `${finalHandlers.length} handlers + Lisp synthesized deterministically`,
         });
-        if (unreachable) break;
+        break;
       }
     } else {
       onThinkingNote?.('logic_synthesize', step, `[offline] Compiled ${finalHandlers.length} reactive handlers + Lisp loop.`);
@@ -768,6 +832,101 @@ export async function runRecursiveAppPipeline(
         totalSteps: stageSteps.logic_synthesize,
         durationMs: Date.now() - t0,
         detail: `${finalHandlers.length} handlers + Lisp synthesized deterministically`,
+      });
+    }
+  }
+
+  // Stage 4.5: Designer/UX Expert Post-Tidy (runs AFTER Lisp & Handlers)
+  let uxTidyReport: UxPostTidyResult | undefined;
+  for (let step = 1; step <= stageSteps.ux_post_tidy && !aborted; step += 1) {
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    const t0 = Date.now();
+    const label =
+      stageSteps.ux_post_tidy > 1 ? `UX Post Tidy (${step}/${stageSteps.ux_post_tidy})` : 'UX Post Tidy';
+    emit({
+      stage: 'ux_post_tidy',
+      label,
+      state: 'running',
+      step,
+      totalSteps: stageSteps.ux_post_tidy,
+      detail: 'Tidying bounds, overlaps, labels, touch targets & handler wiring…',
+    });
+
+    const deterministicTidy = runDeterministicUxPostTidy(config, finalWidgets, finalHandlers, uxPlan);
+    finalWidgets = deterministicTidy.widgets;
+    uxTidyReport = deterministicTidy;
+
+    if (useLlm) {
+      try {
+        const handlersSummary = finalHandlers
+          .slice(0, 12)
+          .map((h) => `#${h.widgetId}.${h.event}->${h.targetState}`)
+          .join(', ');
+        const tidyResp = await callStage(
+          'ux_post_tidy',
+          step,
+          stageSteps.ux_post_tidy,
+          label,
+          'ux_post_tidy',
+          `Perform final UX tidy-up on "${currentModel.name}" after Lisp & Handlers wiring (pass ${step}/${stageSteps.ux_post_tidy}). Polish concise labels, accent hierarchy, touch sizing, and flag unwired controls.`,
+          {
+            appName: currentModel.name,
+            chip: config.chip,
+            profile: config.profile,
+            widgets: finalWidgets,
+            uxPlanJson: uxPlanSummary,
+            handlersSummary,
+            currentLisp: finalLispLoop.slice(0, 600),
+            specDigest,
+            step,
+            totalSteps: stageSteps.ux_post_tidy,
+          }
+        );
+        uxTidyReport = applyLlmUxPostTidy(tidyResp.data, deterministicTidy, config, finalHandlers, tidyResp.model);
+        finalWidgets = uxTidyReport.widgets;
+        usedLlmStages += 1;
+        lastModelLabel = tidyResp.model;
+        emit({
+          stage: 'ux_post_tidy',
+          label,
+          state: 'done',
+          step,
+          totalSteps: stageSteps.ux_post_tidy,
+          model: tidyResp.model,
+          durationMs: Date.now() - t0,
+          detail: `UX ${uxTidyReport.scoreBefore}%→${uxTidyReport.scoreAfter}% · ${uxTidyReport.changedCount} polish edit(s) via ${tidyResp.model}`,
+        });
+      } catch (err) {
+        if (isAbortError(err, signal)) {
+          aborted = true;
+          emit({ stage: 'ux_post_tidy', label, state: 'aborted', step, totalSteps: stageSteps.ux_post_tidy, detail: 'Stopped by user.' });
+          break;
+        }
+        onThinkingNote?.('ux_post_tidy', step, `[fallback] ${deterministicTidy.summary}`);
+        emit({
+          stage: 'ux_post_tidy',
+          label,
+          state: 'fallback',
+          step,
+          totalSteps: stageSteps.ux_post_tidy,
+          durationMs: Date.now() - t0,
+          detail: `UX ${deterministicTidy.scoreBefore}%→${deterministicTidy.scoreAfter}% · ${deterministicTidy.changedCount} tidy fix(es)`,
+        });
+        break;
+      }
+    } else {
+      onThinkingNote?.('ux_post_tidy', step, `[offline] ${deterministicTidy.summary}`);
+      emit({
+        stage: 'ux_post_tidy',
+        label,
+        state: 'fallback',
+        step,
+        totalSteps: stageSteps.ux_post_tidy,
+        durationMs: Date.now() - t0,
+        detail: `UX ${deterministicTidy.scoreBefore}%→${deterministicTidy.scoreAfter}% · ${deterministicTidy.changedCount} tidy fix(es)`,
       });
     }
   }
@@ -834,15 +993,7 @@ export async function runRecursiveAppPipeline(
           emit({ stage: 'data_synthesize', label, state: 'aborted', step, totalSteps: stageSteps.data_synthesize, detail: 'Stopped by user.' });
           break;
         }
-        const unreachable = isUnreachableOllamaError(err);
-        const reason = err instanceof Error ? err.message : 'invalid JSON';
-        onThinkingNote?.(
-          'data_synthesize',
-          step,
-          unreachable
-            ? `[fallback] Ollama unreachable — kept ${finalAtoms.length} deterministic 6NF atoms.`
-            : `[retry-next] 6NF pass ${step}/${stageSteps.data_synthesize} failed (${reason.slice(0, 110)}); continuing.`
-        );
+        onThinkingNote?.('data_synthesize', step, `[fallback] Kept ${finalAtoms.length} deterministic 6NF atoms.`);
         emit({
           stage: 'data_synthesize',
           label,
@@ -850,11 +1001,9 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.data_synthesize,
           durationMs: Date.now() - t0,
-          detail: unreachable
-            ? `${finalAtoms.length} 6NF atoms synthesized from Datum/Factum/Qualia`
-            : `Pass ${step} fallback (${reason.slice(0, 44)}) · continuing`,
+          detail: `${finalAtoms.length} 6NF atoms synthesized from Datum/Factum/Qualia`,
         });
-        if (unreachable) break;
+        break;
       }
     } else {
       onThinkingNote?.('data_synthesize', step, `[offline] Emitted ${finalAtoms.length} normalized 6NF atoms.`);
@@ -969,19 +1118,11 @@ export async function runRecursiveAppPipeline(
           emit({ stage: 'visual_verify', label, state: 'aborted', step, totalSteps: stageSteps.visual_verify, detail: 'Stopped by user.' });
           break;
         }
-        const unreachable = isUnreachableOllamaError(err);
-        const reason = err instanceof Error ? err.message : 'invalid JSON';
         visualReport = baseline;
         if (baseline.fixes.length > 0 && step < stageSteps.visual_verify) {
           finalWidgets = applyVisualWidgetFixes(finalWidgets, baseline.fixes, config);
         }
-        onThinkingNote?.(
-          'visual_verify',
-          step,
-          unreachable
-            ? `[fallback] ${baseline.summary}`
-            : `[retry-next] Visual pass ${step}/${stageSteps.visual_verify} failed (${reason.slice(0, 110)}); applied deterministic checks and continuing.`
-        );
+        onThinkingNote?.('visual_verify', step, `[fallback] ${baseline.summary}`);
         emit({
           stage: 'visual_verify',
           label,
@@ -989,11 +1130,9 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps: stageSteps.visual_verify,
           durationMs: Date.now() - t0,
-          detail: unreachable
-            ? `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s) (deterministic /dev/fb check)`
-            : `Pass ${step} fallback (${reason.slice(0, 38)}) · continuing`,
+          detail: `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s) (deterministic /dev/fb check)`,
         });
-        if (unreachable) break;
+        break;
       }
     } else {
       visualReport = baseline;
@@ -1052,6 +1191,8 @@ export async function runRecursiveAppPipeline(
     model: currentModel,
     spec,
     bundle: finalBundle,
+    uxPlan,
+    uxTidyReport,
     visualReport,
     stages,
     stageSteps,

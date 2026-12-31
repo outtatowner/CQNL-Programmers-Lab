@@ -32,6 +32,7 @@ import {
   type VisualVerificationResult,
 } from '../engine/visual_fb_verifier';
 import { Esp32Fb0Preview } from './Esp32Fb0Preview';
+import { Q16QuadInspectorPanel } from './Q16QuadInspectorPanel';
 
 export interface DevFbPreviewModalProps {
   config: Esp32BoardConfig;
@@ -48,7 +49,7 @@ export interface DevFbPreviewModalProps {
   onApplyWidgets?: (next: QtCanvasWidget[]) => void;
 }
 
-type ModalPreviewMode = 'side_by_side' | 'fb1' | 'fb0' | 'mix' | 'http';
+type ModalPreviewMode = 'side_by_side' | 'fb1' | 'fb0' | 'mix' | 'q16' | 'http';
 
 export function DevFbPreviewModal({
   config,
@@ -196,6 +197,7 @@ export function DevFbPreviewModal({
                   { id: 'fb1', label: 'fb1 UI' },
                   { id: 'fb0', label: 'fb0 Beat' },
                   { id: 'mix', label: 'Mix' },
+                  { id: 'q16', label: 'Q16.16 Quad' },
                   { id: 'http', label: 'HTTP I/O' },
                 ] as const
               ).map((tab) => (
@@ -210,7 +212,9 @@ export function DevFbPreviewModal({
                       );
                     }
                     setMode(tab.id);
-                    if (tab.id !== 'side_by_side' && tab.id !== 'http') onChangeBindTarget(tab.id);
+                    if (tab.id !== 'side_by_side' && tab.id !== 'http' && tab.id !== 'q16') {
+                      onChangeBindTarget(tab.id);
+                    }
                   }}
                   className={`whitespace-nowrap rounded px-2 py-1 font-semibold transition-colors ${
                     mode === tab.id
@@ -293,6 +297,14 @@ export function DevFbPreviewModal({
                     />
                   </div>
                 </div>
+              ) : mode === 'q16' ? (
+                <Q16QuadInspectorPanel
+                  config={config}
+                  fb0Frame={fb0Frame}
+                  fb1Frame={fb1Frame}
+                  summary={summary}
+                  displayValue={displayValue}
+                />
               ) : mode === 'http' ? (
                 <div className="overflow-hidden rounded-lg border border-slate-700 bg-[#050a14]">
                   <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3 py-1.5 font-mono text-[10.5px] text-sky-300">
@@ -332,7 +344,7 @@ export function DevFbPreviewModal({
                 />
               )}
 
-              {/* Optional packet hex inspection */}
+              {/* Optional packet hex inspection (linear 32B + packed Q16.16 quad words) */}
               <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 font-mono dark:border-slate-800 dark:bg-[#0F141F]">
                 <button
                   type="button"
@@ -341,13 +353,20 @@ export function DevFbPreviewModal({
                 >
                   <span>Packet Hex Sample · CRC {fb1Frame.checksumHex}</span>
                   <span className="text-[10px] text-sky-600 dark:text-sky-400">
-                    {showHex ? 'Hide' : 'Show'} 32B sample
+                    {showHex ? 'Hide' : 'Show'} 32B + Q16.16
                   </span>
                 </button>
                 {showHex && (
-                  <pre className="mt-2 overflow-auto rounded bg-slate-950 p-2 text-[10.5px] leading-relaxed text-emerald-300">
-                    {fb1Frame.packetHexRows.join('\n')}
-                  </pre>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    <pre className="overflow-auto rounded bg-slate-950 p-2 text-[10px] leading-relaxed text-emerald-300">
+                      {fb1Frame.packetHexRows.join('\n')}
+                    </pre>
+                    {fb1Frame.quadQ16 && (
+                      <pre className="overflow-auto rounded bg-slate-950 p-2 text-[10px] leading-relaxed text-sky-300">
+                        {fb1Frame.quadQ16.quadHexRows.join('\n')}
+                      </pre>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

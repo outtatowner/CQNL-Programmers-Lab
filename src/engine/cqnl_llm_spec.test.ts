@@ -98,4 +98,35 @@ test('buildCqnlStageSystemPrompt toggles CQNL spec and appends sanitized custom 
   });
   assert.match(withBoth, /DATASTORE_6NF_INVARIANTS/);
   assert.match(withBoth, /Always include unit attribute\./);
+
+  const selectedMode = buildCqnlStageSystemPrompt('lisp_loop', base, {
+    specMode: 'selected',
+    selectedSpecStage: 'ux_post_tidy',
+    customContextBlock: 'Keep labels <= 12 chars.',
+  });
+  assert.match(selectedMode, /STAGE: ux_post_tidy/);
+  assert.match(selectedMode, /UX_EXPERT_DESIGN_SYSTEM/);
+  assert.doesNotMatch(selectedMode, /STAGE: lisp_loop/);
+  assert.match(selectedMode, /Keep labels <= 12 chars\./);
+
+  const stageSpecificMode = buildCqnlStageSystemPrompt('ux_pre_layout', base, {
+    specMode: 'stage_specific',
+    selectedSpecStage: '6nf',
+    customContextBlock: 'Round bezel safe margin.',
+  });
+  assert.match(stageSpecificMode, /STAGE: ux_pre_layout/);
+  assert.match(stageSpecificMode, /UX_EXPERT_DESIGN_SYSTEM/);
+  assert.doesNotMatch(stageSpecificMode, /STAGE: 6nf/);
+  assert.match(stageSpecificMode, /Round bezel safe margin\./);
+
+  const noneMode = buildCqnlStageSystemPrompt('idea', base, {
+    specMode: 'none',
+    selectedSpecStage: 'idea',
+    customContextBlock: 'User text only prompt.',
+  });
+  assert.ok(noneMode.startsWith(base));
+  assert.doesNotMatch(noneMode, /CORE_SUBSTRATE/);
+  assert.doesNotMatch(noneMode, /UX_EXPERT_DESIGN_SYSTEM/);
+  assert.match(noneMode, /User text only prompt\./);
 });
+

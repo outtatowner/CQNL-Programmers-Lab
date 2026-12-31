@@ -17,7 +17,10 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Undo2,
+  Wand2,
   Workflow,
+  X,
 } from 'lucide-react';
 import { getEsp32Profile, type Esp32BoardConfig } from '../engine/esp32s3';
 import {
@@ -80,6 +83,18 @@ import {
   parsePinList,
   validateWidgetPins,
 } from '../engine/cqnl_native';
+import {
+  applyLlmUxPostTidy,
+  applyLlmUxPrePlan,
+  buildDeterministicUxPrePlan,
+  formatUxPlanSummary,
+  runDeterministicUxPostTidy,
+  scoreUxHealth,
+  type UxLayoutPlan,
+  type UxPostTidyResult,
+} from '../engine/qt_ux_expert';
+import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import { fetchOllamaHealth, loadOllamaConfig } from '../engine/ollama_config';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
 import { QT_ACCENT_STYLES, QtWidgetFace } from './QtWidgetRenderer';
 
@@ -190,8 +205,90 @@ export function QtWysiwygEditor({
   const [copied, setCopied] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'all' | QtElementCategory>('all');
   const [paletteQuery, setPaletteQuery] = useState('');
+  const [uxDrawerOpen, setUxDrawerOpen] = useState(false);
+  const [uxBusy, setUxBusy] = useState<'pre' | 'post' | null>(null);
+  const [uxPlan, setUxPlan] = useState<UxLayoutPlan | null>(null);
+  const [uxTidyReport, setUxTidyReport] = useState<UxPostTidyResult | null>(null);
+  const [uxUndoWidgets, setUxUndoWidgets] = useState<QtCanvasWidget[] | null>(null);
 
   const dragRef = useRef<DragState | null>(null);
+
+  const liveUxScore = useMemo(
+    () => scoreUxHealth(config, widgets, handlers),
+    [config, widgets, handlers]
+  );
+
+  const handleRunUxPrePlan = async () => {
+    setUxDrawerOpen(true);
+    setUxBusy('pre');
+    const baseline = buildDeterministicUxPrePlan(config, appName || umlModel?.name || 'Qt<T> App', widgets);
+    setUxPlan(baseline);
+    try {
+      const health = await fetchOllamaHealth(loadOllamaConfig().baseUrl);
+      if (!health.aiConfigured) return;
+      const resp = await requestMc5dAiAssist(
+        'ux_pre_layout',
+        `Plan layout zones, safe margins, touch targets, and element order for "${appName}" before UI & Sensors synthesis.`,
+        {
+          appName,
+          chip: config.chip,
+          profile: config.profile,
+          widgets,
+          uxPlanJson: formatUxPlanSummary(baseline),
+        }
+      );
+      setUxPlan(applyLlmUxPrePlan(resp.data, baseline, resp.model));
+    } catch {
+      // Offline / Ollama unreachable — keep deterministic UX plan
+      setUxPlan(baseline);
+    } finally {
+      setUxBusy(null);
+    }
+  };
+
+  const handleRunUxPostTidy = async () => {
+    setUxDrawerOpen(true);
+    setUxBusy('post');
+    setUxUndoWidgets(widgets.map((w) => ({ ...w })));
+    const baseline = runDeterministicUxPostTidy(config, widgets, handlers, uxPlan);
+    onChangeWidgets(baseline.widgets);
+    setUxTidyReport(baseline);
+    try {
+      const health = await fetchOllamaHealth(loadOllamaConfig().baseUrl);
+      if (!health.aiConfigured) return;
+      const handlersSummary = handlers
+        .slice(0, 12)
+        .map((h) => `#${h.widgetId}.${h.event}->${h.targetState}`)
+        .join(', ');
+      const resp = await requestMc5dAiAssist(
+        'ux_post_tidy',
+        `Perform final post-Lisp & Handlers UX tidy-up on "${appName}". Polish labels, accents, bounds, and touch ergonomics.`,
+        {
+          appName,
+          chip: config.chip,
+          profile: config.profile,
+          widgets: baseline.widgets,
+          handlersSummary,
+          uxPlanJson: uxPlan ? formatUxPlanSummary(uxPlan) : undefined,
+        }
+      );
+      const merged = applyLlmUxPostTidy(resp.data, baseline, config, handlers, resp.model);
+      onChangeWidgets(merged.widgets);
+      setUxTidyReport(merged);
+    } catch {
+      // Keep deterministic tidy result when Ollama is offline
+      setUxTidyReport(baseline);
+    } finally {
+      setUxBusy(null);
+    }
+  };
+
+  const handleUndoUxTidy = () => {
+    if (!uxUndoWidgets) return;
+    onChangeWidgets(uxUndoWidgets);
+    setUxUndoWidgets(null);
+    setUxTidyReport(null);
+  };
 
   const staticLayout = useMemo(
     () => resolveStaticLayout(widgets, screenW, screenH),
@@ -708,6 +805,19 @@ export function QtWysiwygEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setUxDrawerOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-mono text-[11px] font-medium transition-colors ${
+              uxDrawerOpen
+                ? 'border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-200'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+            title="Open Qt<T> Designer/UX Expert Pre-Layout & Post-Tidy pipeline"
+          >
+            <Wand2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>UX Expert · {liveUxScore}%</span>
+          </button>
           <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
             ~{estimatedRam} B · 0 moc
           </span>
@@ -726,6 +836,108 @@ export function QtWysiwygEditor({
           </button>
         </div>
       </div>
+
+      {/* Collapsible Designer/UX Expert Pre & Post Pipeline Bar */}
+      {uxDrawerOpen && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50/40 px-3 py-2 text-xs dark:border-emerald-500/30 dark:bg-emerald-950/20">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-emerald-900 dark:text-emerald-200">
+                Designer / UX Expert Pipeline
+              </span>
+              <span className="font-mono text-[10px] text-slate-600 dark:text-slate-400">
+                Pre UI &amp; Sensors → Core → Post Lisp &amp; Handlers Tidy
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={uxBusy !== null}
+                onClick={() => void handleRunUxPrePlan()}
+                className="inline-flex items-center gap-1 rounded border border-sky-300 bg-white px-2 py-1 font-mono text-[10.5px] font-semibold text-sky-800 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-500/40 dark:bg-[#0B0F17] dark:text-sky-300 dark:hover:bg-sky-500/10"
+              >
+                <Sparkles className="h-3 w-3" />
+                {uxBusy === 'pre' ? 'Planning…' : '1. Pre Layout Plan'}
+              </button>
+              <button
+                type="button"
+                disabled={uxBusy !== null}
+                onClick={() => void handleRunUxPostTidy()}
+                className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950"
+              >
+                <Wand2 className="h-3 w-3" />
+                {uxBusy === 'post' ? 'Tidying…' : '2. Post Tidy Up'}
+              </button>
+              {uxUndoWidgets && (
+                <button
+                  type="button"
+                  onClick={handleUndoUxTidy}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setUxDrawerOpen(false)}
+                aria-label="Close UX Expert drawer"
+                className="rounded p-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {(uxPlan || uxTidyReport) && (
+            <div className="mt-2 grid gap-2 border-t border-emerald-200/70 pt-2 dark:border-emerald-500/20 md:grid-cols-2">
+              {uxPlan && (
+                <div className="rounded border border-slate-200 bg-white/90 p-2 dark:border-slate-800 dark:bg-[#0B0F17]">
+                  <div className="mb-1 flex items-center justify-between font-mono text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300">
+                    <span>Pre Plan · {uxPlan.theme} ({uxPlan.density})</span>
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      {uxPlan.source === 'llm' ? uxPlan.model || 'ollama' : 'deterministic'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-snug text-slate-700 dark:text-slate-300">
+                    {uxPlan.rationale}
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                    <span>Grid: {uxPlan.gridUnit}px</span>
+                    <span>Margin: {uxPlan.safeMarginPx}px</span>
+                    <span>Touch ≥ {uxPlan.minTouchHeight}px</span>
+                    <span>Tabs: {uxPlan.useTabs ? uxPlan.recommendedTabs.join('/') : 'single'}</span>
+                  </div>
+                </div>
+              )}
+
+              {uxTidyReport && (
+                <div className="rounded border border-slate-200 bg-white/90 p-2 dark:border-slate-800 dark:bg-[#0B0F17]">
+                  <div className="mb-1 flex items-center justify-between font-mono text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
+                    <span>Post Tidy · UX {uxTidyReport.scoreBefore}% → {uxTidyReport.scoreAfter}%</span>
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      {uxTidyReport.source === 'llm' ? uxTidyReport.model || 'ollama' : 'deterministic'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-snug text-slate-700 dark:text-slate-300">
+                    {uxTidyReport.summary}
+                  </p>
+                  {uxTidyReport.actions.length > 0 && (
+                    <ul className="mt-1 max-h-20 space-y-0.5 overflow-y-auto font-mono text-[10px] text-slate-600 dark:text-slate-400">
+                      {uxTidyReport.actions.slice(0, 6).map((act, i) => (
+                        <li key={`${act.widgetId}-${i}`}>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">[{act.kind}]</span>{' '}
+                          {act.widgetId}: {act.message}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3-Column WYSIWYG Workspace */}
       <div className="grid min-w-0 gap-1.5 xl:h-[525px] xl:grid-cols-[240px_minmax(0,1fr)_258px]">

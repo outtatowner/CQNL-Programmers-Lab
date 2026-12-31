@@ -58,8 +58,10 @@ const ORDERED_STAGES: ReadonlyArray<{ id: PipelineStageId; title: string }> = [
   { id: 'init', title: '() Preset' },
   { id: 'uml_draft', title: 'UML Draft' },
   { id: 'uml_critique', title: 'Spec Critique' },
+  { id: 'ux_pre_layout', title: 'UX Pre Layout' },
   { id: 'ui_synthesize', title: 'UI & Sensors' },
   { id: 'logic_synthesize', title: 'Lisp & Handlers' },
+  { id: 'ux_post_tidy', title: 'UX Post Tidy' },
   { id: 'data_synthesize', title: '6NF Data' },
   { id: 'visual_verify', title: 'Visual Verify (/dev/fb)' },
   { id: 'materialize', title: 'Studio 5D' },
@@ -200,8 +202,8 @@ export function PipelineProgressModal({
             </div>
             <p className="mt-0.5 truncate text-[11px] text-slate-400">
               {idea || 'Interactive ESP32 Studio App'} · Steps: {stageSteps.uml_draft}/
-              {stageSteps.uml_critique}/{stageSteps.ui_synthesize}/
-              {stageSteps.logic_synthesize}/{stageSteps.data_synthesize}/
+              {stageSteps.uml_critique}/{stageSteps.ux_pre_layout}/{stageSteps.ui_synthesize}/
+              {stageSteps.logic_synthesize}/{stageSteps.ux_post_tidy}/{stageSteps.data_synthesize}/
               {stageSteps.visual_verify}
             </p>
           </div>

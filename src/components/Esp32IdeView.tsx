@@ -658,10 +658,8 @@ export function Esp32IdeView({
         heapCells: logicExec.heapCells,
         errors: logicExec.errors.map((e) => e.message),
         fallbackName: uiSpec.name,
-        overrideAppName: appliedAppName,
-        overrideWidgets: appliedWidgets,
       }),
-    [logicMode, effectiveLisp, effectiveAsm, logicExec, uiSpec.name, appliedAppName, appliedWidgets]
+    [logicMode, effectiveLisp, effectiveAsm, logicExec, uiSpec.name]
   );
 
   const effectiveDisplayValue =
@@ -956,10 +954,6 @@ export function Esp32IdeView({
           )
         );
       }
-      const gen = generateWysiwygCode(bundle.widgets, bundle.appName, config.profile);
-      setQtLayoutCpp(gen.cpp);
-      const compiled = executeLabCode(bundle.lispCode, 'lisp');
-      setAsmCode(compiled.asm || gen.asm);
       setLispCode(bundle.lispCode);
       setLogicMode('lisp');
       setDisplaySource('code');
@@ -977,7 +971,7 @@ export function Esp32IdeView({
       ]);
       setIdeTab(targetView);
     },
-    [handleChangeEpocPlanet, updateDisk, config.profile]
+    [handleChangeEpocPlanet, updateDisk]
   );
 
   const handleApplyPipelineResult = useCallback(

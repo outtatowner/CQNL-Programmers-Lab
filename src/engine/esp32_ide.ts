@@ -19,6 +19,16 @@ import { generateMoclessHeader } from './qt_mocless';
 import { createDiskFromDataset, export6nfJson, generate6nfHeader } from './datastore_6nf';
 import { generateFreenoveHeader } from './freenove_kit';
 import { generateCqnlNativeHeader, generateCqnlNativeLispBindings } from './cqnl_native';
+import {
+  computeFb0QuadGeometry,
+  encodeRgbTo8Bit,
+  formatQuadPacketHexRows,
+  hasQ16SignBitSet,
+  packQuadQ16,
+  type QuadPixelColorFormat,
+  type QuadPixelPackingMode,
+  type QuadQ16SummaryMeta,
+} from './fb_q16_quad';
 
 export type ActiveWireId = 'none' | 'usb' | 'mosi' | 'sclk' | 'cs' | 'dc' | 'rst' | 'bl' | 'led';
 
@@ -207,6 +217,7 @@ export interface Fb0FrameData {
   dmaRowStart: number; // active 16-row DMA strip top row (0..height-16)
   quantizedColorCount: number;
   checksumHex: string;
+  quadQ16?: QuadQ16SummaryMeta;
 }
 
 /**
@@ -223,34 +234,12 @@ export function buildLiveLogicSummary(params: {
   heapCells: number;
   errors: string[];
   fallbackName: string;
-  overrideAppName?: string;
-  overrideWidgets?: ReadonlyArray<{ label: string }>;
 }): LiveLogicSummary {
-  const {
-    mode,
-    lispSource,
-    asmSource,
-    output,
-    cycles,
-    heapCells,
-    errors,
-    fallbackName,
-    overrideAppName,
-    overrideWidgets,
-  } = params;
+  const { mode, lispSource, asmSource, output, cycles, heapCells, errors, fallbackName } = params;
 
   // Parse (define ui_name 'Foo_Bar) or (define ui_name "Foo Bar")
   const nameMatch = lispSource.match(/\(define\s+ui_name\s+(?:'([A-Za-z0-9_]+)|"([^"]+)")/);
-  const cleanedOverrideName =
-    typeof overrideAppName === 'string' &&
-    overrideAppName.trim().length > 0 &&
-    !/^untitled\b/i.test(overrideAppName.trim())
-      ? overrideAppName.trim()
-      : '';
-  const appName =
-    (nameMatch?.[1] ?? nameMatch?.[2] ?? (cleanedOverrideName || fallbackName))
-      .replace(/_/g, ' ')
-      .trim() || fallbackName;
+  const appName = (nameMatch?.[1] ?? nameMatch?.[2] ?? fallbackName).replace(/_/g, ' ').trim() || fallbackName;
   const safeIdent = appName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'cqnl_app';
 
   // Parse declarative widget tuples: '(id kind "Label")
@@ -259,12 +248,6 @@ export function buildLiveLogicSummary(params: {
   let wm: RegExpExecArray | null;
   while ((wm = widgetRe.exec(lispSource)) !== null) {
     widgetLabels.push(wm[1]);
-  }
-  if (overrideWidgets && overrideWidgets.length > 0 && widgetLabels.length === 0) {
-    for (const w of overrideWidgets) {
-      const lbl = typeof w?.label === 'string' ? w.label.trim() : '';
-      if (lbl) widgetLabels.push(lbl);
-    }
   }
 
   const asmLines = asmSource
@@ -301,7 +284,8 @@ export function buildFb0FrameData(
   config: Esp32BoardConfig,
   summary: LiveLogicSummary,
   displayValue: string,
-  epoch: number
+  epoch: number,
+  quadOpts?: { packing?: QuadPixelPackingMode; format?: QuadPixelColorFormat }
 ): Fb0FrameData {
   const meta = getEsp32Profile(config.profile);
   const budget = estimateEsp32Budget(config);
@@ -336,6 +320,41 @@ export function buildFb0FrameData(
   const maxDmaTop = Math.max(0, meta.height - 16);
   const dmaRowStart = meta.hasScreen && config.stripDma ? (epoch * 16) % (maxDmaTop + 16) : 0;
 
+  // Build deterministic Q16_16_QUAD_PIXEL sample words from the 8x8 provenance patches
+  const packing: QuadPixelPackingMode = quadOpts?.packing ?? '2x2';
+  const format: QuadPixelColorFormat = quadOpts?.format ?? 'rgb332';
+  const quadW = meta.hasScreen ? meta.width : 240;
+  const quadH = meta.hasScreen ? meta.height : 240;
+  const geometry = computeFb0QuadGeometry(quadW, quadH, packing);
+  const patchToPx8 = (v: number) =>
+    encodeRgbTo8Bit(Math.round(12 + v * 48), Math.round(42 + v * 175), Math.round(64 + v * 190), format);
+
+  const sampleWords = new Int32Array(16);
+  let negativeWordCount = 0;
+  for (let i = 0; i < 16; i += 1) {
+    let w: number;
+    if (packing === '2x2') {
+      const gx = (i % 4) * 2;
+      const gy = Math.floor(i / 4) * 2;
+      w = packQuadQ16(
+        patchToPx8(patches64[gy * 8 + gx]),
+        patchToPx8(patches64[gy * 8 + gx + 1]),
+        patchToPx8(patches64[(gy + 1) * 8 + gx]),
+        patchToPx8(patches64[(gy + 1) * 8 + gx + 1])
+      );
+    } else {
+      const base = i * 4;
+      w = packQuadQ16(
+        patchToPx8(patches64[base]),
+        patchToPx8(patches64[base + 1]),
+        patchToPx8(patches64[base + 2]),
+        patchToPx8(patches64[base + 3])
+      );
+    }
+    sampleWords[i] = w;
+    if (hasQ16SignBitSet(w)) negativeWordCount += 1;
+  }
+
   return {
     profile: config.profile,
     width: meta.width,
@@ -347,6 +366,13 @@ export function buildFb0FrameData(
     dmaRowStart: Math.min(maxDmaTop, dmaRowStart),
     quantizedColorCount: meta.bpp === 1 ? 2 : meta.bpp === 16 ? 65536 : 0,
     checksumHex: hex32(seedHash ^ (epoch * 0x9e3779b1)),
+    quadQ16: {
+      packing,
+      format,
+      geometry,
+      negativeWordCount,
+      quadHexRows: formatQuadPacketHexRows(sampleWords, 8),
+    },
   };
 }
 

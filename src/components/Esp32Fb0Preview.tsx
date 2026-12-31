@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Grid3X3, Monitor, Play, Terminal } from 'lucide-react';
+import { Check, Copy, Grid3X3, Monitor, Play, Terminal } from 'lucide-react';
 import { getEsp32Profile, type Esp32BoardConfig } from '../engine/esp32s3';
 import type { Fb0FrameData, LiveLogicSummary } from '../engine/esp32_ide';
+import {
+  computeFb0QuadGeometry,
+  decodeQuadQ16ToRgba,
+  encodeRgbaToQuadQ16,
+  generateQuadPixelQ16CHeader,
+  renderArgb8888RawScanoutRgba,
+  type QuadPixelColorFormat,
+  type QuadPixelPackingMode,
+} from '../engine/fb_q16_quad';
 import type { FbBindTarget, Fb1FrameData } from '../engine/qt_fb1';
 import type { QtAccentColor, QtCanvasWidget } from '../engine/qt_wysiwyg';
 
@@ -431,6 +440,11 @@ export function Esp32Fb0Preview({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [showOverlays, setShowOverlays] = useState(true);
   const [internalBind, setInternalBind] = useState<FbBindTarget>('fb1');
+  const [quadMode, setQuadMode] = useState<QuadPixelPackingMode>('2x2');
+  const [quadFormat, setQuadFormat] = useState<QuadPixelColorFormat>('rgb332');
+  const [scanoutMode, setScanoutMode] = useState<'linear' | 'q16_unpacked' | 'raw_argb'>('linear');
+  const [quadNegCount, setQuadNegCount] = useState(0);
+  const [copiedQuadHeader, setCopiedQuadHeader] = useState(false);
   const activeBind = bindTarget ?? internalBind;
   const setBind = onChangeBindTarget ?? setInternalBind;
 
@@ -458,7 +472,26 @@ export function Esp32Fb0Preview({
       drawHeartbeatFb0(ctx, frame, config, summary, displayValue, showOverlays, true);
       drawQtUiFb1(ctx, meta.width, meta.height, meta.bpp, widgets, displayValue, true);
     }
-  }, [frame, config, summary, displayValue, showOverlays, meta, activeBind, widgets]);
+
+    // Encode current framebuffer through Q16_16_QUAD_PIXEL for live sign-bit count & scanout preview
+    const srcImg = ctx.getImageData(0, 0, meta.width, meta.height);
+    const enc = encodeRgbaToQuadQ16(srcImg.data, meta.width, meta.height, quadFormat, quadMode);
+    setQuadNegCount(enc.negativeWordCount);
+
+    if (scanoutMode === 'q16_unpacked') {
+      const dec = decodeQuadQ16ToRgba(enc.words, meta.width, meta.height, quadFormat, quadMode);
+      const outImg = ctx.createImageData(meta.width, meta.height);
+      outImg.data.set(dec);
+      ctx.putImageData(outImg, 0, 0);
+    } else if (scanoutMode === 'raw_argb') {
+      const raw = renderArgb8888RawScanoutRgba(enc.words, meta.width, meta.height, quadMode);
+      canvas.width = raw.width;
+      canvas.height = raw.height;
+      const rawImg = ctx.createImageData(raw.width, raw.height);
+      rawImg.data.set(raw.rgba);
+      ctx.putImageData(rawImg, 0, 0);
+    }
+  }, [frame, config, summary, displayValue, showOverlays, meta, activeBind, widgets, quadMode, quadFormat, scanoutMode]);
 
   const activeBytes = activeBind === 'fb0' ? frame.bufferBytes : (fb1Frame?.bufferBytes ?? frame.bufferBytes);
   const activeCrc = activeBind === 'fb0' ? frame.checksumHex : (fb1Frame?.checksumHex ?? frame.checksumHex);
@@ -575,6 +608,97 @@ export function Esp32Fb0Preview({
           <span aria-hidden="true">·</span>
           <span>CRC {activeCrc.slice(2, 8)}</span>
         </div>
+
+        {/* Q16_16_QUAD_PIXEL Direct-Blit Strip */}
+        {(() => {
+          const geom = computeFb0QuadGeometry(
+            meta.hasScreen ? meta.width : 240,
+            meta.hasScreen ? meta.height : 240,
+            quadMode
+          );
+          const handleCopyQuadHeader = async () => {
+            try {
+              await navigator.clipboard.writeText(
+                generateQuadPixelQ16CHeader(geom.linearWidth, geom.linearHeight, quadMode, quadFormat)
+              );
+              setCopiedQuadHeader(true);
+              window.setTimeout(() => setCopiedQuadHeader(false), 1500);
+            } catch {
+              /* ignore clipboard restriction */
+            }
+          };
+          const fmtLabel = quadFormat === 'rgb332' ? '332' : quadFormat === 'y8' ? 'Y8' : 'PAL';
+          const nextFormat = () =>
+            setQuadFormat((f) => (f === 'rgb332' ? 'y8' : f === 'y8' ? 'palette' : 'rgb332'));
+          const nextScanout = () =>
+            setScanoutMode((s) => (s === 'linear' ? 'q16_unpacked' : s === 'q16_unpacked' ? 'raw_argb' : 'linear'));
+          return (
+            <div className="flex w-full flex-col gap-1 rounded border border-slate-200 bg-white px-2 py-1.5 font-mono text-[9.5px] text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    Q16.16 Quad
+                  </span>
+                  <span>
+                    {geom.argbPackedWidth}×{geom.argbPackedHeight} ARGB
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {(geom.packedQ16Bytes / 1024).toFixed(1)} KB ({geom.bandwidthReductionVsArgb.toFixed(1)}×)
+                  </span>
+                </div>
+                <span className="text-[9px] text-amber-700 tabular-nums dark:text-amber-300">
+                  {quadNegCount} neg
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setQuadMode((m) => (m === '2x2' ? '1x4' : '2x2'))}
+                  title="Toggle Q16.16 quad-pixel packing mode (2x2 tile vs 1x4 horizontal span)"
+                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
+                >
+                  {quadMode}
+                </button>
+                <button
+                  type="button"
+                  onClick={nextFormat}
+                  title="Cycle 8-bit pixel format (RGB332 / Y8 grayscale / Palette Index)"
+                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
+                >
+                  {fmtLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={nextScanout}
+                  title="Toggle scanout mode: Linear vs Q16.16 Unpacked vs Raw 1/4w ARGB8888 direct memcpy"
+                  className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold transition-colors ${
+                    scanoutMode === 'raw_argb'
+                      ? 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200'
+                      : scanoutMode === 'q16_unpacked'
+                        ? 'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200'
+                  }`}
+                >
+                  {scanoutMode === 'linear' ? 'Linear' : scanoutMode === 'q16_unpacked' ? 'Q16 Unpack' : '1/4w ARGB'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyQuadHeader()}
+                  title="Copy Q16_16_QUAD_PIXEL C header (QuadPixelQ16_t, pack_quad_q16, unpack_pixel_q16)"
+                  className="ml-auto inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200"
+                >
+                  {copiedQuadHeader ? (
+                    <Check className="h-2.5 w-2.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-2.5 w-2.5" />
+                  )}
+                  <span>.h</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </section>
   );
