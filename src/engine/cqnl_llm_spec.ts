@@ -1,0 +1,271 @@
+/**
+ * Canonical, stage-scoped CQNL 1.0 / 4dOS system specification passed to LLMs.
+ * Pure module with zero DOM or Node-only imports so both browser (`OllamaModelConfig`,
+ * `mc5d_ai_client`) and Express server (`server.ts`) share the exact same contract.
+ */
+
+export type CqnlAiMode =
+  | 'idea'
+  | 'handler'
+  | 'lisp_loop'
+  | '6nf'
+  | 'uml_draft'
+  | 'uml_critique'
+  | 'ui_synthesize'
+  | 'logic_synthesize'
+  | 'data_synthesize'
+  | 'visual_verify';
+
+export type CqnlSpecSectionId =
+  | 'CORE'
+  | 'VM_LISP'
+  | 'QT_UI'
+  | 'HW_PINS'
+  | 'DATA_6NF'
+  | 'UML_R5RS'
+  | 'QUORUM'
+  | 'DUAL_FB'
+  | 'REACT_FSM';
+
+export const CQNL_SPEC_VERSION = 'CQNL-1.0/4dOS';
+export const CQNL_CUSTOM_CONTEXT_MAX_CHARS = 4000;
+
+export const CQNL_AI_MODE_ORDER: ReadonlyArray<CqnlAiMode> = [
+  'idea',
+  'handler',
+  'lisp_loop',
+  '6nf',
+  'uml_draft',
+  'uml_critique',
+  'ui_synthesize',
+  'logic_synthesize',
+  'data_synthesize',
+  'visual_verify',
+];
+
+export const CQNL_STAGE_META: Record<CqnlAiMode, { label: string; summary: string }> = {
+  idea: {
+    label: 'Idea Brainstorm',
+    summary: 'Full app concept, Qt<T> widgets, handlers, Lisp loop & 6NF schema',
+  },
+  handler: {
+    label: 'Single Handler',
+    summary: 'Reactive event handler linked to a Qt<T> widget & FSM state edge',
+  },
+  lisp_loop: {
+    label: 'Lisp Logic Loop',
+    summary: 'Deterministic integer/Q16.16 control loop with VM primitives only',
+  },
+  '6nf': {
+    label: '6NF Tuples',
+    summary: 'Atomic 6th Normal Form persistence records for disk storage',
+  },
+  uml_draft: {
+    label: 'UML Spec Draft',
+    summary: 'Executable UML 2.x model, R5RS expressions & humanist user stories',
+  },
+  uml_critique: {
+    label: 'Spec Critique',
+    summary: 'Datum/Factum/Qualia audit, invariants & Human-AI quorum readiness',
+  },
+  ui_synthesize: {
+    label: 'UI & Sensors',
+    summary: 'Zero-moc Qt<T> multi-page layout, base font & allowed partIds',
+  },
+  logic_synthesize: {
+    label: 'Logic Synthesize',
+    summary: 'Runnable CQNL Lisp loop & event handlers grounded in the Spec',
+  },
+  data_synthesize: {
+    label: 'Data Synthesize',
+    summary: '6NF disk persistence atoms grounded in the Spec',
+  },
+  visual_verify: {
+    label: 'Visual Verify',
+    summary: '/dev/fb1 framebuffer bounds, bezel safe-circle, font & overlap check',
+  },
+};
+
+const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }> = {
+  CORE: {
+    heading: 'CORE_SUBSTRATE',
+    body: [
+      `- Spec: ${CQNL_SPEC_VERSION} | Magic: QNL1 (0x314C4E51 LE) | Version: 0x0100 | Zero-heap deterministic execution.`,
+      `- Authorship axiom: self := student. Assistant is * (carrier): propose only; never claim self or unilaterally seal.`,
+      `- Fixed-point Q16.16: UNITY=0x00010000 (65536), HALF=0x00008000 (32768), SANCTUARY/BAN3=0x00007000 (7/16=28672), PERMEABILITY=0x0000E000 (0.875), BANACH_GAMMA=0x0000F333 (~0.95), LYAP_DELTA=0x00000100 (256), HOST_MAX_REGS=16.`,
+      `- Arithmetic: SMUL uses two's-complement arithmetic right-shift (oracle: mul(-1,1)===-1, NOT trunc-toward-zero). SADD/SSUB saturate to signed int32. Strict decimal parser (parseQ16Strict) admits only positive literals quantizing into [1,65535].`,
+      `- 9 normative opcodes: STAS(0x00 identity pre-flight), SADD(0x01), SSUB(0x02), SMUL(0x03), LYAP(0x07 E-=0x0100), BOND(0x0A commit bond), THAL(0x0D thalamic close), HALT(0x0E terminal halt), BAN3(0x0F clamp |x|<=0x7000).`,
+    ].join('\n'),
+  },
+  VM_LISP: {
+    heading: 'VM_LISP_PRIMITIVES',
+    body: [
+      `- Allowed primitives ONLY: define, if, emit, +, -, *, /, <, <=, >, >=, =, and, or, not.`,
+      `- Forbidden: closures/lambda captures, recursion, dynamic heap allocation, floats, or invented helpers (NEVER emit make-6nf-entity-type, make-6nf-entity-tuple, set-game-state-*, get-game-state-*, makeMove).`,
+      `- Keep expressions concise, deterministic integer or Q16.16 forms ending in (emit <expr>).`,
+      `- For dial/board games (e.g. tic-tac-toe): prefer QDial cell 0-8, Place button, Reset button, turn label, board label.`,
+    ].join('\n'),
+  },
+  REACT_FSM: {
+    heading: 'REACTIVE_EVENTS_FSM',
+    body: [
+      `- Supported event hooks: onClick | onChange | onToggle | onTick | onBoot | onDbCommit.`,
+      `- Bind each handler explicitly to an existing widgetIndex/widgetId with deterministic fromState -> targetState transitions.`,
+      `- Prefer explicit fail-closed fault/reset transitions (e.g. ACTIVE -> FAULT_SAFE or IDLE).`,
+    ].join('\n'),
+  },
+  QT_UI: {
+    heading: 'QT_STATIC_LAYOUT_ALGEBRA',
+    body: [
+      `- Zero-moc static Qt<T> algebra: HWA := (. HWA HWA[]) (compile-time/static tree, zero heap).`,
+      `- Widgets: QLabel, QLCDNumber, QPushButton, QSlider, QDial, QProgressBar, QSwitch, QComboBox, QLineEdit, QChart.`,
+      `- Containers/layouts: QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget, QStackedWidget, QGroupBox, QScrollArea, QSplitter.`,
+      `- Multi-page apps: use QTabWidget with clearly named pages (e.g. Live / Controls / Data), weighted spans (layoutWeight, layoutFixedSize), and base font props (fontSize 7..28px, fontBold, fontItalic).`,
+      `- Clamp all widget x, y, w, h integers strictly inside the active target display bounds.`,
+    ].join('\n'),
+  },
+  HW_PINS: {
+    heading: 'ALLOWED_HARDWARE_PARTIDS',
+    body: [
+      `- Freenove FNK0082/FNK0083 & Studio partId allowlist (NEVER invent pins or partIds outside this set):`,
+      `  Sensors: ultrasonic_hcsr04, thermistor_ntc, photoresistor_ldr, joystick, potentiometer, push_button.`,
+      `  Displays/LEDs: lcd1602_i2c, seg7_display, led_bar, rgb_led, red_led, green_led, blue_led, st7789_240, ili9341_320, ssd1306_128, gc9a01_240, sh8601_466.`,
+      `  Actuators/IO: servo_sg90, dc_motor, motor_driver_l293d, active_buzzer, passive_buzzer, speaker, shift_74hc595, camera_ov2640, microsd_1gb.`,
+      `  Network: wifi_client, http_client, ws_client, mqtt_client, ble_gatt, mesh_peer.`,
+      `- Leave partId as "" for pure UI widgets with no physical hardware binding.`,
+    ].join('\n'),
+  },
+  DATA_6NF: {
+    heading: 'DATASTORE_6NF_INVARIANTS',
+    body: [
+      `- 6th Normal Form atomic disk persistence tuples: { entityType, entityId, attr, value, valueType }.`,
+      `- valueType MUST be one of: "int" | "q16" | "text" | "bool".`,
+      `- Exactly one atomic fact per tuple; zero null, composite, or redundant columns. Complements the HTTP module with deterministic disk save/restore.`,
+    ].join('\n'),
+  },
+  UML_R5RS: {
+    heading: 'UML_R5RS_CONTRACT',
+    body: [
+      `- Stereotypes: boundary | state-machine | specialist | entity | contract | actor.`,
+      `- Operations carry pure integer/Lisp schemeExpr; invariants are Design-by-Contract predicates (e.g. "(>= reading 0)").`,
+      `- Separate humanist user stories into: datum (observable input), factum (deterministic transition/effect), qualia (operator feel/feedback). Avoid compounded clauses.`,
+      `- Include explicit safety invariants and fail-closed state transitions (e.g. onFault -> FAULT_SAFE).`,
+    ].join('\n'),
+  },
+  QUORUM: {
+    heading: 'HUMAN_AI_QUORUM_CONTRACT',
+    body: [
+      `- Lifecycle states: open_spec (editable draft) <-> contract_sealed (ratified Software Contract).`,
+      `- Human-AI quorum seals the contract; carrier * may critique and propose refinements but never unilaterally seal.`,
+      `- Set ratified=true ONLY when score >= 80 AND openQuestions is empty.`,
+    ].join('\n'),
+  },
+  DUAL_FB: {
+    heading: 'DUAL_FRAMEBUFFER_TARGET',
+    body: [
+      `- Dual framebuffer contract: /dev/fb0 = kernel heartbeat/telemetry ring; /dev/fb1 = embedded Qt<T> app surface (RGB565 or 1bpp).`,
+      `- For round displays (gc9a01_240, sh8601_466), keep widgets inside the safe-circle inset (6%-14% margin from bezel).`,
+      `- Prevent overlap, edge clipping, truncated labels, and undersized touch targets; keep base font legible (7..28px).`,
+    ].join('\n'),
+  },
+};
+
+export const CQNL_STAGE_SECTIONS: Record<CqnlAiMode, ReadonlyArray<CqnlSpecSectionId>> = {
+  idea: ['CORE', 'VM_LISP', 'QT_UI', 'HW_PINS', 'DATA_6NF', 'REACT_FSM', 'DUAL_FB'],
+  handler: ['CORE', 'VM_LISP', 'REACT_FSM', 'DATA_6NF'],
+  lisp_loop: ['CORE', 'VM_LISP', 'REACT_FSM'],
+  '6nf': ['CORE', 'DATA_6NF'],
+  uml_draft: ['CORE', 'UML_R5RS', 'HW_PINS', 'DATA_6NF', 'QUORUM'],
+  uml_critique: ['CORE', 'UML_R5RS', 'QUORUM'],
+  ui_synthesize: ['CORE', 'QT_UI', 'HW_PINS', 'DUAL_FB'],
+  logic_synthesize: ['CORE', 'VM_LISP', 'REACT_FSM', 'DATA_6NF'],
+  data_synthesize: ['CORE', 'DATA_6NF'],
+  visual_verify: ['CORE', 'QT_UI', 'DUAL_FB'],
+};
+
+export interface CqnlStageSpecBundle {
+  mode: CqnlAiMode;
+  version: string;
+  title: string;
+  sections: ReadonlyArray<CqnlSpecSectionId>;
+  text: string;
+  chars: number;
+  approxTokens: number;
+}
+
+/**
+ * Normalizes and bounds a user-supplied custom LLM context block.
+ * Safe for both client storage and server prompt injection.
+ */
+export function sanitizeCustomContextBlock(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(/\u0000/g, '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > CQNL_CUSTOM_CONTEXT_MAX_CHARS
+    ? cleaned.slice(0, CQNL_CUSTOM_CONTEXT_MAX_CHARS)
+    : cleaned;
+}
+
+export function estimateSpecTokens(text: string): number {
+  if (!text) return 0;
+  return Math.ceil(text.length / 4);
+}
+
+/**
+ * Builds the canonical deterministic CQNL system spec scoped strictly to the requested LLM stage.
+ */
+export function getCqnlStageSpec(mode: CqnlAiMode): CqnlStageSpecBundle {
+  const safeMode: CqnlAiMode = CQNL_STAGE_SECTIONS[mode] ? mode : 'idea';
+  const sections = CQNL_STAGE_SECTIONS[safeMode];
+  const meta = CQNL_STAGE_META[safeMode];
+  const body = sections
+    .map((id) => {
+      const sec = SPEC_SECTIONS[id];
+      return `[${sec.heading}]\n${sec.body}`;
+    })
+    .join('\n\n');
+  const text = [
+    `=== ${CQNL_SPEC_VERSION} SPEC (STAGE: ${safeMode}) ===`,
+    body,
+    `=== END ${CQNL_SPEC_VERSION} SPEC ===`,
+  ].join('\n');
+
+  return {
+    mode: safeMode,
+    version: CQNL_SPEC_VERSION,
+    title: meta.label,
+    sections,
+    text,
+    chars: text.length,
+    approxTokens: estimateSpecTokens(text),
+  };
+}
+
+export interface ComposeSystemPromptOptions {
+  sendCqnlSpec?: boolean;
+  customContextBlock?: unknown;
+}
+
+/**
+ * Composes the final system prompt sent to Ollama for any stage, preserving the
+ * base JSON-only instruction while optionally attaching the stage-scoped CQNL spec
+ * and the user's custom Ollama context block.
+ */
+export function buildCqnlStageSystemPrompt(
+  mode: CqnlAiMode,
+  baseSystemPrompt: string,
+  opts?: ComposeSystemPromptOptions
+): string {
+  const parts: string[] = [baseSystemPrompt.trim()];
+  if (opts?.sendCqnlSpec !== false) {
+    parts.push(getCqnlStageSpec(mode).text);
+  }
+  const custom = sanitizeCustomContextBlock(opts?.customContextBlock);
+  if (custom) {
+    parts.push(`=== USER CUSTOM CONTEXT ===\n${custom}\n=== END USER CUSTOM CONTEXT ===`);
+  }
+  return parts.filter(Boolean).join('\n\n');
+}

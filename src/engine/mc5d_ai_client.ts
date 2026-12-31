@@ -94,6 +94,8 @@ export async function requestMc5dAiAssist(
         model,
         keepAlive: cfg.keepAlive,
         numPredict: cfg.numPredict,
+        sendCqnlSpec: cfg.sendCqnlSpec !== false,
+        customContextBlock: cfg.customContextBlock ?? '',
       },
       context: {
         ...context,
@@ -159,6 +161,8 @@ export async function requestMc5dAiStream(
         model,
         keepAlive: cfg.keepAlive,
         numPredict: cfg.numPredict,
+        sendCqnlSpec: cfg.sendCqnlSpec !== false,
+        customContextBlock: cfg.customContextBlock ?? '',
       },
       context: {
         ...context,

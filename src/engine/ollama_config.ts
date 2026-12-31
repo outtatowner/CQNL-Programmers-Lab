@@ -9,6 +9,7 @@ import {
   type OllamaHardwareProfile,
   type OllamaTierId,
 } from './ollama_hardware';
+import { sanitizeCustomContextBlock } from './cqnl_llm_spec';
 
 export interface StageRecursionConfig {
   uml_draft: number;
@@ -63,6 +64,10 @@ export interface OllamaStudioConfig {
   visualModel?: string;
   /** Stream live reasoning/thinking tokens into the progress modal. */
   enableThinkingStream?: boolean;
+  /** Attach the stage-appropriate canonical CQNL system spec to every LLM request. */
+  sendCqnlSpec?: boolean;
+  /** Optional user-defined context block appended to every LLM request. */
+  customContextBlock?: string;
   /** Recursive passes executed per pipeline stage (1–5 each). */
   stageSteps?: StageRecursionConfig;
   keepAlive: string;
@@ -79,6 +84,8 @@ export const DEFAULT_OLLAMA_CONFIG: OllamaStudioConfig = {
   model: 'qwen2.5-coder:7b',
   visualModel: '',
   enableThinkingStream: true,
+  sendCqnlSpec: true,
+  customContextBlock: '',
   stageSteps: { ...DEFAULT_STAGE_STEPS },
   keepAlive: '24h',
   numPredict: 4096,
@@ -116,6 +123,11 @@ export function loadOllamaConfig(): OllamaStudioConfig {
         typeof parsed.enableThinkingStream === 'boolean'
           ? parsed.enableThinkingStream
           : true,
+      sendCqnlSpec:
+        typeof parsed.sendCqnlSpec === 'boolean'
+          ? parsed.sendCqnlSpec
+          : true,
+      customContextBlock: sanitizeCustomContextBlock(parsed.customContextBlock),
       stageSteps: normalizeStageSteps(parsed.stageSteps),
       keepAlive:
         typeof parsed.keepAlive === 'string' && parsed.keepAlive.trim()
@@ -148,6 +160,8 @@ export function saveOllamaConfig(cfg: OllamaStudioConfig): void {
       JSON.stringify({
         ...cfg,
         baseUrl: normalizeOllamaBaseUrl(cfg.baseUrl),
+        sendCqnlSpec: cfg.sendCqnlSpec !== false,
+        customContextBlock: sanitizeCustomContextBlock(cfg.customContextBlock),
       })
     );
   } catch {
