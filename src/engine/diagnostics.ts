@@ -70,13 +70,20 @@ export const CPP_KEYWORDS = new Set([
   'private', 'protected', 'template', 'typename', 'void', 'return', 'for', 'while',
   'if', 'else', 'switch', 'case', 'break', 'int', 'char', 'float', 'double', 'auto',
   'bool', 'true', 'false', 'nullptr', 'namespace', 'using', 'noexcept', 'override',
-  'virtual', 'explicit', 'operator', 'size_t', 'std',
+  'virtual', 'explicit', 'operator', 'size_t', 'std', 'alignas', 'static_assert',
+  'typedef', 'extern',
 ]);
 
 export const CPP_TYPES = new Set([
   'int8_t', 'uint8_t', 'int16_t', 'uint16_t', 'int32_t', 'uint32_t', 'int64_t', 'uint64_t',
   'String', 'WiFiClient', 'WebServer', 'DrawFn', 'QtFb1Widget', 'QtFb0Widget',
   'HolonSignal', 'HolonMesh', 'WidgetBounds', 'QtPlatformId',
+  'BusFrame44_16_4', 'SpecialistDescriptor', 'QuorumPolicy',
+  'StaticConsStore', 'ConsCell', 'CraftGene', 'ReplayWatermark',
+  'ContinuumPage4096', 'ContinuumSlot256', 'PsmrNetcast44',
+  'SelfEmitRing', 'EmitRecord', 'WidgetRect', 'TargetCaps', 'BarrierIsa',
+  'Quadbit', 'QtQuadPlane', 'Coord5D', 'Coord3D', 'Coord2D',
+  'ESP32_CQNL_QT', 'NormativeQt', 'Qt6QuadbitFace',
 ]);
 
 const VALID_REGS = new Set(['R0', 'R1', 'R2', 'R3', 'SP', 'FP', 'HP', 'IP', 'FLAGS']);

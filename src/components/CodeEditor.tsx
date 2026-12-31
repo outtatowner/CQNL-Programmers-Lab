@@ -1,5 +1,12 @@
-import { Fragment, useMemo, useRef, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Sparkles } from 'lucide-react';
+import {
+  analyzeCppSource,
+  applyCppCompletion,
+  getCppCompletions,
+  type CppCompletionCategory,
+  type CppCompletionResult,
+} from '../engine/cpp_intellisense';
 import {
   analyzeSource,
   findMatchingParen,
@@ -18,6 +25,8 @@ interface CodeEditorProps {
   activeLine?: number;
   externalDiagnostics?: DiagnosticItem[];
   knownGlobals?: string[];
+  intellisense?: boolean;
+  intellisenseSymbols?: string[];
   onRunShortcut?: () => void;
   heightClass?: string;
   variant?: 'adaptive' | 'dark';
@@ -53,10 +62,50 @@ const DARK_TOKEN_CLASSES: Record<TokenKind, string> = {
   bool: 'text-pink-300 font-semibold',
 };
 
+const COMPLETION_CATEGORY_STYLES: Record<CppCompletionCategory, { dark: string; light: string }> = {
+  'Qt<T>': {
+    dark: 'bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/40',
+    light: 'bg-violet-100 text-violet-800 ring-1 ring-violet-300',
+  },
+  CQNL: {
+    dark: 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40',
+    light: 'bg-sky-100 text-sky-800 ring-1 ring-sky-300',
+  },
+  Ebbe: {
+    dark: 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40',
+    light: 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300',
+  },
+  ESP32: {
+    dark: 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40',
+    light: 'bg-amber-100 text-amber-800 ring-1 ring-amber-300',
+  },
+  'C++': {
+    dark: 'bg-slate-600/30 text-slate-200 ring-1 ring-slate-500/40',
+    light: 'bg-slate-200 text-slate-700 ring-1 ring-slate-300',
+  },
+  Local: {
+    dark: 'bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-400/40',
+    light: 'bg-cyan-100 text-cyan-800 ring-1 ring-cyan-300',
+  },
+};
+
+function offsetToLineCol(text: string, offset: number): { line: number; col: number } {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  let line = 0;
+  let lastBreak = -1;
+  for (let i = 0; i < clamped; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      line += 1;
+      lastBreak = i;
+    }
+  }
+  return { line, col: clamped - lastBreak - 1 };
+}
+
 /**
  * Editable syntax-highlighted code editor with real-time error detection,
- * inline underline markers, bracket matching, line-number gutter, and
- * clickable diagnostics tray.
+ * inline underline markers, bracket matching, line-number gutter,
+ * clickable diagnostics tray, and C/C++17 + Qt<T> + CQNL/Ebbe IntelliSense.
  */
 export function CodeEditor({
   value,
@@ -67,6 +116,8 @@ export function CodeEditor({
   activeLine,
   externalDiagnostics = [],
   knownGlobals = [],
+  intellisense,
+  intellisenseSymbols = [],
   onRunShortcut,
   heightClass = 'min-h-[220px] flex-1',
   variant = 'adaptive',
@@ -76,14 +127,52 @@ export function CodeEditor({
   const gutterRef = useRef<HTMLDivElement>(null);
   const preRef = useRef<HTMLPreElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorWrapRef = useRef<HTMLDivElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement>(null);
   const [cursorIndex, setCursorIndex] = useState(0);
   const [showAllDiags, setShowAllDiags] = useState(false);
+  const [completion, setCompletion] = useState<CppCompletionResult | null>(null);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [scrollPos, setScrollPos] = useState({ top: 0, left: 0 });
+
+  const intellisenseEnabled = (intellisense ?? lang === 'cpp') && !readOnly;
+
+  useEffect(() => {
+    if (!intellisenseEnabled) {
+      setCompletion(null);
+      setSelectedIdx(0);
+    }
+  }, [intellisenseEnabled]);
+
+  useEffect(() => {
+    if (completion && activeOptionRef.current) {
+      activeOptionRef.current.scrollIntoView({ block: 'nearest' });
+    }
+  }, [selectedIdx, completion]);
 
   const lines = useMemo(() => value.split('\n'), [value]);
+
+  const cppAnalysis = useMemo(() => {
+    if (lang !== 'cpp') return null;
+    return analyzeCppSource(value);
+  }, [value, lang]);
 
   const analysis = useMemo(() => {
     if (lang === 'lisp' || lang === 'asm') {
       return analyzeSource(value, lang, knownGlobals);
+    }
+    if (cppAnalysis) {
+      const errorCount = cppAnalysis.diagnostics.filter((d) => d.severity === 'error').length;
+      const warningCount = cppAnalysis.diagnostics.filter((d) => d.severity === 'warning').length;
+      return {
+        diagnostics: cppAnalysis.diagnostics,
+        parenPairs: cppAnalysis.bracketPairs,
+        errorCount,
+        warningCount,
+        isValid: errorCount === 0,
+        compiledAsm: '',
+        lineMap: [],
+      };
     }
     return {
       diagnostics: [],
@@ -94,7 +183,7 @@ export function CodeEditor({
       compiledAsm: '',
       lineMap: [],
     };
-  }, [value, lang, knownGlobals]);
+  }, [value, lang, knownGlobals, cppAnalysis]);
 
   const allDiagnostics = useMemo(() => {
     if (externalDiagnostics.length === 0) return analysis.diagnostics;
@@ -122,7 +211,7 @@ export function CodeEditor({
   }, [allDiagnostics]);
 
   const matchedParen = useMemo(
-    () => (lang === 'lisp' ? findMatchingParen(analysis.parenPairs, cursorIndex) : null),
+    () => (lang === 'lisp' || lang === 'cpp' ? findMatchingParen(analysis.parenPairs, cursorIndex) : null),
     [lang, analysis.parenPairs, cursorIndex]
   );
 
@@ -136,6 +225,25 @@ export function CodeEditor({
       preRef.current.scrollTop = ta.scrollTop;
       preRef.current.scrollLeft = ta.scrollLeft;
     }
+    setScrollPos({ top: ta.scrollTop, left: ta.scrollLeft });
+  };
+
+  const applySelectedCompletion = (idx: number) => {
+    if (!completion || completion.items.length === 0) return;
+    const safeIdx = Math.max(0, Math.min(idx, completion.items.length - 1));
+    const item = completion.items[safeIdx];
+    const applied = applyCppCompletion(value, completion.replaceStart, completion.replaceEnd, item);
+    onChange(applied.nextSource);
+    setCompletion(null);
+    setSelectedIdx(0);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(applied.nextCursor, applied.nextCursor);
+      }
+      setCursorIndex(applied.nextCursor);
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -143,6 +251,37 @@ export function CodeEditor({
       e.preventDefault();
       onRunShortcut();
       return;
+    }
+    if (intellisenseEnabled && e.ctrlKey && e.code === 'Space') {
+      e.preventDefault();
+      const pos = e.currentTarget.selectionStart;
+      const result = getCppCompletions(value, pos, intellisenseSymbols, true);
+      setCompletion(result && result.items.length > 0 ? result : null);
+      setSelectedIdx(0);
+      return;
+    }
+    if (completion && completion.items.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedIdx((i) => (i + 1) % completion.items.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedIdx((i) => (i - 1 + completion.items.length) % completion.items.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        applySelectedCompletion(selectedIdx);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setCompletion(null);
+        setSelectedIdx(0);
+        return;
+      }
     }
     if (e.key === 'Tab' && !readOnly) {
       e.preventDefault();
@@ -187,6 +326,29 @@ export function CodeEditor({
       ? 'caret-sky-300'
       : 'caret-slate-900 dark:caret-sky-300';
 
+  const popupCoords = useMemo(() => {
+    if (!completion || completion.items.length === 0) return null;
+    const { line, col } = offsetToLineCol(value, completion.replaceStart);
+    const wrapWidth = editorWrapRef.current?.clientWidth ?? 640;
+    const wrapHeight = editorWrapRef.current?.clientHeight ?? 360;
+    const charWidth = 7.55;
+    const lineHeight = 24;
+    const popupWidth = Math.min(390, Math.max(260, wrapWidth - 20));
+    const estimatedPopupHeight = Math.min(264, completion.items.length * 36 + 52);
+
+    const rawLeft = 14 + col * charWidth - scrollPos.left;
+    const left = Math.max(8, Math.min(rawLeft, wrapWidth - popupWidth - 8));
+
+    const belowTop = 12 + (line + 1) * lineHeight - scrollPos.top + 4;
+    const aboveTop = 12 + line * lineHeight - scrollPos.top - estimatedPopupHeight - 4;
+    const top =
+      belowTop + estimatedPopupHeight > wrapHeight - 8 && aboveTop >= 8
+        ? aboveTop
+        : Math.max(8, Math.min(belowTop, wrapHeight - estimatedPopupHeight - 8));
+
+    return { left, top, width: popupWidth };
+  }, [completion, value, scrollPos]);
+
   // Render highlighted lines with optional matched-paren & wavy error underline overlays
   const renderHighlightedLine = (lineText: string, lineIdx: number) => {
     const ln = lineIdx + 1;
@@ -200,8 +362,12 @@ export function CodeEditor({
       const tokStartCol = colCursor;
       colCursor += tok.text.length;
 
-      // Highlight individual matched parentheses cleanly
-      if (isParenLine && tok.kind === 'punct' && (tok.text === '(' || tok.text === ')')) {
+      // Highlight individual matched parentheses / braces / brackets cleanly
+      const isMatchBracket =
+        lang === 'cpp'
+          ? tok.text.length === 1 && '(){}[]'.includes(tok.text)
+          : tok.text === '(' || tok.text === ')';
+      if (isParenLine && tok.kind === 'punct' && isMatchBracket) {
         const hitOpen = matchedParen.openLine === ln && matchedParen.openCol === tokStartCol;
         const hitClose = matchedParen.closeLine === ln && matchedParen.closeCol === tokStartCol;
         if (hitOpen || hitClose) {
@@ -245,6 +411,11 @@ export function CodeEditor({
     );
   };
 
+  const activeCompletionItem =
+    completion && completion.items.length > 0
+      ? completion.items[Math.min(selectedIdx, completion.items.length - 1)]
+      : null;
+
   return (
     <div className={`flex min-w-0 flex-col overflow-hidden ${heightClass} ${surfaceBg}`}>
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -284,7 +455,7 @@ export function CodeEditor({
         </div>
 
         {/* Synchronized highlight layer + transparent editable textarea */}
-        <div className="relative min-w-0 flex-1 overflow-hidden">
+        <div ref={editorWrapRef} className="relative min-w-0 flex-1 overflow-hidden">
           <pre
             ref={preRef}
             aria-hidden="true"
@@ -300,13 +471,31 @@ export function CodeEditor({
             value={value}
             readOnly={readOnly}
             onChange={(e) => {
-              onChange(e.target.value);
-              setCursorIndex(e.target.selectionStart);
+              const nextVal = e.target.value;
+              const nextPos = e.target.selectionStart;
+              onChange(nextVal);
+              setCursorIndex(nextPos);
+              if (intellisenseEnabled) {
+                const res = getCppCompletions(nextVal, nextPos, intellisenseSymbols, false);
+                setCompletion(res && res.items.length > 0 ? res : null);
+                setSelectedIdx(0);
+              }
             }}
-            onClick={(e) => setCursorIndex(e.currentTarget.selectionStart)}
+            onClick={(e) => {
+              setCursorIndex(e.currentTarget.selectionStart);
+              setCompletion(null);
+            }}
             onKeyUp={(e) => setCursorIndex(e.currentTarget.selectionStart)}
             onSelect={(e) => setCursorIndex(e.currentTarget.selectionStart)}
-            onScroll={syncScroll}
+            onBlur={() => {
+              window.setTimeout(() => setCompletion(null), 120);
+            }}
+            onScroll={(e) => {
+              syncScroll();
+              if (e.currentTarget.scrollTop !== scrollPos.top || e.currentTarget.scrollLeft !== scrollPos.left) {
+                setCompletion(null);
+              }
+            }}
             onKeyDown={handleKeyDown}
             wrap="off"
             spellCheck={false}
@@ -314,9 +503,101 @@ export function CodeEditor({
             autoComplete="off"
             autoCorrect="off"
             aria-label={ariaLabel}
+            aria-autocomplete={intellisenseEnabled ? 'list' : undefined}
+            aria-expanded={intellisenseEnabled ? Boolean(completion && completion.items.length > 0) : undefined}
             placeholder={placeholder}
             className={`relative z-10 h-full w-full resize-none overflow-auto whitespace-pre bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-6 text-transparent selection:bg-sky-500/30 focus:outline-none ${caretClass}`}
           />
+
+          {/* C/C++17 + Qt<T> + CQNL/Ebbe IntelliSense Popup */}
+          {intellisenseEnabled && completion && completion.items.length > 0 && popupCoords && (
+            <div
+              role="listbox"
+              aria-label="C/C++ IntelliSense completions"
+              style={{
+                left: `${popupCoords.left}px`,
+                top: `${popupCoords.top}px`,
+                width: `${popupCoords.width}px`,
+              }}
+              className={`absolute z-30 flex max-h-[264px] flex-col overflow-hidden rounded-lg border shadow-xl ${
+                variant === 'dark'
+                  ? 'border-slate-700/90 bg-[#0C1220] text-slate-100'
+                  : 'border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-[#0C1220] dark:text-slate-100'
+              }`}
+            >
+              <div
+                className={`flex items-center justify-between gap-2 border-b px-2.5 py-1 font-mono text-[10px] ${
+                  variant === 'dark'
+                    ? 'border-slate-800 bg-slate-950/90 text-slate-400'
+                    : 'border-slate-100 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/90 dark:text-slate-400'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1 font-semibold">
+                  <Sparkles className="h-3 w-3 text-sky-400" />
+                  <span>IntelliSense · {completion.trigger}</span>
+                </span>
+                <span className="tabular-nums">↑↓ · Enter/Tab · Esc</span>
+              </div>
+
+              <div className="max-h-[186px] overflow-y-auto py-1">
+                {completion.items.map((item, idx) => {
+                  const active = idx === Math.min(selectedIdx, completion.items.length - 1);
+                  const badgeStyle =
+                    variant === 'dark'
+                      ? COMPLETION_CATEGORY_STYLES[item.category].dark
+                      : COMPLETION_CATEGORY_STYLES[item.category].light;
+                  return (
+                    <button
+                      key={`${item.category}-${item.label}-${idx}`}
+                      ref={active ? activeOptionRef : null}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySelectedCompletion(idx);
+                      }}
+                      onMouseEnter={() => setSelectedIdx(idx)}
+                      className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
+                        active
+                          ? variant === 'dark'
+                            ? 'bg-sky-500/20 text-white'
+                            : 'bg-sky-50 text-sky-950 dark:bg-sky-500/20 dark:text-white'
+                          : variant === 'dark'
+                            ? 'text-slate-200 hover:bg-slate-800/60'
+                            : 'text-slate-800 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold leading-none ${badgeStyle}`}>
+                          {item.category}
+                        </span>
+                        <span className="truncate font-semibold">{item.label}</span>
+                      </span>
+                      <span className="shrink-0 text-[9.5px] opacity-60">{item.kind}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeCompletionItem && (
+                <div
+                  className={`border-t px-2.5 py-1.5 text-[10px] ${
+                    variant === 'dark'
+                      ? 'border-slate-800 bg-slate-950/90 text-slate-300'
+                      : 'border-slate-100 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950/90 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="truncate font-mono text-[10px] text-sky-600 dark:text-sky-300">
+                    {activeCompletionItem.signature}
+                  </div>
+                  <div className="line-clamp-2 leading-snug opacity-85">
+                    {activeCompletionItem.detail}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

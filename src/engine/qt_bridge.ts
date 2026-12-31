@@ -11,6 +11,11 @@
  *   - FB0 multimodal scratchpad: 384x384 conceptual surface mapped as 8x8 = 64 patches (1:1 WAVE_N)
  *   - NativeQt6Runtime role atoms (`AtomShell` inherits `Chrome + Surface + Tick`)
  *   - GOLD modals bound to `collapse_stable()` seal
+ *
+ * Host vs. target framing (explicit non-claims):
+ *   SIMULATED_HOST_MODEL — this TypeScript workstation bridge models Qt<T> /dev/fb0
+ *   deltas in the browser. It does NOT claim native Qt 6 binary parity, sky130 GDS/DRC
+ *   closure, or compiled Lean/lake proofs.
  */
 
 import {

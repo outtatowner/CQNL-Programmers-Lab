@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import {
   qtClassToT,
   projectWidgetValueToNf6,
@@ -9,30 +10,30 @@ import { QUADBIT_PLUS_T, QUADBIT_ZERO_F } from './hwa_cons';
 
 describe('Qt<T> typemap', () => {
   it('QDial is ratio', () => {
-    expect(qtClassToT('QDial')).toBe('ratio');
+    assert.equal(qtClassToT('QDial'), 'ratio');
   });
 
   it('QPushButton is event', () => {
-    expect(qtClassToT('QPushButton')).toBe('event');
+    assert.equal(qtClassToT('QPushButton'), 'event');
   });
 
   it('QLCDNumber projects int to nf6', () => {
     const p = projectWidgetValueToNf6('QLCDNumber', '4');
-    expect(p?.valueType).toBe('int');
-    expect(p?.value).toBe('4');
+    assert.equal(p?.valueType, 'int');
+    assert.equal(p?.value, '4');
   });
 
   it('bool false → ZERO_F', () => {
-    expect(tValueToQuadbit('bool', 'false')).toBe(QUADBIT_ZERO_F);
+    assert.equal(tValueToQuadbit('bool', 'false'), QUADBIT_ZERO_F);
   });
 
   it('bool true → PLUS_T', () => {
-    expect(tValueToQuadbit('bool', 'true')).toBe(QUADBIT_PLUS_T);
+    assert.equal(tValueToQuadbit('bool', 'true'), QUADBIT_PLUS_T);
   });
 
   it('chain QDial', () => {
     const c = qtWidgetTypeChain('QDial', '50');
-    expect(c.t).toBe('ratio');
-    expect(c.nf6?.valueType).toBe('int');
+    assert.equal(c.t, 'ratio');
+    assert.equal(c.nf6?.valueType, 'int');
   });
 });

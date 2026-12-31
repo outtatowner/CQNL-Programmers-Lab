@@ -1,6 +1,16 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, XCircle, Zap } from 'lucide-react';
 import {
+  BOUNDARY_PROBE_FIXTURES,
+  CQNL_EXPLICIT_NON_CLAIMS,
+  checkConsOrder,
+  exportDeterministicTraceJson,
+  informationLeq,
+  runDeterministicReplay,
+  stepReplayCursor,
+  type BoundaryFrameInput,
+} from '../engine/boundary_gate';
+import {
   HOLON_ATTESTATION_GATES,
   QCNL10_LYAP_DELTA,
   QCNL10_MAGIC,
@@ -39,9 +49,30 @@ export function CqnlSimulatorPanel() {
   const [steps, setSteps] = useState(3);
   const [midOp, setMidOp] = useState<'LYAP' | 'BAN3'>('LYAP');
   const [rawAdc, setRawAdc] = useState(2048);
+  const [replayFrames, setReplayFrames] = useState<BoundaryFrameInput[]>([
+    BOUNDARY_PROBE_FIXTURES.validAllow,
+    BOUNDARY_PROBE_FIXTURES.staleReplay,
+    BOUNDARY_PROBE_FIXTURES.invalidGateByte,
+    BOUNDARY_PROBE_FIXTURES.malformedMagic,
+    BOUNDARY_PROBE_FIXTURES.missingWitness,
+  ]);
+  const [replayCursor, setReplayCursor] = useState(5);
+  const [consFlipped, setConsFlipped] = useState(false);
 
   const qco = useMemo(() => buildAndRunQco(scalesInput, steps, midOp), [scalesInput, steps, midOp]);
   const hal = useMemo(() => simulateBaremetalOsmosis(rawAdc), [rawAdc]);
+  const replaySession = useMemo(() => {
+    const base = runDeterministicReplay(replayFrames);
+    return { ...base, cursor: Math.max(0, Math.min(base.history.length, replayCursor)) };
+  }, [replayFrames, replayCursor]);
+  const traceJson = useMemo(() => exportDeterministicTraceJson(replaySession), [replaySession]);
+  const consCheck = useMemo(
+    () =>
+      checkConsOrder(
+        consFlipped ? { car: 'LISP', cdr: '(. ASM ())' } : { car: 'ASM', cdr: '(. LISP ())' }
+      ),
+    [consFlipped]
+  );
 
   const dampedPct = Math.min(100, Math.max(0, (Math.abs(hal.dampedQ16) / QCNL10_UNITY) * 100));
   const sanctuaryPct = (QCNL10_SANCTUARY / QCNL10_UNITY) * 100;
@@ -422,6 +453,141 @@ export function CqnlSimulatorPanel() {
           </div>
         </section>
       </div>
+
+      {/* Boundary Gate A · Preorder Separation · Break-the-Invariant · Deterministic Replay */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0F141F]">
+        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-50">
+              Boundary Gate A · Preorder (⊑) · Fail-Closed Replay
+            </h2>
+            <p className="mt-0.5 font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+              Gate A (1→ALLOW, 0→DENY, else→DEFER) is strictly separate from ⊑ (bottom ⊑ provisional ⊑ sealed) and anti-commutative cons order.
+            </p>
+          </div>
+          <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:text-amber-200">
+            SIMULATED_HOST_MODEL
+          </span>
+        </div>
+
+        {/* One-Click Break-the-Invariant Triggers */}
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            Break Invariant
+          </span>
+          {(
+            [
+              { label: 'Q16 Overflow (1.0)', action: () => setScalesInput('0.5, 1.0') },
+              {
+                label: 'Gate A = 2 (DEFER)',
+                action: () => {
+                  const next = [...replayFrames, BOUNDARY_PROBE_FIXTURES.invalidGateByte];
+                  setReplayFrames(next);
+                  setReplayCursor(next.length);
+                },
+              },
+              {
+                label: 'Duplicate Replay',
+                action: () => {
+                  const next = [...replayFrames, BOUNDARY_PROBE_FIXTURES.staleReplay];
+                  setReplayFrames(next);
+                  setReplayCursor(next.length);
+                },
+              },
+              {
+                label: 'Missing Witness',
+                action: () => {
+                  const next = [...replayFrames, BOUNDARY_PROBE_FIXTURES.missingWitness];
+                  setReplayFrames(next);
+                  setReplayCursor(next.length);
+                },
+              },
+              {
+                label: 'Bad Magic (DENY)',
+                action: () => {
+                  const next = [...replayFrames, BOUNDARY_PROBE_FIXTURES.malformedMagic];
+                  setReplayFrames(next);
+                  setReplayCursor(next.length);
+                },
+              },
+              {
+                label: consFlipped ? 'Restore Cons Order' : 'Flip Cons Order',
+                action: () => setConsFlipped((v) => !v),
+              },
+            ] as const
+          ).map((btn) => (
+            <button
+              key={btn.label}
+              type="button"
+              onClick={btn.action}
+              className="rounded border border-rose-300/70 bg-rose-50 px-2 py-1 font-mono text-[10px] font-semibold text-rose-800 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/35 dark:text-rose-200"
+            >
+              {btn.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Cons + Scott Preorder Readout */}
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <div
+            className={`rounded border px-3 py-2 font-mono text-[10.5px] ${
+              consCheck.ok
+                ? 'border-emerald-300/70 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200'
+                : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/35 dark:text-rose-200'
+            }`}
+          >
+            <div className="font-bold">Cons Check: {consCheck.ok ? 'OK' : consCheck.invariantTripped}</div>
+            <div>{consCheck.reason}</div>
+          </div>
+          <div className="rounded border border-slate-200 bg-slate-50/70 px-3 py-2 font-mono text-[10.5px] text-slate-700 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-300">
+            <div className="font-bold">Scott Preorder (⊑)</div>
+            <div>
+              bottom ⊑ provisional ({String(informationLeq('bottom', 'provisional'))}) · provisional ⊑ sealed ({String(informationLeq('provisional', 'sealed'))}) · sealed ⊑ bottom ({String(informationLeq('sealed', 'bottom'))})
+            </div>
+          </div>
+        </div>
+
+        {/* Deterministic Forward / Backward Replay Stepper */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 font-mono text-[10.5px]">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setReplayCursor(stepReplayCursor(replaySession, -1).cursor)}
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+            >
+              ◀ Back
+            </button>
+            <button
+              type="button"
+              onClick={() => setReplayCursor(stepReplayCursor(replaySession, 1).cursor)}
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+            >
+              Forward ▶
+            </button>
+            <span className="text-slate-600 dark:text-slate-400">
+              cursor {replaySession.cursor}/{replaySession.history.length}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {CQNL_EXPLICIT_NON_CLAIMS.map((nc) => (
+              <span
+                key={nc.id}
+                title={nc.detail}
+                className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9.5px] text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-400"
+              >
+                {nc.status === 'HOST_SIMULATED' ? 'SIM' : 'NOT CLAIMED'}: {nc.label}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <pre
+          aria-label="Deterministic boundary replay trace export"
+          className="mt-2 max-h-40 overflow-auto rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[10px] leading-snug text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200"
+        >
+          {traceJson}
+        </pre>
+      </section>
     </div>
   );
 }

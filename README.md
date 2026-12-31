@@ -46,3 +46,18 @@ npx tsx --test src/engine/coauthor.test.ts
 Core module: `src/engine/coauthor.ts`  
 Types: extended in `src/engine/types.ts`  
 Persistence: `loadCoAuthorState` / `saveCoAuthorState` in `src/engine/storage.ts`
+
+## Boundary Contracts, Manifests & Explicit Non-Claims
+
+- **Gate A vs. preorder separation**: `src/engine/boundary_gate.ts` enforces the boundary byte contract (`1 → ALLOW`, `0 → DENY`, else `DEFER`) independently of the `⊑` Scott/information preorder (`bottom ⊑ provisional ⊑ sealed`) and anti-commutative cons checks (`(. ASM (. LISP ()))` vs. `(. LISP (. ASM ()))`).
+- **Zero-mutation fail-closed replay**: Any malformed frame, unknown `T` tag, missing/bottom witness, or stale/duplicate replay watermark returns `DENY`/`DEFER` with the exact same state object reference.
+- **Host / simulated framing & non-claims**: Studio 5D, `src/engine/qt_bridge.ts`, `src/engine/cqnl_vm_cornerstone.ts`, `src/engine/coauthor.ts`, and `cqnl_vm_esp32_shim/src/main.cpp` run as **`SIMULATED_HOST_MODEL`** previews. No **sky130 GDS/DRC tapeout closure**, **native Qt 6 binary parity**, or **compiled Lean/lake proof closure** is claimed.
+- **Parity & static indexes**:
+  - `public/llms.txt` — machine-readable repo index
+  - `public/doc/index.html` (`/doc/`) — no-JS documentation mirror
+  - `slice-manifest.json` — deduplicated fixture & shim manifest with test mapping
+  - `SHA256SUMS.txt` — locked SHA-256 checksums
+
+```bash
+npx tsx --test src/engine/boundary_gate.test.ts
+```

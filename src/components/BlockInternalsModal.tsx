@@ -54,9 +54,16 @@ import {
   VOXEL_PALETTE,
   type VoxelWorld,
 } from '../engine/voxel_world';
+import { HOLON_MORPH_SHAPES } from '../engine/holon_toolbox';
+import type { BlockFaceMode } from '../engine/block_morph';
+import {
+  getHolonAt,
+  type HolonMorphShape,
+} from '../engine/voxel_world';
 import type { IdeMc5dTab } from '../engine/ide_mc5d_map';
 import { Datastore6nfPanel } from './Datastore6nfPanel';
 import { HolonCrudPanel } from './HolonCrudPanel';
+import { paintBlockFrontFace } from './holonBlockVisuals';
 
 export interface BlockInternalsModalProps {
   exploded: ExplodedBlockCoord;
@@ -92,6 +99,13 @@ export interface BlockInternalsModalProps {
   onExplodeChildren?: () => void;
   childCount?: number;
   explodeLabel?: string;
+  onForceMorph?: (shape?: HolonMorphShape) => void;
+  onResetMorph?: () => void;
+  onPulseButton?: () => void;
+  liveWidget?: QtCanvasWidget;
+  atomSummary?: string;
+  isNewPlacement?: boolean;
+  onUpdateBlockSpec?: (input: { name: string; purpose: string; expr?: string }) => void;
 }
 
 export function BlockInternalsModal({
@@ -122,9 +136,32 @@ export function BlockInternalsModal({
   onExplodeChildren,
   childCount,
   explodeLabel,
+  onForceMorph,
+  onResetMorph,
+  onPulseButton,
+  liveWidget,
+  atomSummary,
+  isNewPlacement = false,
+  onUpdateBlockSpec,
 }: BlockInternalsModalProps) {
   const cls = classifyVoxelBlock(exploded.blockId);
   const meta = VOXEL_PALETTE[exploded.blockId] ?? VOXEL_PALETTE[1];
+  const holonMeta = getHolonAt(world, exploded.t, exploded.x, exploded.y, exploded.z);
+  const previewWidget =
+    liveWidget ??
+    widgets.find(
+      (w) =>
+        (holonMeta?.linkedWidgetId && w.id === holonMeta.linkedWidgetId) ||
+        (holonMeta?.linkedPartId && w.partId === holonMeta.linkedPartId) ||
+        (holonMeta?.linkedQtClass && w.qtClass === holonMeta.linkedQtClass)
+    ) ??
+    (exploded.blockId === 2 ? widgets[0] : undefined);
+  const isButtonWidget = Boolean(
+    previewWidget &&
+      (previewWidget.qtClass === 'QPushButton' ||
+        previewWidget.qtClass === 'QToolButton' ||
+        previewWidget.qtClass === 'QHardwareButton')
+  );
 
   const [lispDraft, setLispDraft] = useState(lispCode || '(emit (+ 20 22))');
   const [aiPrompt, setAiPrompt] = useState('');
@@ -137,12 +174,68 @@ export function BlockInternalsModal({
   const [newTag, setNewTag] = useState(`NODE_t${exploded.t}`);
   const [newLayer, setNewLayer] = useState(`L${exploded.t}`);
   const [newPayload, setNewPayload] = useState(`(${exploded.t},${exploded.x},${exploded.y},${exploded.z}) anchor`);
+  const [faceMode, setFaceMode] = useState<BlockFaceMode>('auto');
+  const [buttonPressed, setButtonPressed] = useState(false);
+  const [previewCanvas, setPreviewCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [specName, setSpecName] = useState(holonMeta?.holonName || meta.name);
+  const [specPurpose, setSpecPurpose] = useState(holonMeta?.purpose || '');
+  const [specExpr, setSpecExpr] = useState(holonMeta?.onChangeExpr || '');
+  const [specSaved, setSpecSaved] = useState(false);
 
   useEffect(() => {
     setLispDraft(lispCode || '(emit (+ 20 22))');
     setAiMsg(null);
     setVmRunResult(null);
-  }, [exploded.blockId, exploded.t, exploded.x, exploded.y, exploded.z, lispCode]);
+    setFaceMode('auto');
+    setButtonPressed(false);
+    setSpecName(holonMeta?.holonName || meta.name);
+    setSpecPurpose(holonMeta?.purpose || '');
+    setSpecExpr(holonMeta?.onChangeExpr || '');
+    setSpecSaved(false);
+  }, [
+    exploded.blockId,
+    exploded.t,
+    exploded.x,
+    exploded.y,
+    exploded.z,
+    lispCode,
+    holonMeta?.holonName,
+    holonMeta?.purpose,
+    holonMeta?.onChangeExpr,
+    meta.name,
+  ]);
+
+  useEffect(() => {
+    if (!previewCanvas) return;
+    paintBlockFrontFace(previewCanvas, {
+      blockId: exploded.blockId,
+      holon: holonMeta,
+      linkedWidget: previewWidget,
+      faceMode,
+      epochT: exploded.t,
+      coordTag: `${exploded.t}:${exploded.x}:${exploded.y}:${exploded.z}`,
+      lispSnippet: lispDraft.split('\n').find((l) => l.trim().length > 0) || '()',
+      asmSnippet: asmCode.split('\n').find((l) => l.trim().length > 0) || 'LOADN',
+      atomSummary,
+      appName,
+      buttonPressed,
+    });
+  }, [
+    previewCanvas,
+    exploded.blockId,
+    exploded.t,
+    exploded.x,
+    exploded.y,
+    exploded.z,
+    holonMeta,
+    previewWidget,
+    faceMode,
+    lispDraft,
+    asmCode,
+    atomSummary,
+    appName,
+    buttonPressed,
+  ]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -375,8 +468,197 @@ export function BlockInternalsModal({
           </div>
         </header>
 
-        {/* Modal Body — Type-Specific Working Internals */}
+        {/* Modal Body — Spec Strip + Live Front-Face Preview + Type-Specific Working Internals */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+          {onUpdateBlockSpec && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onUpdateBlockSpec({
+                  name: specName.trim() || meta.name,
+                  purpose: specPurpose.trim(),
+                  expr: specExpr.trim() || undefined,
+                });
+                setSpecSaved(true);
+                window.setTimeout(() => setSpecSaved(false), 1600);
+              }}
+              className={`mb-3 rounded-lg border p-2.5 ${
+                isNewPlacement
+                  ? 'border-emerald-500/80 bg-emerald-50/70 ring-2 ring-emerald-400/40 dark:border-emerald-500/70 dark:bg-emerald-950/25 dark:ring-emerald-500/30'
+                  : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0F141F]'
+              }`}
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[10.5px] font-bold uppercase tracking-wide text-slate-900 dark:text-slate-100">
+                    Spec This Block
+                  </span>
+                  {isNewPlacement && (
+                    <span className="rounded bg-emerald-600 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white">
+                      New
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono text-[9.5px] text-slate-500 dark:text-slate-400">
+                  ({exploded.t},{exploded.x},{exploded.y},{exploded.z}) · {meta.name}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-12">
+                <input
+                  type="text"
+                  aria-label="Block name or label"
+                  placeholder="Name / Label (e.g. TempDial)"
+                  value={specName}
+                  onChange={(e) => setSpecName(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-sky-500 focus:outline-none sm:col-span-3 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                />
+                <input
+                  type="text"
+                  aria-label="Block purpose or spec"
+                  placeholder="Purpose / behavior spec..."
+                  value={specPurpose}
+                  onChange={(e) => setSpecPurpose(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-sky-500 focus:outline-none sm:col-span-5 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                />
+                <input
+                  type="text"
+                  aria-label="Block Lisp expression"
+                  placeholder="Optional () expr"
+                  value={specExpr}
+                  onChange={(e) => setSpecExpr(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 focus:border-sky-500 focus:outline-none sm:col-span-2 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1 rounded bg-sky-600 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-white hover:bg-sky-700 sm:col-span-2"
+                >
+                  {specSaved ? <Check className="h-3 w-3" /> : <Sparkles className="h-3 w-3" />}
+                  <span>{specSaved ? 'Saved' : 'Save Spec'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Larger Live Front-Face Preview & Force Morph 3D Controls */}
+          <section className="mb-3 flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-[#0F141F]">
+            <div className="relative mx-auto shrink-0 sm:mx-0">
+              <canvas
+                ref={setPreviewCanvas}
+                width={512}
+                height={512}
+                aria-label={`Front face preview for ${holonMeta?.holonName || meta.name}`}
+                onClick={() => {
+                  if (isButtonWidget || faceMode === 'widget_live') {
+                    setButtonPressed(true);
+                    window.setTimeout(() => setButtonPressed(false), 180);
+                    onPulseButton?.();
+                  }
+                }}
+                className={`h-[196px] w-[196px] rounded-md border border-slate-300 bg-slate-950 shadow-md sm:h-[212px] sm:w-[212px] dark:border-slate-700 ${
+                  isButtonWidget || faceMode === 'widget_live' ? 'cursor-pointer active:scale-[0.98]' : ''
+                }`}
+              />
+              {isButtonWidget && (
+                <span className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-slate-950/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-sky-300">
+                  Click preview to press
+                </span>
+              )}
+            </div>
+
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                    3D Front-Face Preview
+                  </h3>
+                  <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                    {holonMeta
+                      ? `Active morph: ${holonMeta.morphShape} · ${holonMeta.group}`
+                      : `Plain ${meta.name} cube — force morph to project live face in 3D`}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {onForceMorph && (
+                    <button
+                      type="button"
+                      onClick={() => onForceMorph()}
+                      className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>{holonMeta ? 'Re-Morph 3D' : 'Force Morph 3D'}</span>
+                    </button>
+                  )}
+                  {onResetMorph && holonMeta && (
+                    <button
+                      type="button"
+                      onClick={onResetMorph}
+                      className="rounded border border-amber-400/60 bg-amber-50 px-2 py-1 font-mono text-[10.5px] font-semibold text-amber-900 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-200"
+                    >
+                      Reset to Cube
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Face Mode Switcher */}
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="mr-1 font-mono text-[9.5px] font-semibold uppercase tracking-wide text-slate-400">
+                  Face
+                </span>
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'code_sexpr', label: 'Code ()' },
+                    { id: 'widget_live', label: 'Qt<T>' },
+                    { id: 'sensor_live', label: 'Sensor' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setFaceMode(m.id)}
+                    className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                      faceMode === m.id
+                        ? 'border-sky-500 bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* 9-Shape Morph Picker */}
+              {onForceMorph && (
+                <div className="flex flex-col gap-1">
+                  <span className="font-mono text-[9.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    3D Geometry Shape
+                  </span>
+                  <div className="grid grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-9">
+                    {HOLON_MORPH_SHAPES.map((sh) => {
+                      const active = holonMeta?.morphShape === sh.id;
+                      return (
+                        <button
+                          key={sh.id}
+                          type="button"
+                          onClick={() => onForceMorph(sh.id)}
+                          title={sh.description}
+                          className={`rounded border px-1.5 py-1 font-mono text-[9.5px] font-semibold transition-colors ${
+                            active
+                              ? 'border-sky-500 bg-sky-50 text-sky-900 dark:bg-sky-500/20 dark:text-sky-200'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-sky-400 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300'
+                          }`}
+                        >
+                          {sh.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
           {/* 1. ORIGIN () / HWA[] — Actionable Programmer Inspector */}
           {cls.modalKind === 'origin' && (
             <div className="flex flex-col gap-3">

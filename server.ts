@@ -368,6 +368,15 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(process.cwd(), 'dist');
 
+  app.use('/downloads', (req, res, next) => {
+    if (req.path.endsWith('.tar.gz')) {
+      const safeName = path.basename(req.path);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+      res.setHeader('Content-Type', 'application/gzip');
+    }
+    next();
+  });
+
   if (isProd && fs.existsSync(distDir)) {
     app.use(express.static(distDir));
     app.get(/^(?!\/api).*/, (_req, res) => {

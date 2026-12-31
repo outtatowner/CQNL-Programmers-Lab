@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CQNL Concept Lab — No-JS Documentation Index</title>
+    <style>
+      body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 780px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #0f172a; background: #f8fafc; }
+      h1, h2 { border-bottom: 1px solid #cbd5e1; padding-bottom: 0.25rem; }
+      code, pre { background: #e2e8f0; padding: 0.1rem 0.3rem; border-radius: 4px; }
+      pre { padding: 0.75rem; overflow-x: auto; }
+      table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.9rem; }
+      th, td { border: 1px solid #cbd5e1; padding: 0.4rem 0.6rem; text-align: left; }
+      th { background: #e2e8f0; }
+      .warn { background: #fef3c7; border: 1px solid #f59e0b; padding: 0.6rem 0.8rem; border-radius: 4px; }
+    </style>
+  </head>
+  <body>
+    <h1>CQNL Concept Lab — Documentation Index (No-JS)</h1>
+    <p>Static documentation mirror for environments without JavaScript. Interactive workspace lives at <a href="/"><code>/</code></a>.</p>
+
+    <div class="warn">
+      <strong>Execution Domain: SIMULATED_HOST_MODEL</strong><br />
+      Explicit non-claims: <strong>No sky130 GDS/DRC tapeout closure</strong> · <strong>No native Qt 6 binary parity</strong> · <strong>Lean/lake NOT RUN</strong>.
+      <code>cqnl_vm_esp32_shim</code> runs two peers in-process in RAM until wired to hardware transport.
+    </div>
+
+    <h2>Verification Commands</h2>
+    <pre>npm install
+npx tsx --test src/engine/*.test.ts
+npx tsx --test src/engine/boundary_gate.test.ts
+npm run build</pre>
+
+    <h2>Boundary Contracts</h2>
+    <table>
+      <thead><tr><th>Contract</th><th>Rule</th><th>Fail-Closed Guarantee</th></tr></thead>
+      <tbody>
+        <tr><td>Gate A Byte</td><td><code>1 → ALLOW</code>, <code>0 → DENY</code>, else <code>DEFER</code></td><td>Strict domain check, never conflated with <code>⊑</code></td></tr>
+        <tr><td>Scott Preorder (<code>⊑</code>)</td><td><code>bottom ⊑ provisional ⊑ sealed</code></td><td>Epistemic completeness only, never grants permission</td></tr>
+        <tr><td>Cons Order</td><td><code>(. ASM (. LISP ())) ≠ (. LISP (. ASM ()))</code></td><td>Anti-commutative orientation check</td></tr>
+        <tr><td>Replay &amp; Frame</td><td>Magic <code>0xC0 0x4E</code>, <code>T ∈ [0..7]</code>, monotonic <code>seqId</code></td><td>Zero-mutation reference equality on <code>DENY</code> / <code>DEFER</code></td></tr>
+      </tbody>
+    </table>
+
+    <h2>Static Artifacts &amp; Indexes</h2>
+    <ul>
+      <li><a href="/"><code>/</code></a> — Studio 5D interactive workspace</li>
+      <li><a href="/llms.txt"><code>/llms.txt</code></a> — Concise agent/LLM index</li>
+      <li><code>slice-manifest.json</code> — Deduplicated SHA-256 manifest mapped to deterministic tests</li>
+      <li><code>SHA256SUMS.txt</code> — Locked checksums for fixtures, docs, and static indexes</li>
+      <li><code>README.md</code>, <code>COAUTHOR.md</code>, <code>CORNERSTONE_5D.md</code>, <code>STUDENT_SELF.md</code></li>
+    </ul>
+  </body>
+</html>

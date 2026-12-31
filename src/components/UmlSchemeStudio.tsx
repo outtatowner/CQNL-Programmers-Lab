@@ -1,6 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
   CheckCircle2,
   Code2,
@@ -8,14 +11,19 @@ import {
   Cpu,
   GitBranch,
   Layers,
+  LayoutGrid,
   Link2,
+  Loader2,
   Plus,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { Esp32BoardConfig } from '../engine/esp32s3';
+import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import { normalizeAiAppBundle } from '../engine/mc5d_block_modal';
 import {
   compileUmlToScheme,
   createUmlPreset,
@@ -23,11 +31,21 @@ import {
   materializeUmlToStudio5d,
   parseUmlTextDsl,
   type MaterializedUmlBundle,
+  type UmlAttribute,
   type UmlClassNode,
   type UmlModel,
+  type UmlOperation,
   type UmlPresetId,
+  type UmlRelationKind,
   type UmlStereotype,
 } from '../engine/uml_to_scheme';
+import {
+  aggregateUmlUserStories,
+  applyEnrichedBundleToMaterialized,
+  buildUserStoryLlmPrompt,
+  synthesizeFallbackFromStories,
+  type UmlUserStoryAnnotation,
+} from '../engine/uml_user_stories';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
 
 interface UmlSchemeStudioProps {
@@ -35,6 +53,7 @@ interface UmlSchemeStudioProps {
   model: UmlModel;
   onChangeModel: (next: UmlModel) => void;
   onMaterializeToStudio: (bundle: MaterializedUmlBundle, targetView: 'studio' | 'epoc' | 'wysiwyg') => void;
+  onBackToStudio?: () => void;
 }
 
 type CodeViewTab = 'r5rs' | 'cqnl' | 'asm' | 'epoc_cpp' | 'perl5005';
@@ -68,21 +87,42 @@ const STEREO_ACCENT: Record<UmlStereotype, string> = {
 const CARD_W = 238;
 const CARD_H = 164;
 
+const RELATION_KINDS: UmlRelationKind[] = [
+  'message',
+  'inheritance',
+  'composition',
+  'association',
+  'dependency',
+];
+
 export function UmlSchemeStudio({
   config,
   model,
   onChangeModel,
   onMaterializeToStudio,
+  onBackToStudio,
 }: UmlSchemeStudioProps) {
   const [selectedClassId, setSelectedClassId] = useState<string | null>(
     () => model.classes[0]?.id ?? null
   );
+  const [selectedRelId, setSelectedRelId] = useState<string | null>(null);
+  const [linkMode, setLinkMode] = useState(false);
+  const [linkSourceId, setLinkSourceId] = useState<string | null>(null);
+  const [editingClassId, setEditingClassId] = useState<string | null>(null);
   const [editorMode, setEditorMode] = useState<'diagram' | 'dsl'>('diagram');
   const [dslDraft, setDslDraft] = useState<string>(() => exportUmlToTextDsl(model));
   const [dslErrors, setDslErrors] = useState<string[]>([]);
   const [codeTab, setCodeTab] = useState<CodeViewTab>('r5rs');
   const [copied, setCopied] = useState(false);
-  const [materializedNotice, setMaterializedNotice] = useState<string | null>(null);
+  const [materializedNotice, setMaterializedNotice] = useState<{
+    tone: 'ok' | 'fallback';
+    text: string;
+  } | null>(null);
+  const [isMaterializing, setIsMaterializing] = useState(false);
+  const [useLlmEnrichment, setUseLlmEnrichment] = useState(true);
+  const [newStoryText, setNewStoryText] = useState('');
+  const [newStoryActor, setNewStoryActor] = useState('');
+  const [newStoryTarget, setNewStoryTarget] = useState('');
 
   const dragRef = useRef<{
     id: string;
@@ -93,12 +133,51 @@ export function UmlSchemeStudio({
   } | null>(null);
 
   const compiled = useMemo(() => compileUmlToScheme(model, config), [model, config]);
+  const userStories = useMemo(() => model.userStories ?? [], [model.userStories]);
+  const aggregatedStories = useMemo(
+    () => aggregateUmlUserStories(userStories),
+    [userStories]
+  );
   const selectedClass = model.classes.find((c) => c.id === selectedClassId) ?? model.classes[0] ?? null;
+  const selectedRel = model.relations.find((r) => r.id === selectedRelId) ?? null;
 
   const commitModel = (next: UmlModel) => {
     onChangeModel(next);
     setDslDraft(exportUmlToTextDsl(next));
     setDslErrors([]);
+  };
+
+  const handleAddStory = () => {
+    const text = newStoryText.trim();
+    if (!text) return;
+    const isRel = newStoryTarget.startsWith('rel:');
+    const nextStory: UmlUserStoryAnnotation = {
+      id: `story_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`,
+      text,
+      ...(newStoryActor.trim() ? { actor: newStoryActor.trim() } : {}),
+      ...(newStoryTarget && !isRel ? { targetClassId: newStoryTarget } : {}),
+      ...(isRel ? { targetRelationId: newStoryTarget.slice(4) } : {}),
+    };
+    commitModel({
+      ...model,
+      userStories: [...userStories, nextStory],
+    });
+    setNewStoryText('');
+    setNewStoryActor('');
+  };
+
+  const handleUpdateStory = (storyId: string, patch: Partial<UmlUserStoryAnnotation>) => {
+    commitModel({
+      ...model,
+      userStories: userStories.map((s) => (s.id === storyId ? { ...s, ...patch } : s)),
+    });
+  };
+
+  const handleDeleteStory = (storyId: string) => {
+    commitModel({
+      ...model,
+      userStories: userStories.filter((s) => s.id !== storyId),
+    });
   };
 
   const handleLoadPreset = (preset: UmlPresetId) => {
@@ -139,25 +218,6 @@ export function UmlSchemeStudio({
     setSelectedClassId(newCls.id);
   };
 
-  const handleAddRelation = () => {
-    if (model.classes.length < 2) return;
-    const from = selectedClass ?? model.classes[0];
-    const others = model.classes.filter((c) => c.id !== from.id);
-    const existingTargets = new Set(
-      model.relations.filter((r) => r.fromId === from.id).map((r) => r.toId)
-    );
-    const target = others.find((c) => !existingTargets.has(c.id)) ?? others[0];
-    if (!target) return;
-    const nextRel = {
-      id: `rel_${Date.now().toString(36).slice(-4)}`,
-      fromId: from.id,
-      toId: target.id,
-      kind: 'message' as const,
-      label: `<<44:16:4>> ${from.operations[0]?.name ?? 'sync'}()`,
-    };
-    commitModel({ ...model, relations: [...model.relations, nextRel] });
-  };
-
   const handleUpdateClass = (classId: string, patch: Partial<UmlClassNode>) => {
     commitModel({
       ...model,
@@ -166,7 +226,6 @@ export function UmlSchemeStudio({
   };
 
   const handleDeleteClass = (classId: string) => {
-    if (model.classes.length <= 1) return;
     const nextClasses = model.classes.filter((c) => c.id !== classId);
     const nextRelations = model.relations.filter(
       (r) => r.fromId !== classId && r.toId !== classId
@@ -184,9 +243,96 @@ export function UmlSchemeStudio({
     }
   };
 
+  const handleAutoLayout = () => {
+    const nextClasses = model.classes.map((c, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      return {
+        ...c,
+        x: 24 + col * 292,
+        y: 26 + row * 204,
+      };
+    });
+    commitModel({ ...model, classes: nextClasses });
+  };
+
+  const handleUpdateRelation = (
+    relId: string,
+    patch: Partial<{ kind: UmlRelationKind; label: string }>
+  ) => {
+    commitModel({
+      ...model,
+      relations: model.relations.map((r) => (r.id === relId ? { ...r, ...patch } : r)),
+    });
+  };
+
+  const handleDeleteRelation = (relId: string) => {
+    commitModel({
+      ...model,
+      relations: model.relations.filter((r) => r.id !== relId),
+    });
+    if (selectedRelId === relId) setSelectedRelId(null);
+  };
+
+  const handleAddAttribute = (cls: UmlClassNode) => {
+    const idx = cls.attributes.length + 1;
+    const nextAttr: UmlAttribute = {
+      visibility: '+',
+      name: `val${idx}`,
+      type: 'int16',
+      initialValue: '0',
+    };
+    handleUpdateClass(cls.id, { attributes: [...cls.attributes, nextAttr] });
+  };
+
+  const handleAddOperation = (cls: UmlClassNode) => {
+    const idx = cls.operations.length + 1;
+    const refAttr = cls.attributes[0]?.name || '0';
+    const nextOp: UmlOperation = {
+      visibility: '+',
+      name: `op${idx}`,
+      params: '',
+      returnType: 'int32',
+      schemeExpr: `(+ ${refAttr} 1)`,
+    };
+    handleUpdateClass(cls.id, { operations: [...cls.operations, nextOp] });
+  };
+
+  const handleAddInvariant = (cls: UmlClassNode) => {
+    const refAttr = cls.attributes[0]?.name || '0';
+    handleUpdateClass(cls.id, {
+      invariants: [...cls.invariants, `(>= ${refAttr} 0)`],
+    });
+  };
+
   const handlePointerDownCard = (e: React.PointerEvent, cls: UmlClassNode) => {
     e.stopPropagation();
+    if (editingClassId === cls.id) return;
+    if (linkMode) {
+      if (!linkSourceId) {
+        setLinkSourceId(cls.id);
+        setSelectedClassId(cls.id);
+        setSelectedRelId(null);
+        return;
+      }
+      if (linkSourceId !== cls.id) {
+        const fromCls = model.classes.find((c) => c.id === linkSourceId);
+        const nextRel = {
+          id: `rel_${Date.now().toString(36).slice(-4)}`,
+          fromId: linkSourceId,
+          toId: cls.id,
+          kind: 'message' as UmlRelationKind,
+          label: `<<44:16:4>> ${fromCls?.operations[0]?.name ?? 'sync'}()`,
+        };
+        commitModel({ ...model, relations: [...model.relations, nextRel] });
+        setSelectedRelId(nextRel.id);
+      }
+      setLinkSourceId(null);
+      setLinkMode(false);
+      return;
+    }
     setSelectedClassId(cls.id);
+    setSelectedRelId(null);
     dragRef.current = {
       id: cls.id,
       startX: e.clientX,
@@ -216,14 +362,65 @@ export function UmlSchemeStudio({
     dragRef.current = null;
   };
 
-  const handleMaterialize = (targetView: 'studio' | 'epoc' | 'wysiwyg') => {
-    const bundle = materializeUmlToStudio5d(model, config);
-    onMaterializeToStudio(bundle, targetView);
-    setMaterializedNotice(
-      `Materialized ${Math.min(4, model.classes.length)} UML specialists into ${
-        targetView === 'studio' ? 'Studio 5D' : targetView === 'epoc' ? 'EPOC Planet' : 'Qt<T> Static UI'
-      }`
-    );
+  const handleMaterialize = async (targetView: 'studio' | 'epoc' | 'wysiwyg') => {
+    if (isMaterializing) return;
+    const base = materializeUmlToStudio5d(model, config);
+    const viewLabel =
+      targetView === 'studio'
+        ? 'Studio 5D'
+        : targetView === 'epoc'
+          ? 'EPOC Planet'
+          : 'Qt<T> Static UI';
+
+    if (userStories.length === 0 || !useLlmEnrichment) {
+      const finalBundle =
+        userStories.length > 0
+          ? synthesizeFallbackFromStories(model, base, aggregatedStories, config)
+          : base;
+      onMaterializeToStudio(finalBundle, targetView);
+      setMaterializedNotice({
+        tone: userStories.length > 0 ? 'fallback' : 'ok',
+        text:
+          userStories.length > 0
+            ? `Materialized ${Math.min(4, model.classes.length)} UML specialists + ${userStories.length} user stor${userStories.length === 1 ? 'y' : 'ies'} into ${viewLabel} (deterministic datum/factum/qualia synthesis)`
+            : `Materialized ${Math.min(4, model.classes.length)} UML specialists into ${viewLabel}`,
+      });
+      return;
+    }
+
+    setIsMaterializing(true);
+    try {
+      const prompt = buildUserStoryLlmPrompt(model, userStories, aggregatedStories);
+      const resp = await requestMc5dAiAssist('idea', prompt, {
+        appName: model.name,
+        chip: config.chip,
+        profile: config.profile,
+        currentLisp: base.lispCode,
+      });
+      const normalized = normalizeAiAppBundle(resp.data, config.profile);
+      const enriched = applyEnrichedBundleToMaterialized(
+        base,
+        normalized,
+        aggregatedStories,
+        'llm',
+        resp.model
+      );
+      onMaterializeToStudio(enriched, targetView);
+      setMaterializedNotice({
+        tone: 'ok',
+        text: `LLM-enriched via ${resp.model} using ${userStories.length} stor${userStories.length === 1 ? 'y' : 'ies'} (${aggregatedStories.datum.length} datum · ${aggregatedStories.factum.length} factum · ${aggregatedStories.qualia.length} qualia) → ${viewLabel}`,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'LLM unreachable';
+      const fallbackBundle = synthesizeFallbackFromStories(model, base, aggregatedStories, config);
+      onMaterializeToStudio(fallbackBundle, targetView);
+      setMaterializedNotice({
+        tone: 'fallback',
+        text: `Deterministic fallback used (LLM offline: ${reason.slice(0, 72)}) — materialized ${fallbackBundle.widgets.length} widgets, ${fallbackBundle.handlers?.length ?? 0} handlers, ${fallbackBundle.atoms6nf?.length ?? 0} 6NF atoms → ${viewLabel}`,
+      });
+    } finally {
+      setIsMaterializing(false);
+    }
   };
 
   const activeCodeText =
@@ -264,6 +461,16 @@ export function UmlSchemeStudio({
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-[#0F141F]">
         <div className="flex flex-wrap items-center gap-2">
+          {onBackToStudio && (
+            <button
+              type="button"
+              onClick={onBackToStudio}
+              className="inline-flex items-center gap-1 rounded-md border border-sky-500/50 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-900 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Studio 5D TOOL</span>
+            </button>
+          )}
           <div className="flex items-center gap-1.5">
             <GitBranch className="h-4 w-4 text-sky-600 dark:text-sky-400" />
             <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
@@ -274,6 +481,7 @@ export function UmlSchemeStudio({
           <div className="flex flex-wrap items-center gap-1">
             {(
               [
+                { id: 'empty', label: 'Empty ()' },
                 { id: 'sat_net', label: 'Quorum Mesh Link' },
                 { id: 'eclipse_scheme', label: 'Scheme AST Model' },
                 { id: 'reactor_fsm', label: 'Thermal FSM' },
@@ -335,17 +543,41 @@ export function UmlSchemeStudio({
 
           <button
             type="button"
-            onClick={handleAddRelation}
-            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+            onClick={() => {
+              if (linkMode) {
+                setLinkMode(false);
+                setLinkSourceId(null);
+              } else {
+                setLinkMode(true);
+                setLinkSourceId(null);
+              }
+            }}
+            disabled={model.classes.length < 2}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+              linkMode
+                ? 'border-amber-500 bg-amber-500 text-slate-950'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
           >
             <Link2 className="h-3 w-3" />
-            <span>Link</span>
+            <span>{linkMode ? (linkSourceId ? 'Pick Target…' : 'Pick Source…') : 'Draw Link'}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => handleMaterialize('epoc')}
-            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
+            onClick={handleAutoLayout}
+            disabled={model.classes.length === 0}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <LayoutGrid className="h-3 w-3" />
+            <span>Auto-Layout</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleMaterialize('epoc')}
+            disabled={model.classes.length === 0 || isMaterializing}
+            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
           >
             <Cpu className="h-3 w-3" />
             <span>→ EPOC</span>
@@ -353,26 +585,41 @@ export function UmlSchemeStudio({
 
           <button
             type="button"
-            onClick={() => handleMaterialize('studio')}
-            className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+            onClick={() => void handleMaterialize('studio')}
+            disabled={(model.classes.length === 0 && userStories.length === 0) || isMaterializing}
+            className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Materialize → Studio 5D</span>
+            {isMaterializing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>{isMaterializing ? 'Materializing…' : 'Materialize → Studio 5D'}</span>
             <ArrowRight className="h-3 w-3" />
           </button>
         </div>
       </div>
 
       {materializedNotice && (
-        <div className="flex items-center justify-between rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-mono text-[11px] text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200">
+        <div
+          className={`flex items-center justify-between rounded-md border px-3 py-1.5 font-mono text-[11px] ${
+            materializedNotice.tone === 'fallback'
+              ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200'
+              : 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200'
+          }`}
+        >
           <span className="inline-flex items-center gap-1.5">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            {materializedNotice}
+            {materializedNotice.tone === 'fallback' ? (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{materializedNotice.text}</span>
           </span>
           <button
             type="button"
             onClick={() => setMaterializedNotice(null)}
-            className="text-[10px] underline"
+            className="ml-2 shrink-0 text-[10px] underline"
           >
             Dismiss
           </button>
@@ -422,6 +669,33 @@ export function UmlSchemeStudio({
                 backgroundSize: '18px 18px',
               }}
             >
+              {model.classes.length === 0 ? (
+                <div className="flex h-[420px] flex-col items-center justify-center gap-3 text-center">
+                  <div className="font-mono text-sm font-bold text-slate-700 dark:text-slate-200">
+                    () Empty UML Model
+                  </div>
+                  <p className="max-w-sm text-xs text-slate-500 dark:text-slate-400">
+                    Start clean with zero preloaded classes or relations. Add a class or load an example preset above.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAddClass}
+                      className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Add Class</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleLoadPreset('sat_net')}
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      Load Quorum Mesh Link
+                    </button>
+                  </div>
+                </div>
+              ) : (
               <div className="relative h-[420px] min-w-[590px]">
                 {/* SVG UML Relationship Connectors */}
                 <svg
@@ -529,10 +803,10 @@ export function UmlSchemeStudio({
                   })}
                 </svg>
 
-                {/* Unoccluded UML Relation Label Layer (always legible above cards) */}
+                {/* Unoccluded UML Relation Label Layer (clickable to edit/delete relation) */}
                 <svg
                   className="pointer-events-none absolute inset-0 z-30 h-full w-full"
-                  aria-hidden="true"
+                  aria-label="UML relationship labels"
                 >
                   {model.relations.map((rel) => {
                     const from = model.classes.find((c) => c.id === rel.fromId);
@@ -553,20 +827,28 @@ export function UmlSchemeStudio({
                     const my = isHoriz ? (sy + ey) / 2 - 14 : (sy + ey) / 2;
                     const text = rel.label.slice(0, 22);
                     const pillW = Math.min(138, Math.max(66, Math.round(text.length * 6.2) + 14));
+                    const isRelSel = selectedRelId === rel.id;
 
                     return (
-                      <g key={`lbl_${rel.id}`}>
+                      <g
+                        key={`lbl_${rel.id}`}
+                        className="pointer-events-auto cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedRelId(rel.id);
+                        }}
+                      >
                         <rect
                           x={mx - pillW / 2}
                           y={my - 9}
                           width={pillW}
                           height={18}
                           rx={4}
-                          fill="#0f172a"
-                          fillOpacity={0.92}
-                          stroke="#38bdf8"
-                          strokeOpacity={0.35}
-                          strokeWidth={0.75}
+                          fill={isRelSel ? '#0284c7' : '#0f172a'}
+                          fillOpacity={0.95}
+                          stroke={isRelSel ? '#f8fafc' : '#38bdf8'}
+                          strokeOpacity={isRelSel ? 0.95 : 0.45}
+                          strokeWidth={isRelSel ? 1.4 : 0.75}
                         />
                         <text
                           x={mx}
@@ -574,7 +856,7 @@ export function UmlSchemeStudio({
                           textAnchor="middle"
                           fontSize="9.2"
                           fontFamily="monospace"
-                          fill="#e0f2fe"
+                          fill="#f0f9ff"
                         >
                           {text}
                         </text>
@@ -598,23 +880,50 @@ export function UmlSchemeStudio({
                         top: cls.y,
                         width: CARD_W,
                       }}
-                      className={`absolute cursor-grab select-none overflow-hidden rounded-md border bg-white shadow-sm transition-shadow active:cursor-grabbing dark:bg-[#0E1523] ${
-                        isSel
-                          ? 'z-20 border-sky-500 ring-2 ring-sky-400/50'
-                          : 'z-10 border-slate-300 hover:border-sky-400 dark:border-slate-700'
+                      className={`absolute select-none overflow-hidden rounded-md border bg-white shadow-sm transition-shadow dark:bg-[#0E1523] ${
+                        linkMode
+                          ? linkSourceId === cls.id
+                            ? 'z-20 cursor-crosshair border-amber-500 ring-2 ring-amber-400/70'
+                            : 'z-10 cursor-crosshair border-sky-400 hover:border-amber-500'
+                          : isSel
+                            ? 'z-20 cursor-grab border-sky-500 ring-2 ring-sky-400/50 active:cursor-grabbing'
+                            : 'z-10 cursor-grab border-slate-300 hover:border-sky-400 active:cursor-grabbing dark:border-slate-700'
                       }`}
                     >
-                      {/* Compartment 1: Stereotype + Class Name + EPOC Core/Slot */}
+                      {/* Compartment 1: Stereotype + Inline-Editable Class Name + EPOC Core/Slot */}
                       <div
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setEditingClassId(cls.id);
+                        }}
+                        title="Double-click to rename class"
                         className={`flex items-center justify-between gap-1 border-b px-2 py-1 ${STEREO_ACCENT[cls.stereotype]}`}
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="font-mono text-[9px] leading-none opacity-80">
                             &laquo;{cls.stereotype}&raquo;
                           </div>
-                          <div className="truncate font-mono text-xs font-bold leading-tight">
-                            {cls.name}
-                          </div>
+                          {editingClassId === cls.id ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              aria-label="Rename UML class inline"
+                              value={cls.name}
+                              onChange={(e) => handleUpdateClass(cls.id, { name: e.target.value })}
+                              onBlur={() => setEditingClassId(null)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === 'Escape') {
+                                  setEditingClassId(null);
+                                }
+                              }}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              className="mt-0.5 w-full rounded border border-sky-500 bg-white px-1 py-px font-mono text-xs font-bold text-slate-950 focus:outline-none"
+                            />
+                          ) : (
+                            <div className="truncate font-mono text-xs font-bold leading-tight">
+                              {cls.name}
+                            </div>
+                          )}
                         </div>
                         <span className="shrink-0 rounded bg-slate-950/80 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-sky-300 tabular-nums">
                           C{cls.core}·S{cls.threadSlot}
@@ -682,6 +991,7 @@ export function UmlSchemeStudio({
                   );
                 })}
               </div>
+              )}
             </div>
           ) : (
             <div className="flex min-h-[430px] flex-1 flex-col gap-1.5 bg-slate-50 p-2.5 dark:bg-[#080C12]">
@@ -742,17 +1052,15 @@ export function UmlSchemeStudio({
                   <Layers className="h-3.5 w-3.5" />
                   <span>Edit &laquo;{selectedClass.stereotype}&raquo; {selectedClass.name}</span>
                 </div>
-                {model.classes.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteClass(selectedClass.id)}
-                    aria-label={`Delete class ${selectedClass.name}`}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    <span>Remove</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleDeleteClass(selectedClass.id)}
+                  aria-label={`Delete class ${selectedClass.name}`}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Remove</span>
+                </button>
               </div>
 
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -821,65 +1129,287 @@ export function UmlSchemeStudio({
                 </div>
               </div>
 
-              {/* Editable Attributes (tweak values live to test contract invariants!) */}
-              <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                <div className="flex min-w-0 flex-col gap-1">
-                  <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                    Attributes (live VM bindings)
+          {/* Selected Relation Editor */}
+          {selectedRel && (
+            <div className="rounded-md border border-sky-400/60 bg-sky-50/70 p-2.5 font-mono text-xs dark:border-sky-500/50 dark:bg-sky-500/10">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-sky-900 dark:text-sky-200">
+                  <Link2 className="h-3.5 w-3.5" />
+                  <span>
+                    {model.classes.find((c) => c.id === selectedRel.fromId)?.name ?? '?'} →{' '}
+                    {model.classes.find((c) => c.id === selectedRel.toId)?.name ?? '?'}
                   </span>
-                  {selectedClass.attributes.map((attr, idx) => (
-                    <div key={attr.name + idx} className="flex min-w-0 items-center gap-1">
-                      <span className="min-w-[82px] truncate font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                        {attr.name}
-                      </span>
-                      <input
-                        type="number"
-                        aria-label={`${selectedClass.name} ${attr.name} value`}
-                        value={attr.initialValue}
-                        onChange={(e) => {
-                          const nextAttrs = selectedClass.attributes.map((a, i) =>
-                            i === idx ? { ...a, initialValue: e.target.value } : a
-                          );
-                          handleUpdateClass(selectedClass.id, { attributes: nextAttrs });
-                        }}
-                        className="w-20 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-right font-mono text-[11px] text-slate-900 tabular-nums dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
-                      />
-                    </div>
-                  ))}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRelation(selectedRel.id)}
+                    aria-label="Delete relation"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-rose-600 hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Delete</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRelId(null)}
+                    aria-label="Close relation editor"
+                    className="rounded p-0.5 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
+              </div>
+              <div className="grid gap-1.5 sm:grid-cols-[140px_1fr]">
+                <select
+                  aria-label="Relation kind"
+                  value={selectedRel.kind}
+                  onChange={(e) =>
+                    handleUpdateRelation(selectedRel.id, { kind: e.target.value as UmlRelationKind })
+                  }
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                >
+                  {RELATION_KINDS.map((k) => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  aria-label="Relation label"
+                  value={selectedRel.label}
+                  onChange={(e) => handleUpdateRelation(selectedRel.id, { label: e.target.value })}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                />
+              </div>
+            </div>
+          )}
 
-                {/* Executable Contract Invariants */}
-                <div className="flex min-w-0 flex-col gap-1">
+          {/* Editable Attributes CRUD */}
+              <div className="mt-2 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    Attributes ({selectedClass.attributes.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleAddAttribute(selectedClass)}
+                    className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                    <span>Attr</span>
+                  </button>
+                </div>
+                {selectedClass.attributes.map((attr, idx) => (
+                  <div key={idx} className="flex min-w-0 items-center gap-1">
+                    <select
+                      aria-label={`Attribute ${idx + 1} visibility`}
+                      value={attr.visibility}
+                      onChange={(e) => {
+                        const nextAttrs = selectedClass.attributes.map((a, i) =>
+                          i === idx ? { ...a, visibility: e.target.value as '+' | '-' | '#' } : a
+                        );
+                        handleUpdateClass(selectedClass.id, { attributes: nextAttrs });
+                      }}
+                      className="w-9 rounded border border-slate-200 bg-slate-50 px-0.5 py-0.5 text-center font-mono text-[10.5px] dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                    >
+                      <option value="+">+</option>
+                      <option value="-">-</option>
+                      <option value="#">#</option>
+                    </select>
+                    <input
+                      type="text"
+                      aria-label={`Attribute ${idx + 1} name`}
+                      value={attr.name}
+                      onChange={(e) => {
+                        const nextAttrs = selectedClass.attributes.map((a, i) =>
+                          i === idx ? { ...a, name: e.target.value } : a
+                        );
+                        handleUpdateClass(selectedClass.id, { attributes: nextAttrs });
+                      }}
+                      className="min-w-0 flex-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10.5px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`Attribute ${idx + 1} type`}
+                      value={attr.type}
+                      onChange={(e) => {
+                        const nextAttrs = selectedClass.attributes.map((a, i) =>
+                          i === idx ? { ...a, type: e.target.value } : a
+                        );
+                        handleUpdateClass(selectedClass.id, { attributes: nextAttrs });
+                      }}
+                      className="w-16 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10.5px] text-slate-600 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`${selectedClass.name} ${attr.name} value`}
+                      value={attr.initialValue}
+                      onChange={(e) => {
+                        const nextAttrs = selectedClass.attributes.map((a, i) =>
+                          i === idx ? { ...a, initialValue: e.target.value } : a
+                        );
+                        handleUpdateClass(selectedClass.id, { attributes: nextAttrs });
+                      }}
+                      className="w-16 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-right font-mono text-[10.5px] text-slate-900 tabular-nums dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Delete attribute ${attr.name}`}
+                      onClick={() => {
+                        handleUpdateClass(selectedClass.id, {
+                          attributes: selectedClass.attributes.filter((_, i) => i !== idx),
+                        });
+                      }}
+                      className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Editable Operations CRUD */}
+              <div className="mt-2 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    Operations & Scheme Bodies ({selectedClass.operations.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleAddOperation(selectedClass)}
+                    className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                    <span>Op</span>
+                  </button>
+                </div>
+                {selectedClass.operations.map((op, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-col gap-1 rounded border border-slate-200/80 bg-slate-50/60 p-1.5 dark:border-slate-800 dark:bg-[#0B0F17]/60"
+                  >
+                    <div className="flex min-w-0 items-center gap-1">
+                      <input
+                        type="text"
+                        aria-label={`Operation ${idx + 1} name`}
+                        value={op.name}
+                        onChange={(e) => {
+                          const nextOps = selectedClass.operations.map((o, i) =>
+                            i === idx ? { ...o, name: e.target.value } : o
+                          );
+                          handleUpdateClass(selectedClass.id, { operations: nextOps });
+                        }}
+                        className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-slate-900 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        placeholder="params"
+                        aria-label={`Operation ${idx + 1} params`}
+                        value={op.params}
+                        onChange={(e) => {
+                          const nextOps = selectedClass.operations.map((o, i) =>
+                            i === idx ? { ...o, params: e.target.value } : o
+                          );
+                          handleUpdateClass(selectedClass.id, { operations: nextOps });
+                        }}
+                        className="w-20 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-300"
+                      />
+                      <input
+                        type="text"
+                        aria-label={`Operation ${idx + 1} return type`}
+                        value={op.returnType}
+                        onChange={(e) => {
+                          const nextOps = selectedClass.operations.map((o, i) =>
+                            i === idx ? { ...o, returnType: e.target.value } : o
+                          );
+                          handleUpdateClass(selectedClass.id, { operations: nextOps });
+                        }}
+                        className="w-14 rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[10px] text-violet-700 dark:border-slate-700 dark:bg-[#0F141F] dark:text-violet-300"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Delete operation ${op.name}`}
+                        onClick={() => {
+                          handleUpdateClass(selectedClass.id, {
+                            operations: selectedClass.operations.filter((_, i) => i !== idx),
+                          });
+                        }}
+                        className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      aria-label={`Operation ${idx + 1} Scheme expression`}
+                      value={op.schemeExpr}
+                      onChange={(e) => {
+                        const nextOps = selectedClass.operations.map((o, i) =>
+                          i === idx ? { ...o, schemeExpr: e.target.value } : o
+                        );
+                        handleUpdateClass(selectedClass.id, { operations: nextOps });
+                      }}
+                      className="w-full rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-sky-800 dark:border-slate-700 dark:bg-[#0F141F] dark:text-sky-300"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Executable Contract Invariants CRUD */}
+              <div className="mt-2 flex min-w-0 flex-col gap-1">
+                <div className="flex items-center justify-between">
                   <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                     Executable Contracts (inv)
                   </span>
-                  {selectedClass.invariants.map((inv, idx) => {
-                    const audit = (contractsByClass.get(selectedClass.id) ?? [])[idx];
-                    return (
-                      <div key={idx} className="flex min-w-0 items-center gap-1.5 pr-1">
-                        <input
-                          type="text"
-                          aria-label={`${selectedClass.name} invariant ${idx + 1}`}
-                          value={inv}
-                          onChange={(e) => {
-                            const nextInvs = selectedClass.invariants.map((v, i) =>
-                              i === idx ? e.target.value : v
-                            );
-                            handleUpdateClass(selectedClass.id, { invariants: nextInvs });
-                          }}
-                          className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 font-mono text-[10.5px] focus:outline-none ${
-                            audit?.passed
-                              ? 'border-emerald-300 bg-emerald-50/50 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200'
-                              : 'border-rose-400 bg-rose-50 text-rose-900 dark:border-rose-500/50 dark:bg-rose-500/15 dark:text-rose-200'
-                          }`}
-                        />
-                        <span className="shrink-0 font-mono text-[10px] font-bold">
-                          {audit?.passed ? '✓' : '✗'}
-                        </span>
-                      </div>
-                    );
-                  })}
+                  <button
+                    type="button"
+                    onClick={() => handleAddInvariant(selectedClass)}
+                    className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                    <span>Inv</span>
+                  </button>
                 </div>
+                {selectedClass.invariants.map((inv, idx) => {
+                  const audit = (contractsByClass.get(selectedClass.id) ?? [])[idx];
+                  return (
+                    <div key={idx} className="flex min-w-0 items-center gap-1 pr-1">
+                      <input
+                        type="text"
+                        aria-label={`${selectedClass.name} invariant ${idx + 1}`}
+                        value={inv}
+                        onChange={(e) => {
+                          const nextInvs = selectedClass.invariants.map((v, i) =>
+                            i === idx ? e.target.value : v
+                          );
+                          handleUpdateClass(selectedClass.id, { invariants: nextInvs });
+                        }}
+                        className={`min-w-0 flex-1 rounded border px-1.5 py-0.5 font-mono text-[10.5px] focus:outline-none ${
+                          audit?.passed
+                            ? 'border-emerald-300 bg-emerald-50/50 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-200'
+                            : 'border-rose-400 bg-rose-50 text-rose-900 dark:border-rose-500/50 dark:bg-rose-500/15 dark:text-rose-200'
+                        }`}
+                      />
+                      <span className="shrink-0 font-mono text-[10px] font-bold">
+                        {audit?.passed ? '✓' : '✗'}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Delete invariant ${idx + 1}`}
+                        onClick={() => {
+                          handleUpdateClass(selectedClass.id, {
+                            invariants: selectedClass.invariants.filter((_, i) => i !== idx),
+                          });
+                        }}
+                        className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -942,6 +1472,206 @@ export function UmlSchemeStudio({
           </div>
         </section>
       </div>
+
+      {/* User Story Annotation Superset: Datum / Factum / Qualia Filter */}
+      <section className="flex min-w-0 flex-col gap-2 rounded-md border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#0F141F]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <BookOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+            <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+              User Stories · Annotation Superset ({userStories.length})
+            </span>
+            <span className="rounded bg-sky-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800 dark:bg-sky-500/20 dark:text-sky-300">
+              Datum: {aggregatedStories.datum.length}
+            </span>
+            <span className="rounded bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-violet-800 dark:bg-violet-500/20 dark:text-violet-300">
+              Factum: {aggregatedStories.factum.length}
+            </span>
+            <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
+              Qualia: {aggregatedStories.qualia.length}
+            </span>
+            {aggregatedStories.compoundedCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900 dark:bg-amber-500/20 dark:text-amber-300">
+                <AlertTriangle className="h-3 w-3" />
+                Compounded: {aggregatedStories.compoundedCount}
+              </span>
+            )}
+          </div>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-[10.5px] text-slate-600 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={useLlmEnrichment}
+              onChange={(e) => setUseLlmEnrichment(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+            />
+            <span>Pass through LLM on Materialize</span>
+          </label>
+        </div>
+
+        {/* Add Story Form */}
+        <div className="grid gap-1.5 md:grid-cols-[150px_130px_minmax(0,1fr)_auto]">
+          <select
+            aria-label="Story target UML element"
+            value={newStoryTarget}
+            onChange={(e) => setNewStoryTarget(e.target.value)}
+            className="rounded border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+          >
+            <option value="">Whole Model</option>
+            {model.classes.map((cls) => (
+              <option key={cls.id} value={cls.id}>
+                @{cls.name}
+              </option>
+            ))}
+            {model.relations.map((rel) => (
+              <option key={rel.id} value={`rel:${rel.id}`}>
+                -&gt;{rel.label.slice(0, 18)}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="text"
+            aria-label="Story actor"
+            placeholder="Actor (optional)"
+            value={newStoryActor}
+            onChange={(e) => setNewStoryActor(e.target.value)}
+            className="rounded border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+          />
+
+          <input
+            type="text"
+            aria-label="User story text"
+            placeholder="As a user, when I turn the dial past 50 it glows warm and locks my move so feedback feels tactile…"
+            value={newStoryText}
+            onChange={(e) => setNewStoryText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAddStory();
+              }
+            }}
+            className="min-w-0 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+          />
+
+          <button
+            type="button"
+            onClick={handleAddStory}
+            disabled={!newStoryText.trim()}
+            className="inline-flex items-center justify-center gap-1 rounded bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-sky-500 dark:text-slate-950"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Add Story</span>
+          </button>
+        </div>
+
+        {/* Attached Stories + Live Datum / Factum / Qualia Separation */}
+        {userStories.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            {userStories.map((story, idx) => {
+              const entry = aggregatedStories.perStory[idx];
+              const breakdown = entry?.breakdown;
+              const targetClass = story.targetClassId
+                ? model.classes.find((c) => c.id === story.targetClassId)
+                : undefined;
+              const targetRel = story.targetRelationId
+                ? model.relations.find((r) => r.id === story.targetRelationId)
+                : undefined;
+              const scopeLabel = targetClass
+                ? `@${targetClass.name}`
+                : targetRel
+                  ? `->${targetRel.label.slice(0, 18)}`
+                  : '@model';
+
+              return (
+                <div
+                  key={story.id}
+                  className="flex flex-col gap-1.5 rounded border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-[#0B0F17]/80"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="shrink-0 rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-sky-300 dark:bg-slate-800">
+                        {scopeLabel}
+                      </span>
+                      {(story.actor || entry?.actor) && (
+                        <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                          {story.actor || entry?.actor}
+                        </span>
+                      )}
+                      <input
+                        type="text"
+                        aria-label={`Edit user story ${idx + 1}`}
+                        value={story.text}
+                        onChange={(e) => handleUpdateStory(story.id, { text: e.target.value })}
+                        className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 font-mono text-[11px] text-slate-900 hover:border-slate-300 focus:border-sky-500 focus:bg-white focus:outline-none dark:text-slate-100 dark:hover:border-slate-700 dark:focus:bg-[#0F141F]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Delete story ${idx + 1}`}
+                      onClick={() => handleDeleteStory(story.id)}
+                      className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {breakdown && (
+                    <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                      {breakdown.datum.map((d, i) => (
+                        <span
+                          key={`d_${i}`}
+                          className="rounded border border-sky-300/70 bg-sky-50 px-1.5 py-0.5 text-sky-900 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200"
+                        >
+                          DATUM: {d}
+                        </span>
+                      ))}
+                      {breakdown.factum.map((f, i) => (
+                        <span
+                          key={`f_${i}`}
+                          className="rounded border border-violet-300/70 bg-violet-50 px-1.5 py-0.5 text-violet-900 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200"
+                        >
+                          FACTUM: {f}
+                        </span>
+                      ))}
+                      {breakdown.qualia.map((q, i) => (
+                        <span
+                          key={`q_${i}`}
+                          className="rounded border border-emerald-300/70 bg-emerald-50 px-1.5 py-0.5 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+                        >
+                          QUALIA: {q}
+                        </span>
+                      ))}
+                      {breakdown.suggestedPartIds.map((pid) => (
+                        <span
+                          key={`p_${pid}`}
+                          className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-slate-700 dark:border-slate-600 dark:bg-[#0F141F] dark:text-slate-300"
+                        >
+                          HW: {pid}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {breakdown && breakdown.compounded.length > 0 && (
+                    <div className="flex flex-col gap-0.5 rounded border border-amber-300/80 bg-amber-50/90 px-2 py-1 font-mono text-[10px] text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+                      {breakdown.compounded.map((c, ci) => (
+                        <div key={ci} className="flex flex-wrap items-center gap-1.5">
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          <span className="font-semibold">Compounded datum+factum split:</span>
+                          <span>datum=&quot;{c.datumHint}&quot;</span>
+                          <span className="opacity-60">|</span>
+                          <span>factum=&quot;{c.factumHint}&quot;</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

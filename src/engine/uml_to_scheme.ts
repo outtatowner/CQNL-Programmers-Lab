@@ -21,7 +21,15 @@ import {
 } from './epoc_planet';
 import { getEsp32Chip, getEsp32Profile, type Esp32BoardConfig } from './esp32s3';
 import { compileLispToAsm } from './lisp';
+import type { QtLispHandler } from './lisp_handlers';
+import type { NormalizedAtom6nf } from './mc5d_block_modal';
 import type { QtCanvasWidget } from './qt_wysiwyg';
+import {
+  formatStoriesAsDslLines,
+  parseStoryDslLine,
+  type AggregatedStoryAnnotations,
+  type UmlUserStoryAnnotation,
+} from './uml_user_stories';
 import { assemble, createInitialVMState, runVM } from './vm';
 
 export type UmlStereotype =
@@ -39,7 +47,7 @@ export type UmlRelationKind =
   | 'message'
   | 'dependency';
 
-export type UmlPresetId = 'sat_net' | 'eclipse_scheme' | 'reactor_fsm';
+export type UmlPresetId = 'empty' | 'sat_net' | 'eclipse_scheme' | 'reactor_fsm';
 
 export interface UmlAttribute {
   visibility: '+' | '-' | '#';
@@ -98,6 +106,8 @@ export interface UmlModel {
   description: string;
   classes: UmlClassNode[];
   relations: UmlRelation[];
+  /** Optional user-story annotation superset (datum / factum / qualia). */
+  userStories?: UmlUserStoryAnnotation[];
 }
 
 export interface UmlContractAudit {
@@ -142,6 +152,13 @@ export interface MaterializedUmlBundle {
   widgets: QtCanvasWidget[];
   lispCode: string;
   compiled: CompiledUmlScheme;
+  /** Optional LLM- or fallback-enriched artifacts synthesized from user stories. */
+  handlers?: QtLispHandler[];
+  atoms6nf?: NormalizedAtom6nf[];
+  storyAnnotations?: AggregatedStoryAnnotations;
+  enrichmentSource?: 'none' | 'llm' | 'fallback';
+  enrichmentModel?: string;
+  enrichmentSummary?: string;
 }
 
 function safeSym(raw: string): string {
@@ -168,6 +185,17 @@ function parseNumericInit(raw: string, fallback = 0): number {
  * Built-in presets demonstrating contract-guided OOP, Scheme AST evaluation, and mesh quorum deployments.
  */
 export function createUmlPreset(preset: UmlPresetId): UmlModel {
+  if (preset === 'empty') {
+    return {
+      id: 'uml_empty',
+      preset: 'empty',
+      name: 'Untitled ()',
+      description: 'Empty () UML model — add a class, edit DSL, or load a preset.',
+      classes: [],
+      relations: [],
+    };
+  }
+
   if (preset === 'eclipse_scheme') {
     return {
       id: 'uml_eclipse_scheme',
@@ -561,6 +589,12 @@ export function exportUmlToTextDsl(model: UmlModel): string {
     lines.push(`${fromName} ${arrow} ${toName} : ${rel.label}`);
   }
 
+  if (model.userStories && model.userStories.length > 0) {
+    if (model.relations.length > 0 || model.classes.length > 0) lines.push('');
+    lines.push('// User Story Annotation Superset (datum / factum / qualia)');
+    lines.push(...formatStoriesAsDslLines(model.userStories, byId));
+  }
+
   return lines.join('\n').trim() + '\n';
 }
 
@@ -574,6 +608,7 @@ export function parseUmlTextDsl(source: string, fallback: UmlModel): {
   const lines = source.split(/\r?\n/);
   const classes: UmlClassNode[] = [];
   const relations: UmlRelation[] = [];
+  const rawStoryLines: Array<{ line: string; idx: number }> = [];
   const errors: string[] = [];
   let modelName = fallback.name;
   let current: UmlClassNode | null = null;
@@ -709,12 +744,28 @@ export function parseUmlTextDsl(source: string, fallback: UmlModel): {
       return;
     }
 
+    if (line.startsWith('story ') || line.startsWith('story"')) {
+      rawStoryLines.push({ line, idx });
+      return;
+    }
+
     errors.push(`Line ${idx + 1}: Could not parse "${line}"`);
   });
 
-  if (classes.length === 0) {
-    return { model: fallback, errors: errors.length ? errors : ['Model must define at least one UML class.'] };
+  if (classes.length === 0 && rawStoryLines.length === 0 && errors.length > 0) {
+    return { model: fallback, errors };
   }
+
+  const classIdByName = new Map(classes.map((c) => [c.name, c.id]));
+  const userStories: UmlUserStoryAnnotation[] = [];
+  rawStoryLines.forEach(({ line, idx }, storyIdx) => {
+    const parsedStory = parseStoryDslLine(line, storyIdx, classIdByName);
+    if (parsedStory) {
+      userStories.push(parsedStory);
+    } else {
+      errors.push(`Line ${idx + 1}: Invalid user story annotation "${line}"`);
+    }
+  });
 
   return {
     model: {
@@ -722,6 +773,7 @@ export function parseUmlTextDsl(source: string, fallback: UmlModel): {
       name: modelName,
       classes,
       relations,
+      userStories: rawStoryLines.length > 0 ? userStories : [],
     },
     errors,
   };
@@ -1022,15 +1074,24 @@ export function compileUmlToScheme(
   const attrTotal = model.classes.reduce((acc, c) => acc + c.attributes.length, 0);
   const legacyClosures = model.classes.length * 4 + totalOps * 3 + attrTotal * 2 + model.relations.length * 2;
   const legacyHeapBytes = legacyClosures * 128 + model.classes.length * 512; // Dynamic closure heap estimate
-  const epocStaticBytes = Math.max(64, Math.min(4, model.classes.length) * 64);
+  const epocStaticBytes =
+    model.classes.length === 0 ? 0 : Math.max(64, Math.min(4, model.classes.length) * 64);
   const usedCores = new Set(model.classes.map((c) => c.core)).size;
-  const parallelCores = chip.cores > 1 ? Math.max(1, usedCores) : 1;
-  const legacyCycles = Math.max(240, (vmCycles || 80) * 6 * parallelCores + legacyClosures * 18);
-  const speedupFactor = Number((legacyCycles / Math.max(1, vmCycles || 60)).toFixed(1));
-  const ramReductionPct = Math.max(
-    1,
-    Math.min(99, Math.round((1 - epocStaticBytes / Math.max(epocStaticBytes + 1, legacyHeapBytes)) * 100))
-  );
+  const parallelCores =
+    model.classes.length === 0 ? 0 : chip.cores > 1 ? Math.max(1, usedCores) : 1;
+  const legacyCycles =
+    model.classes.length === 0
+      ? 0
+      : Math.max(240, (vmCycles || 80) * 6 * parallelCores + legacyClosures * 18);
+  const speedupFactor =
+    model.classes.length === 0 ? 1 : Number((legacyCycles / Math.max(1, vmCycles || 60)).toFixed(1));
+  const ramReductionPct =
+    model.classes.length === 0
+      ? 0
+      : Math.max(
+          1,
+          Math.min(99, Math.round((1 - epocStaticBytes / Math.max(epocStaticBytes + 1, legacyHeapBytes)) * 100))
+        );
 
   return {
     r5rsScheme,

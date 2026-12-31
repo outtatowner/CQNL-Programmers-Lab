@@ -87,7 +87,7 @@ export function Quadbit5dIdePanel({
   const [activeRank, setActiveRank] = useState<DimRank>(5);
   const [selected1D, setSelected1D] = useState<number>(0);
   const [emitTab, setEmitTab] = useState<'cpp' | 'lisp' | 'asm'>('cpp');
-  const [preset, setPreset] = useState<QuadbitPresetId>('app_live');
+  const [preset, setPreset] = useState<QuadbitPresetId>('vacuum');
   const [copied, setCopied] = useState(false);
   const [bijectionReport, setBijectionReport] = useState<{
     passed: boolean;

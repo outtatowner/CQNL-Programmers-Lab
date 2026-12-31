@@ -38,11 +38,11 @@ export type BlockDoubleClickResolution =
     };
 
 export const INSPECTOR_MIN_WIDTH = 280;
-export const INSPECTOR_MAX_WIDTH = 720;
+export const INSPECTOR_MAX_WIDTH = 1200;
 export const INSPECTOR_DEFAULT_WIDTH = 380;
 
 export function clampInspectorWidth(requested: number, viewportWidth = 1440): number {
-  const maxByViewport = Math.max(INSPECTOR_MIN_WIDTH, Math.floor(viewportWidth * 0.52));
+  const maxByViewport = Math.max(INSPECTOR_MIN_WIDTH, Math.floor(viewportWidth * 0.78));
   const upper = Math.min(INSPECTOR_MAX_WIDTH, maxByViewport);
   if (!Number.isFinite(requested)) return INSPECTOR_DEFAULT_WIDTH;
   return Math.round(Math.max(INSPECTOR_MIN_WIDTH, Math.min(upper, requested)));

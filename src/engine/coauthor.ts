@@ -274,7 +274,7 @@ export function recomputeCongruence(state: CoAuthorState): CoAuthorState {
 export function findHoleForms(source: string): { line: number; text: string }[] {
   const results: { line: number; text: string }[] = [];
   const lines = source.split('\n');
-  const holeRe = /\(\s*(?:hole|\?)\b[^)]*\)/g;
+  const holeRe = /\(\s*(?:hole|\?)(?=\s|\))[^)]*\)/g;
   lines.forEach((line, idx) => {
     let m: RegExpExecArray | null;
     const re = new RegExp(holeRe.source, 'g');

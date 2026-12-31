@@ -51,6 +51,29 @@ describe('UML 2.x -> Executable Scheme & EPOC 44:16:4 Compiler', () => {
     });
   }
 
+  it('starts cleanly from the empty () UML preset with zero errors and round-trips DSL', () => {
+    const empty = createUmlPreset('empty');
+    assert.equal(empty.preset, 'empty');
+    assert.equal(empty.classes.length, 0);
+    assert.equal(empty.relations.length, 0);
+
+    const compiled = compileUmlToScheme(empty, DEFAULT_ESP32_CONFIG);
+    assert.equal(compiled.compileError, null, `unexpected compileError: ${compiled.compileError}`);
+    assert.equal(compiled.vmError, null, `unexpected vmError: ${compiled.vmError}`);
+    assert.equal(compiled.contracts.length, 0);
+    assert.equal(compiled.allContractsPass, true);
+    assert.equal(compiled.benchmark.epoc2026StaticBytes, 0);
+    assert.equal(compiled.benchmark.legacy1999HeapBytes, 0);
+    assert.equal(compiled.benchmark.ramReductionPct, 0);
+    assert.equal(compiled.benchmark.epoc2026ParallelCores, 0);
+
+    const dsl = exportUmlToTextDsl(empty);
+    const parsed = parseUmlTextDsl(dsl, empty);
+    assert.equal(parsed.errors.length, 0, `unexpected parse errors: ${parsed.errors.join('; ')}`);
+    assert.equal(parsed.model.classes.length, 0);
+    assert.equal(parsed.model.relations.length, 0);
+  });
+
   it('catches a violated Corriveau Design-by-Contract invariant live on the VM', () => {
     const model = createUmlPreset('sat_net');
     const broken = {

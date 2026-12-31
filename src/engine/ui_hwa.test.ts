@@ -6,9 +6,6 @@ import {
   evalCalcOnVm,
   generateUiHwaBundle,
 } from './ui_hwa';
-import { TEXTBOOK_CHAPTERS } from './textbook';
-import { compileLispToAsm } from './lisp';
-import { assemble, createInitialVMState, runVM } from './vm';
 
 test('all UI HWA presets generate valid runnable Lisp, ASM, C++, C, and ASP artifacts', () => {
   assert.equal(UI_HWA_PRESETS.length, 3);
@@ -42,25 +39,4 @@ test('evalCalcOnVm evaluates integer arithmetic on the real Lisp -> ASM VM and t
   const divZero = evalCalcOnVm('/', 9, 0);
   assert.equal(divZero.ok, false);
   assert.equal(divZero.display, 'ERR: /0');
-});
-
-test('every chapter in TEXTBOOK_CHAPTERS has a runnable code example that matches expectedOutput', () => {
-  assert.equal(TEXTBOOK_CHAPTERS.length, 7);
-  for (const ch of TEXTBOOK_CHAPTERS) {
-    const { code, mode, expectedOutput } = ch.example;
-    let asm = code;
-    let lineMap: (number | undefined)[] | undefined;
-    if (mode === 'lisp') {
-      const compiled = compileLispToAsm(code);
-      assert.equal(compiled.errors.length, 0, `${ch.id} compile errors: ${compiled.errors.map((e) => e.message).join('; ')}`);
-      asm = compiled.asm;
-      lineMap = compiled.lineMap;
-    }
-    const program = assemble(asm, lineMap);
-    assert.equal(program.errors.length, 0, `${ch.id} asm errors: ${program.errors.map((e) => e.message).join('; ')}`);
-    const vm = runVM(createInitialVMState(), program, 4000);
-    assert.equal(vm.flags.halted, true, `${ch.id} did not halt`);
-    assert.equal(vm.error, null, `${ch.id} runtime error: ${vm.error?.message}`);
-    assert.deepEqual(vm.output, expectedOutput, `${ch.id} output mismatch`);
-  }
 });

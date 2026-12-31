@@ -48,8 +48,8 @@ function makeTestFlow() {
 test('clampInspectorWidth stays within safe bounds', () => {
   assert.equal(clampInspectorWidth(100, 1440), 280);
   assert.equal(clampInspectorWidth(450, 1440), 450);
-  assert.equal(clampInspectorWidth(999, 1440), 720);
-  assert.equal(clampInspectorWidth(700, 1000), 520);
+  assert.equal(clampInspectorWidth(1400, 1440), 1123);
+  assert.equal(clampInspectorWidth(900, 1000), 780);
 });
 
 test('double-clicking a block with sub-blocks drills into its internal 5D space', () => {

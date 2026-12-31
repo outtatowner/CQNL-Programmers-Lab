@@ -6,6 +6,7 @@ import {
   Check,
   Code2,
   Copy,
+  Download,
   Layers,
   Link2,
   RefreshCw,
@@ -684,7 +685,44 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
   const [qtState, setQtState] = useState<HolonQt6State>(() => createHolonQt6(container));
   const [hwaLang, setHwaLang] = useState<EmitTargetLang>('cpp');
   const [copied, setCopied] = useState(false);
+  const [showSelfHostPopover, setShowSelfHostPopover] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [sourceRelease, setSourceRelease] = useState({
+    filename: 'cqnl-programmers-lab-source.tar.gz',
+    url: '/downloads/cqnl-programmers-lab-source.tar.gz',
+    sizeLabel: '',
+    sha256: '',
+    fileCount: 0,
+    quickStart:
+      'tar -xzf cqnl-programmers-lab-source.tar.gz && cd cqnl-programmers-lab && npm install && npm run dev',
+  });
   const anyDrawerOpen = showHwaDrawer || showQtDrawer;
+
+  useEffect(() => {
+    let active = true;
+    fetch('/downloads/source-release.json')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((meta) => {
+        if (!active || !meta || typeof meta.url !== 'string') return;
+        setSourceRelease({
+          filename: String(meta.filename || 'cqnl-programmers-lab-source.tar.gz'),
+          url: String(meta.url),
+          sizeLabel: String(meta.sizeLabel || ''),
+          sha256: String(meta.sha256 || ''),
+          fileCount: Number(meta.fileCount || 0),
+          quickStart: String(
+            meta.quickStart ||
+              'tar -xzf cqnl-programmers-lab-source.tar.gz && cd cqnl-programmers-lab && npm install && npm run dev'
+          ),
+        });
+      })
+      .catch(() => {
+        // Keep static default download URL
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const manifoldDim: ManifoldDim = dim === 'quadbit' ? '1d' : dim;
 
   const hwaSource = useMemo(
@@ -871,6 +909,20 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
             </button>
           ))}
         </nav>
+
+        <a
+          href={sourceRelease.url}
+          download={sourceRelease.filename}
+          title={
+            sourceRelease.sha256
+              ? `Download source codebase (${sourceRelease.sizeLabel}, sha256:${sourceRelease.sha256.slice(0, 12)})`
+              : 'Download source codebase to run locally'
+          }
+          className="pointer-events-auto hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-400/35 bg-emerald-500/12 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-200 backdrop-blur-sm transition-colors hover:border-emerald-300/60 hover:bg-emerald-500/22 md:inline-flex"
+        >
+          <Download className="h-3.5 w-3.5 text-emerald-300" />
+          <span>Get Source{sourceRelease.sizeLabel ? ` · ${sourceRelease.sizeLabel}` : ''}</span>
+        </a>
 
         <button
           type="button"
@@ -1117,6 +1169,19 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
             </span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowSelfHostPopover((v) => !v)}
+            className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded border px-2 py-1 sm:px-2.5 font-mono text-[11px] transition-colors ${
+              showSelfHostPopover
+                ? 'border-emerald-300/65 bg-emerald-500/25 text-white'
+                : 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/22'
+            }`}
+          >
+            <Download className="h-3 w-3" />
+            <span>Self-Host</span>
+          </button>
+
           {!anyDrawerOpen && (
             <span className="hidden font-mono text-[11px] text-slate-400 tabular-nums lg:inline">
               {container.congruent ? 'EQUIV' : 'SKEW'} · {hex32(cycle.depth > 0 ? cycle.starSeal : activeInfo.seal)} · K:
@@ -1125,6 +1190,73 @@ export function SelfLandingView({ onNavigate, onLoadInWorkbench }: SelfLandingVi
           )}
         </div>
       </footer>
+
+      {showSelfHostPopover && (
+        <div
+          role="dialog"
+          aria-label="Download self-hosted codebase"
+          className="pointer-events-auto fixed bottom-14 right-4 z-30 w-[min(92vw,420px)] rounded-lg border border-emerald-400/40 bg-[#070B14]/95 p-3.5 text-left shadow-2xl backdrop-blur-xl sm:right-8"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="font-mono text-xs font-bold text-white">
+                Self-Published Codebase Archive
+              </h2>
+              <p className="mt-0.5 font-mono text-[10.5px] text-slate-400 tabular-nums">
+                {sourceRelease.filename}
+                {sourceRelease.sizeLabel ? ` · ${sourceRelease.sizeLabel}` : ''}
+                {sourceRelease.fileCount > 0 ? ` · ${sourceRelease.fileCount} files` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSelfHostPopover(false)}
+              aria-label="Close self-host dialog"
+              className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="mt-2.5 rounded border border-white/10 bg-black/45 p-2 font-mono text-[10.5px] text-emerald-200 select-text break-all">
+            {sourceRelease.quickStart}
+          </div>
+
+          {sourceRelease.sha256 && (
+            <div className="mt-1.5 font-mono text-[9.5px] text-slate-400 break-all">
+              SHA-256: <span className="text-slate-300">{sourceRelease.sha256}</span>
+            </div>
+          )}
+
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(sourceRelease.quickStart);
+                  setCopiedCmd(true);
+                  window.setTimeout(() => setCopiedCmd(false), 1400);
+                } catch {
+                  // Ignore clipboard restrictions
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 hover:bg-white/12"
+            >
+              {copiedCmd ? <Check className="h-3 w-3 text-emerald-300" /> : <Copy className="h-3 w-3" />}
+              <span>{copiedCmd ? 'Copied' : 'Copy Cmd'}</span>
+            </button>
+
+            <a
+              href={sourceRelease.url}
+              download={sourceRelease.filename}
+              className="inline-flex items-center gap-1.5 rounded bg-emerald-400 px-3 py-1.5 font-mono text-[11px] font-bold text-slate-950 transition-colors hover:bg-emerald-300"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Download .tar.gz</span>
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* Slide-over HWA Source Drawer */}
       {showHwaDrawer && (

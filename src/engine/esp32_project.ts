@@ -35,6 +35,8 @@ export interface Esp32ProjectSnapshot {
   activeKitProjectId: string | null;
   epocPlanet?: EpocPlanet;
   projectScope?: EpocPlanetScope;
+  fileOverrides?: Record<string, string>;
+  customFiles?: Array<{ path: string; content: string }>;
 }
 
 export interface StorageLike {

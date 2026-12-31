@@ -1,0 +1,35 @@
+# CQNL Concept Lab — Studio 5D & Textbook
+
+> Deterministic systems programming lab built around Studio 5D (`(. asm (. Qt<T> (. lisp ())))`), typed `Qt<T>` views, 6NF temporal state, and a shallow peer `mesh<T>` VM shim.
+
+## Execution Domain & Explicit Non-Claims
+
+- **Domain**: `SIMULATED_HOST_MODEL` (browser/Node host simulation).
+- **NOT claimed**: sky130 GDS/DRC tapeout closure, native Qt 6 binary parity, or compiled Lean/lake proofs.
+- **Shim scope**: `cqnl_vm_esp32_shim/` runs two shallow peers in-process in RAM (no `malloc`, no floating point, no sockets/HTTP).
+
+## Routes & Surfaces
+
+- `/` — Studio 5D interactive workspace (`Mc5dFlowStudio`)
+- `/doc/` — Static no-JS documentation index (`public/doc/index.html`)
+- `/llms.txt` — Machine-readable repository index (`public/llms.txt`)
+- In-app views (via Panels / TopBar): Studio 5D, Scope `5D→()`, EPOC, UML→Scheme, `5D→1D`, `3D+t`, HWA Edit, `Qt<T>` Designer, Code, 6NF, FSM, Voxel 5D, Lab Kit, `/dev/fb0` & `/dev/fb1` Diagnostics, CQNL Simulator
+
+## Key Modules & Artifacts
+
+- `src/engine/boundary_gate.ts` — Boundary Gate A (`1→ALLOW`, `0→DENY`, else `DEFER`), Scott preorder (`⊑`), anti-commutative cons order check, zero-mutation fail-closed replay, deterministic trace export, explicit non-claims
+- `src/engine/cqnl_core.ts` — Strict Q16.16 `.qco` parser, VM stepping, BAN3/LYAP constants, honest attestation gates
+- `src/engine/cqnl_vm_cornerstone.ts` — Studio 5D cornerstone peer `mesh<T>` image builder (host simulated preview)
+- `src/engine/qt_bridge.ts` — Host-simulated `Qt<T>` / `/dev/fb0` workstation bridge
+- `src/engine/coauthor.ts` — Local host co-author surface (holes, qualia, congruence, `findHoleForms`)
+- `cqnl_vm_esp32_shim/` — Freestanding shallow C++17 peer VM headers and in-process RAM demo
+- `slice-manifest.json` — Deduplicated SHA-256 fixture/file manifest mapped to deterministic tests
+- `SHA256SUMS.txt` — Locked checksums for manifest fixtures, docs, and public indexes
+
+## Commands
+
+- Install: `npm install`
+- Test all engine suites: `npx tsx --test src/engine/*.test.ts`
+- Test boundary & manifest parity: `npx tsx --test src/engine/boundary_gate.test.ts`
+- Build: `npm run build`
+- Type check: `npx tsc --noEmit`

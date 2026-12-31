@@ -4,9 +4,9 @@ import { BOOK_CHAPTERS, BOOK_PARTS, getBookChaptersByPart, isBookChapterRead } f
 import { ESP32_GUIDE_LABS, ESP32_QUICK_REF_ROWS, ESP32_SYLLABUS_ROWS } from './esp32_guide';
 import { executeLabCode } from './lab';
 
-test('unified Book organizes 16 chapters cleanly across 4 congruent Parts', () => {
-  assert.equal(BOOK_PARTS.length, 4);
-  assert.equal(BOOK_CHAPTERS.length, 16);
+test('unified Book organizes 22 chapters cleanly across 5 congruent Parts', () => {
+  assert.equal(BOOK_PARTS.length, 5);
+  assert.equal(BOOK_CHAPTERS.length, 22);
 
   const ids = new Set<string>();
   for (const ch of BOOK_CHAPTERS) {
@@ -19,6 +19,15 @@ test('unified Book organizes 16 chapters cleanly across 4 congruent Parts', () =
 
   for (const part of BOOK_PARTS) {
     assert.ok(getBookChaptersByPart(part.id).length >= 3, `Part ${part.id} should have >=3 chapters`);
+  }
+
+  const part5 = getBookChaptersByPart('part-5');
+  assert.equal(part5.length, 6);
+  for (const ch of part5) {
+    assert.ok(
+      ch.walkthroughSteps && ch.walkthroughSteps.length >= 4,
+      `Expected >=4 Studio 5D walkthrough steps for ${ch.id}`
+    );
   }
 });
 

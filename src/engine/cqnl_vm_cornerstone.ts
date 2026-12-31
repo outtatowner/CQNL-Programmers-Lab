@@ -28,6 +28,8 @@ export const CQNL_CORNERSTONE = {
   law: 'No masters. No slaves. Only <T> as peer mesh<T>.',
   self: 'student' as const,
   packageName: 'cqnl_vm_esp32_shim',
+  executionDomain: 'SIMULATED_HOST_MODEL' as const,
+  nonClaims: 'No sky130 GDS/DRC · No native Qt 6 parity · Lean/lake NOT RUN',
 } as const;
 
 /** Native VM opcodes mirrored from cqnl_vm_t.hpp */
@@ -102,7 +104,7 @@ export function createStudioPeerId(): CqnlPeerId {
     (typeof crypto !== 'undefined' && 'getRandomValues' in crypto
       ? crypto.getRandomValues(new Uint32Array(1))[0]
       : (Date.now() & 0xffffffff)) >>> 0;
-  return { node: node || 0x5tud10, epoch: 1 };
+  return { node: node || 0x570d10, epoch: 1 };
 }
 
 export function createCornerstoneState(): Studio5dCornerstoneState {

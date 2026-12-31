@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   CheckCircle2,
   Copy,
@@ -35,6 +36,7 @@ import {
   type HwaConsStore,
 } from '../engine/hwa_cons';
 import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
+import { CodeEditor } from './CodeEditor';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
 
 interface Esp32CqnlQtLibPanelProps {
@@ -42,6 +44,11 @@ interface Esp32CqnlQtLibPanelProps {
   appName: string;
   widgets: ReadonlyArray<QtCanvasWidget>;
   hwaStore: HwaConsStore;
+  fileOverrides?: Record<string, string>;
+  onEditLibFile?: (path: string, content: string) => void;
+  onRevertLibFile?: (path: string) => void;
+  onSyncToStudio5d?: (path: string, content: string) => void;
+  intellisenseSymbols?: string[];
   onSelectChip: (chipId: Esp32ChipVariantId) => void;
   onApplyMaxConfig: () => void;
   onPrependHolon: (input: { tag: string; layer: string; craftOpcode: number; payload: string }) => void;
@@ -50,7 +57,17 @@ interface Esp32CqnlQtLibPanelProps {
 }
 
 function libPathToLang(path: string): CodeLang {
-  if (path.endsWith('.hpp') || path.endsWith('.h') || path.endsWith('.cpp') || path.endsWith('.ino')) return 'cpp';
+  if (
+    path.endsWith('.hpp') ||
+    path.endsWith('.h') ||
+    path.endsWith('.cpp') ||
+    path.endsWith('.c') ||
+    path.endsWith('.cc') ||
+    path.endsWith('.cxx') ||
+    path.endsWith('.ino')
+  ) {
+    return 'cpp';
+  }
   if (path.endsWith('.json')) return 'json';
   return 'plain';
 }
@@ -73,6 +90,11 @@ export function Esp32CqnlQtLibPanel({
   appName,
   widgets,
   hwaStore,
+  fileOverrides,
+  onEditLibFile,
+  onRevertLibFile,
+  onSyncToStudio5d,
+  intellisenseSymbols = [],
   onSelectChip,
   onApplyMaxConfig,
   onPrependHolon,
@@ -93,11 +115,21 @@ export function Esp32CqnlQtLibPanel({
 
   const chip = getEsp32Chip(config.chip);
   const maxCap = useMemo(() => computeTargetMaxCapability(config), [config]);
-  const libFiles = useMemo(
+  const baseLibFiles = useMemo(
     () => buildEsp32CqnlQtLibraryFiles(config, hwaStore, appName, widgets),
     [config, hwaStore, appName, widgets]
   );
+  const libFiles = useMemo(
+    () =>
+      baseLibFiles.map((f) => {
+        const override = fileOverrides?.[f.path];
+        return override !== undefined ? { ...f, content: override } : f;
+      }),
+    [baseLibFiles, fileOverrides]
+  );
   const activeFile = libFiles.find((f) => f.path === selectedPath) ?? libFiles[0];
+  const isActiveModified = fileOverrides?.[activeFile.path] !== undefined;
+  const activeLang = libPathToLang(activeFile.path);
   const chain = useMemo(() => walkHwaConsChain(hwaStore), [hwaStore]);
   const merkle = useMemo(() => recomputeUpwardChainL7ToL0(hwaStore), [hwaStore]);
 
@@ -419,19 +451,28 @@ export function Esp32CqnlQtLibPanel({
           <div className="flex max-h-[380px] flex-col gap-0.5 overflow-y-auto">
             {libFiles.map((file) => {
               const active = file.path === activeFile.path;
+              const modified = fileOverrides?.[file.path] !== undefined;
               return (
                 <button
                   key={file.path}
                   type="button"
                   onClick={() => setSelectedPath(file.path)}
-                  className={`flex items-center gap-1.5 rounded px-2 py-1.5 text-left font-mono text-[10.5px] transition-colors ${
+                  className={`flex items-center justify-between gap-1.5 rounded px-2 py-1.5 text-left font-mono text-[10.5px] transition-colors ${
                     active
                       ? 'bg-sky-50 font-semibold text-sky-900 dark:bg-sky-500/15 dark:text-sky-200'
                       : 'text-slate-600 hover:bg-slate-50 dark:text-slate-400 dark:hover:bg-slate-800/60'
                   }`}
                 >
-                  <FileCode2 className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{file.path}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{file.path}</span>
+                  </span>
+                  {modified && (
+                    <span
+                      title="Edited override (included in ZIP)"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -440,10 +481,42 @@ export function Esp32CqnlQtLibPanel({
 
         <section className="flex min-w-0 flex-col overflow-hidden rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0F141F]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-            <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
-              {activeFile.path}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                {activeFile.path}
+              </span>
+              {isActiveModified && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                  Edited
+                </span>
+              )}
+              {onEditLibFile && activeLang === 'cpp' && (
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  Ctrl+Space IntelliSense
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-1.5">
+              {onSyncToStudio5d && activeLang === 'cpp' && (
+                <button
+                  type="button"
+                  onClick={() => onSyncToStudio5d(activeFile.path, activeFile.content)}
+                  className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                >
+                  <ArrowLeftRight className="h-3 w-3" />
+                  <span>Sync → Studio 5D</span>
+                </button>
+              )}
+              {isActiveModified && onRevertLibFile && (
+                <button
+                  type="button"
+                  onClick={() => onRevertLibFile(activeFile.path)}
+                  className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Revert</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleCopy}
@@ -462,11 +535,24 @@ export function Esp32CqnlQtLibPanel({
               </button>
             </div>
           </div>
-          <CodeHighlight
-            code={activeFile.content}
-            lang={libPathToLang(activeFile.path)}
-            className="h-[380px] p-3"
-          />
+          {onEditLibFile ? (
+            <CodeEditor
+              value={activeFile.content}
+              onChange={(next) => onEditLibFile(activeFile.path, next)}
+              lang={activeLang}
+              variant="dark"
+              intellisense={activeLang === 'cpp'}
+              intellisenseSymbols={intellisenseSymbols}
+              ariaLabel={`Edit ${activeFile.path}`}
+              heightClass="h-[380px]"
+            />
+          ) : (
+            <CodeHighlight
+              code={activeFile.content}
+              lang={activeLang}
+              className="h-[380px] p-3"
+            />
+          )}
         </section>
       </div>
     </div>

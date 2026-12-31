@@ -6,10 +6,13 @@ import {
   Lock,
   Maximize2,
   MousePointer2,
+  RotateCcw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Wrench,
 } from 'lucide-react';
+import { HOLON_MORPH_SHAPES } from '../engine/holon_toolbox';
 import type { HwaFlowNode } from '../engine/hwa_recursive_flow';
 import { classifyVoxelBlock } from '../engine/mc5d_block_modal';
 import { formatCoordTag, type SelectedBlockCoord } from '../engine/mc5d_block_space';
@@ -50,6 +53,8 @@ export interface StudioBlockInspectorTabProps {
   onApplySeal: () => void;
   onAscendFloor: () => void;
   onSwitchToSelectMode: () => void;
+  onForceMorph?: (coord: SelectedBlockCoord, shape?: HolonMorphShape) => void;
+  onResetMorph?: (coord: SelectedBlockCoord) => void;
 }
 
 export function StudioBlockInspectorTab({
@@ -73,6 +78,8 @@ export function StudioBlockInspectorTab({
   onApplySeal,
   onAscendFloor,
   onSwitchToSelectMode,
+  onForceMorph,
+  onResetMorph,
 }: StudioBlockInspectorTabProps) {
   const epochCounts = computeEpochCounts(world);
   const holonMeta = selectedBlock
@@ -193,9 +200,56 @@ export function StudioBlockInspectorTab({
               className="inline-flex items-center justify-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <Maximize2 className="h-3 w-3" />
-              <span>Modal</span>
+              <span>Preview</span>
             </button>
           </div>
+
+          {/* 3D Force Morph Controls (available for ANY block 1..6) */}
+          {!isInternalView && onForceMorph && (
+            <div className="flex flex-col gap-1.5 rounded border border-sky-500/30 bg-sky-50/40 p-2 font-mono text-[10px] dark:bg-sky-500/10">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onForceMorph(selectedBlock)}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-sky-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>{holonMeta ? 'Re-Morph 3D' : 'Force Morph 3D'}</span>
+                </button>
+                {holonMeta && onResetMorph && (
+                  <button
+                    type="button"
+                    onClick={() => onResetMorph(selectedBlock)}
+                    title="Reset to plain cube"
+                    aria-label="Reset block to plain cube"
+                    className="inline-flex items-center justify-center rounded border border-amber-400/60 bg-amber-50 px-1.5 py-1 text-amber-800 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-200"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {HOLON_MORPH_SHAPES.map((sh) => {
+                  const active = holonMeta?.morphShape === sh.id;
+                  return (
+                    <button
+                      key={sh.id}
+                      type="button"
+                      onClick={() => onForceMorph(selectedBlock, sh.id)}
+                      title={sh.description}
+                      className={`rounded border px-1 py-0.5 text-[9px] font-semibold transition-colors ${
+                        active
+                          ? 'border-sky-500 bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-sky-400 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300'
+                      }`}
+                    >
+                      {sh.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Live Linked Qt<T> / Sensor / Handler Metadata */}
           {holonMeta && (

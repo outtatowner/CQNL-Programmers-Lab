@@ -494,67 +494,97 @@ export function evaluatePhysicalResolution(
   const floatingCoords: VoxelCoord4D[] = [];
   const perEpochGroundedPct: [number, number, number, number] = [100, 100, 100, 100];
 
-  for (let t = 0; t < VOXEL_EPOCHS; t += 1) {
-    const supported = new Uint8Array(64);
-    const queue: Array<[number, number, number]> = [];
-    let epochBlocks = 0;
-    let epochGrounded = 0;
+  // Unified 4D/5D support mask: any solid block connected to at least one ground block (y=0)
+  // through 3D 26-neighbor adjacency (face/edge/corner overhangs) or temporal epoch adjacency
+  // (t±1 at the same x,y,z) resolves as a valid grounded 5D structure.
+  const supported = new Uint8Array(VOXEL_CELL_COUNT);
+  const queue: Array<[number, number, number, number]> = [];
+  const epochTotals = [0, 0, 0, 0];
+  const epochGroundedCounts = [0, 0, 0, 0];
 
+  for (let t = 0; t < VOXEL_EPOCHS; t += 1) {
     for (let z = 0; z < 4; z += 1) {
       for (let y = 0; y < 4; y += 1) {
         for (let x = 0; x < 4; x += 1) {
           const id = getVoxel(world, t, x, y, z);
           if (id === 0) continue;
-          epochBlocks += 1;
+          epochTotals[t] += 1;
           totalBlocks += 1;
           const meta = VOXEL_PALETTE[id];
           estimatedSramBytes += meta.sramBytes;
           estimatedFlashBytes += meta.flashBytes;
           estimatedGpioCount += meta.gpioCost;
           if (y === 0) {
-            const loc = (z << 4) | (y << 2) | x;
-            supported[loc] = 1;
-            queue.push([x, y, z]);
+            const idx = voxelIndex(t, x, y, z);
+            supported[idx] = 1;
+            queue.push([t, x, y, z]);
+          }
+        }
+      }
+    }
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const [ct, cx, cy, cz] = queue[head++];
+
+    // 26-neighbor 3D adjacency within epoch (supports arbitrary overhangs, bridges & diagonals)
+    for (let dz = -1; dz <= 1; dz += 1) {
+      const nz = cz + dz;
+      if (nz < 0 || nz > 3) continue;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const ny = cy + dy;
+        if (ny < 0 || ny > 3) continue;
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          const nx = cx + dx;
+          if (nx < 0 || nx > 3) continue;
+          if (getVoxel(world, ct, nx, ny, nz) === 0) continue;
+          const nIdx = voxelIndex(ct, nx, ny, nz);
+          if (!supported[nIdx]) {
+            supported[nIdx] = 1;
+            queue.push([ct, nx, ny, nz]);
           }
         }
       }
     }
 
-    // BFS 6-neighbor physical support from grounded y=0 blocks
-    let head = 0;
-    while (head < queue.length) {
-      const [cx, cy, cz] = queue[head++];
-      for (const [dx, dy, dz] of DIRS_6) {
-        const nx = cx + dx;
-        const ny = cy + dy;
-        const nz = cz + dz;
-        if (nx < 0 || nx > 3 || ny < 0 || ny > 3 || nz < 0 || nz > 3) continue;
-        if (getVoxel(world, t, nx, ny, nz) === 0) continue;
-        const nLoc = (nz << 4) | (ny << 2) | nx;
-        if (!supported[nLoc]) {
-          supported[nLoc] = 1;
-          queue.push([nx, ny, nz]);
-        }
+    // Temporal adjacency across epochs (5D continuity: same x,y,z in t-1 or t+1)
+    for (const dt of [-1, 1] as const) {
+      const nt = ct + dt;
+      if (nt < 0 || nt >= VOXEL_EPOCHS) continue;
+      if (getVoxel(world, nt, cx, cy, cz) === 0) continue;
+      const nIdx = voxelIndex(nt, cx, cy, cz);
+      if (!supported[nIdx]) {
+        supported[nIdx] = 1;
+        queue.push([nt, cx, cy, cz]);
       }
     }
+  }
 
+  for (let t = 0; t < VOXEL_EPOCHS; t += 1) {
     for (let z = 0; z < 4; z += 1) {
       for (let y = 0; y < 4; y += 1) {
         for (let x = 0; x < 4; x += 1) {
           const id = getVoxel(world, t, x, y, z);
           if (id === 0) continue;
-          const loc = (z << 4) | (y << 2) | x;
-          if (supported[loc]) {
-            epochGrounded += 1;
+          const idx = voxelIndex(t, x, y, z);
+          if (supported[idx]) {
+            epochGroundedCounts[t] += 1;
             groundedCount += 1;
           } else {
-            floatingCoords.push({ t: t as 0 | 1 | 2 | 3, x: x as 0 | 1 | 2 | 3, y: y as 0 | 1 | 2 | 3, z: z as 0 | 1 | 2 | 3 });
+            floatingCoords.push({
+              t: t as 0 | 1 | 2 | 3,
+              x: x as 0 | 1 | 2 | 3,
+              y: y as 0 | 1 | 2 | 3,
+              z: z as 0 | 1 | 2 | 3,
+            });
           }
         }
       }
     }
-
-    perEpochGroundedPct[t] = epochBlocks === 0 ? 100 : Math.round((epochGrounded / epochBlocks) * 100);
+    perEpochGroundedPct[t] =
+      epochTotals[t] === 0 ? 100 : Math.round((epochGroundedCounts[t] / epochTotals[t]) * 100);
   }
 
   const overSram = estimatedSramBytes > sramBudgetBytes * 0.85;
@@ -567,9 +597,9 @@ export function evaluatePhysicalResolution(
 
   const summary =
     status === 'PASS'
-      ? `All ${totalBlocks} blocks grounded · ${(estimatedSramBytes / 1024).toFixed(1)} KB SRAM fits ${chip.short}`
+      ? `All ${totalBlocks} blocks grounded (5D adj.) · ${(estimatedSramBytes / 1024).toFixed(1)} KB SRAM fits ${chip.short}`
       : floatingCoords.length > 0
-        ? `${floatingCoords.length} floating block${floatingCoords.length === 1 ? '' : 's'} need ground support`
+        ? `${floatingCoords.length} unlinked floating block${floatingCoords.length === 1 ? '' : 's'} need ground adjacency`
         : `SRAM estimate near ${chip.short} ceiling`;
 
   return {

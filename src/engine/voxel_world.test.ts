@@ -111,3 +111,29 @@ test('app_flow preset routes tubes strictly between non-touching blocks and scor
   assert.equal(revReport.status, 'ORDER_WARN');
   assert.ok(revReport.score < 60, `expected reversed layout score < 60, got ${revReport.score}`);
 });
+
+test('complex 5D overhangs, diagonal cantilevers, and cross-epoch bridges resolve PASS when connected to ground', () => {
+  let world = createVoxelWorld('flat_world');
+  // Cantilever beam rooted at (0,0,0) -> (0,1,0) -> (1,1,0) -> (2,1,0) -> (3,1,0)
+  world = setVoxel(world, 0, 0, 0, 0, 1);
+  world = setVoxel(world, 0, 0, 1, 0, 2);
+  world = setVoxel(world, 0, 1, 1, 0, 3);
+  world = setVoxel(world, 0, 2, 1, 0, 4);
+  world = setVoxel(world, 0, 3, 1, 0, 5);
+  // Diagonal overhang up to y=3
+  world = setVoxel(world, 0, 3, 2, 1, 6);
+  world = setVoxel(world, 0, 2, 3, 2, 2);
+  // Cross-epoch 5D bridge floating at y=3 in t=1 linked through t=0 at (2,3,2)
+  world = setVoxel(world, 1, 2, 3, 2, 3);
+  world = setVoxel(world, 1, 3, 3, 3, 4);
+
+  const phys = evaluatePhysicalResolution(world, DEFAULT_ESP32_CONFIG);
+  assert.equal(phys.status, 'PASS', phys.summary);
+  assert.equal(phys.floatingCoords.length, 0);
+
+  // Completely detached block in t=3 (no 3D or t±1 neighbor) still fails grounding
+  world = setVoxel(world, 3, 3, 3, 3, 5);
+  const physDetached = evaluatePhysicalResolution(world, DEFAULT_ESP32_CONFIG);
+  assert.equal(physDetached.floatingCoords.length, 1);
+  assert.deepEqual(physDetached.floatingCoords[0], { t: 3, x: 3, y: 3, z: 3 });
+});

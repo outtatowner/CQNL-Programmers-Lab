@@ -50,11 +50,13 @@ CQNL VM shim · peer mesh<T> · no masters · no slaves
   #0 T=ratio i=4
 ```
 
-## Non-goals (shallow)
+## Non-goals (shallow) & explicit non-claims
 
 - Full Lisp parser on-device (load precompiled `Instr[]` from Studio)
 - TCP/UDP transport (inbox is RAM; swap `mesh_exchange` for radio later)
 - Master election, roles, or “coordinator” bits in the frame
+- **Host vs. target framing**: `main.cpp` runs two peers in-process in RAM (`SIMULATED_HOST_MODEL`). Studio previews simulate host deltas — not live radio hardware.
+- **No sky130 GDS/DRC tapeout**, **no native Qt 6 binary parity**, and **no compiled Lean/lake proof closure** are claimed here.
 
 ## Extension
 

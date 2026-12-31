@@ -69,7 +69,7 @@ export function StudioScopeNavBar({
   const textbookActive = activeTab === 'book';
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/75 px-2.5 py-1 backdrop-blur-md xl:flex-nowrap dark:border-slate-800/80 dark:bg-[#0D121C]/75">
+    <div className="relative z-40 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/75 px-2.5 py-1 backdrop-blur-md xl:flex-nowrap dark:border-slate-800/80 dark:bg-[#0D121C]/75">
       <div className="flex min-w-0 items-center gap-1">
         <div
           role="tablist"

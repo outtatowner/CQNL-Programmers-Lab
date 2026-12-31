@@ -66,6 +66,8 @@ interface HoverTooltipState {
   rows: Array<{ k: string; v: string }>;
 }
 
+export const BLOCK_DRAG_MIME = 'application/x-mc5d-block';
+
 interface VoxelMinecraftStageProps {
   world: VoxelWorld;
   activeT: 0 | 1 | 2 | 3;
@@ -75,6 +77,7 @@ interface VoxelMinecraftStageProps {
   showOverlays: boolean;
   showTubes?: boolean;
   showAllLabels?: boolean;
+  showFlowBoard?: boolean;
   liveUiLabel?: string;
   liveUiValue?: string;
   liveLispSnippet?: string;
@@ -98,8 +101,10 @@ interface VoxelMinecraftStageProps {
   onExplodeBlock?: (coord: ExplodedBlockCoord) => void;
   onSelectBlock?: (coord: ExplodedBlockCoord | null) => void;
   onDoubleClickBlock?: (coord: ExplodedBlockCoord) => void;
+  onContextMenuBlock?: (coord: ExplodedBlockCoord, clientX: number, clientY: number) => void;
   onDropHolon?: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, item: HolonToolboxItem) => void;
-  onSelectHolon?: (coord: { t: 0 | 1 | 2 | 3; x: number; y: number; z: number } | null) => void;
+  onDropBlock?: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, blockId: VoxelBlockId) => void;
+  onSelectHolon?: (coord: { t: 0 | 1 | 2 | 3; x: number, y: number, z: number } | null) => void;
 }
 
 const VOXEL_STEP = 1.04; // slight crisp architectural seam between cubes within a rail
@@ -640,27 +645,28 @@ function getFlowBoardTransform(viewMode: VoxelViewMode, hasMultiRails = false): 
 function getCameraPreset(
   viewMode: VoxelViewMode,
   aspect = 1.4,
-  hasMultiRails = false
+  hasMultiRails = false,
+  hasFlowBoard = false
 ): { pos: [number, number, number]; target: [number, number, number] } {
   const portraitScale = aspect < 1 ? Math.min(1.92, 1.08 / Math.max(aspect, 0.52)) : 1;
   const railScale = hasMultiRails ? 1.32 : 1;
   if (viewMode === 'edit3dt') {
     return {
       pos: [7.8 * portraitScale * railScale, 6.8 * portraitScale * railScale, 11.8 * portraitScale * railScale],
-      target: [0, aspect < 1 ? 1.8 : 2.1, hasMultiRails ? -0.4 : -1.2],
+      target: [0, aspect < 1 ? 1.5 : 1.7, hasFlowBoard ? (hasMultiRails ? -0.4 : -1.2) : 0],
     };
   }
   if (viewMode === 'strata4d') {
     const fitScale = aspect < 1.55 ? Math.min(1.85, 1.55 / Math.max(aspect, 0.72)) : 1;
     return {
       pos: [0, 13.4 * fitScale * railScale, 30.8 * fitScale * railScale],
-      target: [0, aspect < 1 ? 2.4 : 2.6, hasMultiRails ? -0.6 : -1.8],
+      target: [0, aspect < 1 ? 2.2 : 2.3, hasFlowBoard ? (hasMultiRails ? -0.6 : -1.8) : 0],
     };
   }
-  // fold5d: fit entire vertical 4-epoch stack AND right-side Flow Display Board
+  // fold5d: fit entire vertical 4-epoch stack (and right-side Flow Display Board only when shown)
   return {
     pos: [18.5 * portraitScale * railScale, 14.5 * (hasMultiRails ? 1.1 : 1), 31.8 * portraitScale * railScale],
-    target: [2.4, 6.2, -0.4],
+    target: [hasFlowBoard ? 2.4 : 0, 5.8, 0],
   };
 }
 
@@ -673,6 +679,7 @@ export function VoxelMinecraftStage({
   showOverlays,
   showTubes = true,
   showAllLabels = false,
+  showFlowBoard = false,
   liveUiLabel = 'Display',
   liveUiValue = '0',
   liveLispSnippet = '',
@@ -696,7 +703,9 @@ export function VoxelMinecraftStage({
   onExplodeBlock,
   onSelectBlock,
   onDoubleClickBlock,
+  onContextMenuBlock,
   onDropHolon,
+  onDropBlock,
   onSelectHolon,
 }: VoxelMinecraftStageProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -709,6 +718,7 @@ export function VoxelMinecraftStage({
     activeT,
     viewMode,
     hasMultiRails,
+    showFlowBoard,
     epocPlanet,
     onPlaceVoxel,
     onBreakVoxel,
@@ -717,9 +727,14 @@ export function VoxelMinecraftStage({
     onExplodeBlock,
     onSelectBlock,
     onDoubleClickBlock,
+    onContextMenuBlock,
     onDropHolon,
+    onDropBlock,
     onSelectHolon,
     activeHolonBrush,
+    liveUiLabel,
+    liveLispSnippet,
+    liveAsmSnippet,
     world,
     theme,
   });
@@ -729,6 +744,7 @@ export function VoxelMinecraftStage({
     activeT,
     viewMode,
     hasMultiRails,
+    showFlowBoard,
     epocPlanet,
     onPlaceVoxel,
     onBreakVoxel,
@@ -737,9 +753,14 @@ export function VoxelMinecraftStage({
     onExplodeBlock,
     onSelectBlock,
     onDoubleClickBlock,
+    onContextMenuBlock,
     onDropHolon,
+    onDropBlock,
     onSelectHolon,
     activeHolonBrush,
+    liveUiLabel,
+    liveLispSnippet,
+    liveAsmSnippet,
     world,
     theme,
   };
@@ -818,7 +839,12 @@ export function VoxelMinecraftStage({
     const w = Math.max(host.clientWidth, 320);
     const h = Math.max(host.clientHeight, 320);
     const camera = new THREE.PerspectiveCamera(42, w / h, 0.25, 180);
-    const initCam = getCameraPreset(propsRef.current.viewMode, w / h, propsRef.current.hasMultiRails);
+    const initCam = getCameraPreset(
+      propsRef.current.viewMode,
+      w / h,
+      propsRef.current.hasMultiRails,
+      propsRef.current.showFlowBoard
+    );
     camera.position.set(...initCam.pos);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -922,6 +948,7 @@ export function VoxelMinecraftStage({
     legR.position.set(boardW * 0.36, -boardH / 2 - 1.2, 0);
     legR.userData = { ownsGeo: true, ownsMat: false };
     flowBoardGroup.add(legL, legR);
+    flowBoardGroup.visible = Boolean(propsRef.current.showFlowBoard);
     scene.add(flowBoardGroup);
 
     const worldGroup = new THREE.Group();
@@ -1038,7 +1065,7 @@ export function VoxelMinecraftStage({
 
     const rayFloorNode = (clientX: number, clientY: number): string | null => {
       const ctx = ctxRef.current;
-      if (!ctx || floorHitRectsRef.current.length === 0) return null;
+      if (!ctx || !propsRef.current.showFlowBoard || floorHitRectsRef.current.length === 0) return null;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -1287,7 +1314,24 @@ export function VoxelMinecraftStage({
           return;
         }
 
-        if (button === 2 || shiftKey || tool === 0) {
+        if (button === 2) {
+          if (ud.kind === 'block' && ud.blockId && ud.blockId > 0) {
+            if (propsRef.current.onContextMenuBlock) {
+              propsRef.current.onContextMenuBlock(
+                { t: ud.t, x: ud.x, y: ud.y, z: ud.z, blockId: ud.blockId },
+                e.clientX,
+                e.clientY
+              );
+              return;
+            }
+            breakFn(ud.t, ud.x, ud.y, ud.z);
+            selectHolonFn?.(null);
+            selectBlockFn?.(null);
+          }
+          return;
+        }
+
+        if (shiftKey || tool === 0) {
           if (ud.kind === 'block') {
             breakFn(ud.t, ud.x, ud.y, ud.z);
             selectHolonFn?.(null);
@@ -1522,17 +1566,18 @@ export function VoxelMinecraftStage({
     ctx.requestRender();
   }, [activeFlowNode, flowTrail, theme]);
 
-  // Smoothly fly camera AND reposition upright Flow Display Board when viewMode or rail count changes
+  // Smoothly fly camera AND reposition upright Flow Display Board when viewMode, rail count, or board visibility changes
   useEffect(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
+    ctx.flowBoardGroup.visible = Boolean(showFlowBoard);
     const tf = getFlowBoardTransform(viewMode, hasMultiRails);
     ctx.flowBoardGroup.position.set(...tf.pos);
     ctx.flowBoardGroup.rotation.y = tf.rotY;
     ctx.flowBoardGroup.scale.setScalar(tf.scale);
-    const preset = getCameraPreset(viewMode, ctx.camera.aspect, hasMultiRails);
+    const preset = getCameraPreset(viewMode, ctx.camera.aspect, hasMultiRails, Boolean(showFlowBoard));
     ctx.flyTo(preset.pos, preset.target);
-  }, [viewMode, hasMultiRails]);
+  }, [viewMode, hasMultiRails, showFlowBoard]);
 
   // Rebuild voxel scene meshes whenever world, epoch, mode, ghosts, or proofs change
   useEffect(() => {
@@ -1822,7 +1867,14 @@ export function VoxelMinecraftStage({
                   (holon.linkedPartId && w.partId === holon.linkedPartId) ||
                   (holon.linkedQtClass && w.qtClass === holon.linkedQtClass && w.label === holon.holonName)
               );
-              const faceTex = makeHolonSelfStateTexture(holon, maxAniso, linkedWidget);
+              const faceTex = makeHolonSelfStateTexture(holon, maxAniso, linkedWidget, {
+                blockId: id,
+                epochT: t,
+                coordTag: holonCoordKey(t, x, y, z),
+                lispSnippet: propsRef.current.liveLispSnippet,
+                asmSnippet: propsRef.current.liveAsmSnippet,
+                appName: propsRef.current.liveUiLabel,
+              });
               const pickUd = { kind: 'block', t, x, y, z, blockId: id, isHolon: true };
               const grp = buildHolonMorphGroup(
                 holon,
@@ -2256,7 +2308,14 @@ export function VoxelMinecraftStage({
   };
 
   const handleStageDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer.types.includes(HOLON_DRAG_MIME) && !e.dataTransfer.types.includes('text/plain')) return;
+    const types = e.dataTransfer.types;
+    if (
+      !types.includes(HOLON_DRAG_MIME) &&
+      !types.includes(BLOCK_DRAG_MIME) &&
+      !types.includes('text/plain')
+    ) {
+      return;
+    }
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
     if (!isDragOver) setIsDragOver(true);
@@ -2290,8 +2349,39 @@ export function VoxelMinecraftStage({
       ctx.previewMesh.visible = false;
       ctx.requestRender();
     }
+    const rawBlock = e.dataTransfer.getData(BLOCK_DRAG_MIME);
+    if (rawBlock) {
+      const parsedBlock = Number.parseInt(rawBlock, 10);
+      if (parsedBlock >= 1 && parsedBlock <= 6) {
+        const cell = raycastDropCell(e.clientX, e.clientY);
+        if (!cell) return;
+        if (cell.t !== propsRef.current.activeT) propsRef.current.onSelectEpoch(cell.t);
+        const bid = parsedBlock as VoxelBlockId;
+        if (propsRef.current.onDropBlock) {
+          propsRef.current.onDropBlock(cell.t, cell.x, cell.y, cell.z, bid);
+        } else {
+          propsRef.current.onPlaceVoxel(cell.t, cell.x, cell.y, cell.z, bid);
+        }
+        return;
+      }
+    }
     const rawId = e.dataTransfer.getData(HOLON_DRAG_MIME) || e.dataTransfer.getData('text/plain');
     if (!rawId) return;
+    if (rawId.startsWith('block:')) {
+      const parsedBlock = Number.parseInt(rawId.slice(6), 10);
+      if (parsedBlock >= 1 && parsedBlock <= 6) {
+        const cell = raycastDropCell(e.clientX, e.clientY);
+        if (!cell) return;
+        if (cell.t !== propsRef.current.activeT) propsRef.current.onSelectEpoch(cell.t);
+        const bid = parsedBlock as VoxelBlockId;
+        if (propsRef.current.onDropBlock) {
+          propsRef.current.onDropBlock(cell.t, cell.x, cell.y, cell.z, bid);
+        } else {
+          propsRef.current.onPlaceVoxel(cell.t, cell.x, cell.y, cell.z, bid);
+        }
+        return;
+      }
+    }
     const item = getHolonToolboxItemById(rawId);
     if (!item || !propsRef.current.onDropHolon) return;
     const cell = raycastDropCell(e.clientX, e.clientY);

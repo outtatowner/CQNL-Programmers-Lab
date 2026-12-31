@@ -17,6 +17,7 @@ interface StudioCodePaneProps {
   onAiSuggest?: () => void;
   onInsertAtom?: (jsonSnippet: string) => void;
   hideModeSwitch?: boolean;
+  dense?: boolean;
 }
 
 const DARK_TOK: Record<TokenKind, string> = {
@@ -64,6 +65,7 @@ export function StudioCodePane({
   onAiSuggest,
   onInsertAtom,
   hideModeSwitch = false,
+  dense = false,
 }: StudioCodePaneProps) {
   const preRef = useRef<HTMLPreElement | null>(null);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
@@ -164,41 +166,87 @@ export function StudioCodePane({
         ))}
       </div>
 
-      {/* Syntax-Highlighted Editor Overlay */}
-      <div className="relative min-h-[180px] flex-1 overflow-hidden rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B0F17]">
-        <pre
-          ref={preRef}
-          aria-hidden="true"
-          className="pointer-events-none h-full w-full overflow-auto whitespace-pre-wrap break-words p-2.5 font-mono text-[11.5px] leading-relaxed"
-        >
-          <code>
-            {lines.map((line, lineIdx) => (
-              <Fragment key={lineIdx}>
-                {tokenizeCodeLine(line, lang).map((tok, tokIdx) => (
-                  <span key={tokIdx} className={palette[tok.kind]}>
-                    {tok.text}
-                  </span>
+      {/* Syntax-Highlighted Editor Overlay (side-by-side Lisp ↔ ASM when dense/expanded) */}
+      <div
+        className={
+          dense && mode === 'lisp'
+            ? 'grid min-h-[180px] flex-1 grid-cols-2 gap-1.5 overflow-hidden'
+            : 'flex min-h-[180px] flex-1 overflow-hidden'
+        }
+      >
+        <div className="relative min-h-0 flex-1 overflow-hidden rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0B0F17]">
+          {dense && mode === 'lisp' && (
+            <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+              <span>Lisp Source</span>
+              <span>{lines.length} ln</span>
+            </div>
+          )}
+          <div className={`relative ${dense && mode === 'lisp' ? 'h-[calc(100%-20px)]' : 'h-full'} w-full`}>
+            <pre
+              ref={preRef}
+              aria-hidden="true"
+              className={`pointer-events-none h-full w-full overflow-auto whitespace-pre-wrap break-words font-mono ${
+                dense ? 'p-2 text-[10.5px] leading-[1.35]' : 'p-2.5 text-[11.5px] leading-relaxed'
+              }`}
+            >
+              <code>
+                {lines.map((line, lineIdx) => (
+                  <Fragment key={lineIdx}>
+                    {tokenizeCodeLine(line, lang).map((tok, tokIdx) => (
+                      <span key={tokIdx} className={palette[tok.kind]}>
+                        {tok.text}
+                      </span>
+                    ))}
+                    {lineIdx < lines.length - 1 ? '\n' : null}
+                  </Fragment>
                 ))}
-                {lineIdx < lines.length - 1 ? '\n' : null}
-              </Fragment>
-            ))}
-          </code>
-        </pre>
+              </code>
+            </pre>
 
-        {mode !== 'asm' && (
-          <textarea
-            ref={taRef}
-            aria-label={mode === 'lisp' ? 'Highlighted Lisp editor' : 'Highlighted 6NF editor'}
-            value={code}
-            onChange={(e) => onChangeCode(e.target.value)}
-            onScroll={(e) => {
-              if (!preRef.current) return;
-              preRef.current.scrollTop = e.currentTarget.scrollTop;
-              preRef.current.scrollLeft = e.currentTarget.scrollLeft;
-            }}
-            spellCheck={false}
-            className="absolute inset-0 h-full w-full resize-none overflow-auto whitespace-pre-wrap break-words bg-transparent p-2.5 font-mono text-[11.5px] leading-relaxed text-transparent caret-sky-500 focus:outline-none"
-          />
+            {mode !== 'asm' && (
+              <textarea
+                ref={taRef}
+                aria-label={mode === 'lisp' ? 'Highlighted Lisp editor' : 'Highlighted 6NF editor'}
+                value={code}
+                onChange={(e) => onChangeCode(e.target.value)}
+                onScroll={(e) => {
+                  if (!preRef.current) return;
+                  preRef.current.scrollTop = e.currentTarget.scrollTop;
+                  preRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                }}
+                spellCheck={false}
+                className={`absolute inset-0 h-full w-full resize-none overflow-auto whitespace-pre-wrap break-words bg-transparent font-mono text-transparent caret-sky-500 focus:outline-none ${
+                  dense ? 'p-2 text-[10.5px] leading-[1.35]' : 'p-2.5 text-[11.5px] leading-relaxed'
+                }`}
+              />
+            )}
+          </div>
+        </div>
+
+        {dense && mode === 'lisp' && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#0B0F17]">
+            <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-100/80 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-400">
+              <span>Compiled ASM</span>
+              <span>{(compiledAsm || '').split(/\r?\n/).length} ln</span>
+            </div>
+            <pre
+              aria-label="Live compiled ASM side-by-side"
+              className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-2 font-mono text-[10.5px] leading-[1.35]"
+            >
+              <code>
+                {(compiledAsm || '; empty').split(/\r?\n/).map((line, lineIdx, arr) => (
+                  <Fragment key={lineIdx}>
+                    {tokenizeCodeLine(line, 'asm').map((tok, tokIdx) => (
+                      <span key={tokIdx} className={palette[tok.kind]}>
+                        {tok.text}
+                      </span>
+                    ))}
+                    {lineIdx < arr.length - 1 ? '\n' : null}
+                  </Fragment>
+                ))}
+              </code>
+            </pre>
+          </div>
         )}
       </div>
 
