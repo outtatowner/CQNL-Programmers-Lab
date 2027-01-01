@@ -114,7 +114,10 @@ export function buildFb1FrameData(
                 : w.color === 'violet'
                   ? 0x7ae8
                   : 0x18e3;
-      const mixed = (rgb565 ^ ((i * 7 + (epoch & 0xff)) & 0x001f)) & 0xffff;
+      const clsSig = w
+        ? w.qtClass.split('').reduce((acc, ch) => ((acc * 31) ^ ch.charCodeAt(0)) & 0x07e0, 0)
+        : 0;
+      const mixed = (rgb565 ^ clsSig ^ ((i * 7 + (epoch & 0xff)) & 0x001f)) & 0xffff;
       bytes.push((mixed >> 8) & 0xff, mixed & 0xff);
     }
   }
@@ -328,13 +331,19 @@ export function validateFramebufferSurface(
   }
 
   // Check pairwise overlaps among visible sibling leaf controls
+  const isNonLeafAnchor = (cls: string) =>
+    cls.includes('Layout') ||
+    cls === 'QGroupBox' ||
+    cls === 'QSpacerItem' ||
+    cls === 'QDockWidget' ||
+    cls === 'QMdiArea';
   let overlapCount = 0;
   for (let i = 0; i < layout.resolved.length && overlapCount < 5; i += 1) {
     const a = layout.resolved[i];
-    if (!a.visible || a.widget.qtClass.includes('Layout') || a.widget.qtClass === 'QGroupBox') continue;
+    if (!a.visible || isNonLeafAnchor(a.widget.qtClass)) continue;
     for (let j = i + 1; j < layout.resolved.length && overlapCount < 5; j += 1) {
       const b = layout.resolved[j];
-      if (!b.visible || b.widget.qtClass.includes('Layout') || b.widget.qtClass === 'QGroupBox') continue;
+      if (!b.visible || isNonLeafAnchor(b.widget.qtClass)) continue;
       if (a.parentId === b.widget.id || b.parentId === a.widget.id) continue;
       const ox = Math.min(a.absX + a.absW, b.absX + b.absW) - Math.max(a.absX, b.absX);
       const oy = Math.min(a.absY + a.absH, b.absY + b.absH) - Math.max(a.absY, b.absY);

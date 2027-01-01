@@ -205,6 +205,7 @@ export function QtWysiwygEditor({
   const [copied, setCopied] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'all' | QtElementCategory>('all');
   const [paletteQuery, setPaletteQuery] = useState('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [uxDrawerOpen, setUxDrawerOpen] = useState(false);
   const [uxBusy, setUxBusy] = useState<'pre' | 'post' | null>(null);
   const [uxPlan, setUxPlan] = useState<UxLayoutPlan | null>(null);
@@ -1013,7 +1014,7 @@ export function QtWysiwygEditor({
 
           {/* Category Filters */}
           <div className="flex flex-wrap items-center gap-1">
-            {(['all', 'network', 'hardware', 'display', 'input', 'container', 'chrome'] as const).map((cat) => (
+            {(['all', 'input', 'display', 'view', 'container', 'chrome', 'hardware', 'network'] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"
@@ -1029,25 +1030,60 @@ export function QtWysiwygEditor({
             ))}
           </div>
 
-          <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5 max-h-[380px] xl:max-h-none">
-            {filteredCatalog.map((item) => (
-              <button
-                key={item.qtClass}
-                type="button"
-                onClick={() => handleAddElement(item.qtClass)}
-                className="flex items-center justify-between gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-left transition-colors hover:border-sky-400 hover:bg-sky-50 dark:border-slate-700/80 dark:bg-[#0B0F17] dark:hover:border-sky-500/50 dark:hover:bg-sky-500/10"
-              >
-                <div className="min-w-0">
-                  <div className="font-mono text-[11px] font-semibold leading-tight text-slate-900 dark:text-slate-100">
-                    {item.shortLabel}
-                  </div>
-                  <div className="truncate text-[10px] leading-tight text-slate-500 dark:text-slate-400">
-                    {item.description}
-                  </div>
+          <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5 max-h-[380px] xl:max-h-none">
+            {(
+              [
+                { id: 'inputs', title: 'Inputs', cats: ['input'] },
+                { id: 'displays', title: 'Displays', cats: ['display'] },
+                { id: 'views', title: 'Views', cats: ['view'] },
+                { id: 'containers', title: 'Containers & Layouts', cats: ['container'] },
+                { id: 'chrome', title: 'Chrome', cats: ['chrome'] },
+                { id: 'hw_net', title: 'Hardware & Network', cats: ['hardware', 'network'] },
+              ] as const
+            ).map((grp) => {
+              const items = filteredCatalog.filter((it) => (grp.cats as readonly string[]).includes(it.category));
+              if (items.length === 0) return null;
+              const isFiltering = paletteQuery.trim().length > 0 || categoryFilter !== 'all';
+              const isCollapsed = !isFiltering && Boolean(collapsedGroups[grp.id]);
+              return (
+                <div key={grp.id} className="flex flex-col gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedGroups((prev) => ({ ...prev, [grp.id]: !prev[grp.id] }))
+                    }
+                    className="flex items-center justify-between rounded bg-slate-100/90 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-wide text-slate-600 hover:bg-slate-200/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <span className="flex items-center gap-1">
+                      <ChevronRight
+                        className={`h-2.5 w-2.5 transition-transform ${isCollapsed ? '' : 'rotate-90'}`}
+                      />
+                      {grp.title}
+                    </span>
+                    <span className="tabular-nums opacity-75">{items.length}</span>
+                  </button>
+                  {!isCollapsed &&
+                    items.map((item) => (
+                      <button
+                        key={item.qtClass}
+                        type="button"
+                        onClick={() => handleAddElement(item.qtClass)}
+                        className="flex items-center justify-between gap-1.5 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-left transition-colors hover:border-sky-400 hover:bg-sky-50 dark:border-slate-700/80 dark:bg-[#0B0F17] dark:hover:border-sky-500/50 dark:hover:bg-sky-500/10"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono text-[11px] font-semibold leading-tight text-slate-900 dark:text-slate-100">
+                            {item.shortLabel}
+                          </div>
+                          <div className="truncate text-[10px] leading-tight text-slate-500 dark:text-slate-400">
+                            {item.description}
+                          </div>
+                        </div>
+                        <Plus className="h-3 w-3 shrink-0 text-sky-600 dark:text-sky-400" />
+                      </button>
+                    ))}
                 </div>
-                <Plus className="h-3 w-3 shrink-0 text-sky-600 dark:text-sky-400" />
-              </button>
-            ))}
+              );
+            })}
           </div>
         </aside>
 

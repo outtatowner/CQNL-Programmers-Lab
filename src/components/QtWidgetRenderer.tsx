@@ -1035,6 +1035,468 @@ export function QtWidgetFace({
       ) : inner;
     }
 
+    case 'QCommandLinkButton': {
+      const inner = (
+        <div className={`flex h-full w-full items-center gap-1.5 rounded-xs border px-2 py-0.5 text-left ${accent.btn} ${accent.border}`}>
+          <span className="shrink-0 font-mono text-[10px] font-bold">→</span>
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="truncate font-semibold" style={fontStyleObj}>{w.label}</div>
+            <div className="truncate text-[8px] opacity-80">{rawVal || 'Action'}</div>
+          </div>
+        </div>
+      );
+      return interactive ? (
+        <button type="button" onClick={onButtonClick ?? onWidgetClick} className="h-full w-full cursor-pointer text-left hover:brightness-110">
+          {inner}
+        </button>
+      ) : inner;
+    }
+
+    case 'QDialogButtonBox': {
+      const btns = (rawVal || 'OK|Cancel').split('|').map((s) => s.trim()).filter(Boolean);
+      return (
+        <div className="flex h-full w-full items-center justify-end gap-1 rounded-xs border border-slate-700 bg-slate-900/90 px-1.5">
+          {btns.slice(0, 3).map((b) =>
+            interactive ? (
+              <button
+                key={b}
+                type="button"
+                onClick={() => {
+                  onValueChange?.(b);
+                  onButtonClick?.();
+                }}
+                className={`rounded-xs border px-1.5 py-0.5 font-mono text-[8px] font-semibold transition-colors ${
+                  b.toLowerCase() === 'ok' || b.toLowerCase() === 'apply'
+                    ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/35'
+                    : 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                {b}
+              </button>
+            ) : (
+              <span key={b} className="rounded-xs border border-slate-600 bg-slate-800 px-1.5 py-0.5 font-mono text-[8px] text-slate-200">
+                {b}
+              </span>
+            )
+          )}
+        </div>
+      );
+    }
+
+    case 'QButtonGroup': {
+      const opts = (rawVal || 'Low|Mid|High').split('|').map((s) => s.trim()).filter(Boolean);
+      const activeIdx = Math.max(0, Math.min(opts.length - 1, w.activeChildIdx ?? 0));
+      return (
+        <div className="flex h-full w-full items-stretch overflow-hidden rounded-xs border border-slate-700 bg-slate-900">
+          {opts.map((opt, idx) => {
+            const active = idx === activeIdx || rawVal === opt;
+            return interactive ? (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => onValueChange?.(opt)}
+                className={`flex-1 truncate border-r border-slate-700/70 px-1 font-mono text-[8px] font-semibold last:border-r-0 ${
+                  active ? accent.btn : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {opt}
+              </button>
+            ) : (
+              <div
+                key={opt}
+                className={`flex flex-1 items-center justify-center truncate border-r border-slate-700/70 px-1 font-mono text-[8px] font-semibold last:border-r-0 ${
+                  idx === 0 ? accent.btn : 'text-slate-300'
+                }`}
+              >
+                {opt}
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    case 'QToggleSwitch': {
+      const checked = rawVal === 'true' || rawVal === '1' || rawVal.toLowerCase() === 'on';
+      const inner = (
+        <div className="flex h-full w-full items-center justify-between gap-1.5 px-1 text-slate-200">
+          <span className="truncate font-medium" style={fontStyleObj}>{w.label}</span>
+          <span className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${checked ? 'border-emerald-400 bg-emerald-500/80' : 'border-slate-600 bg-slate-800'}`}>
+            <span className={`inline-block h-2.5 w-2.5 rounded-full bg-white transition-transform ${checked ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
+          </span>
+        </div>
+      );
+      return interactive ? (
+        <button type="button" onClick={() => onValueChange?.(checked ? 'false' : 'true')} className="h-full w-full cursor-pointer">
+          {inner}
+        </button>
+      ) : inner;
+    }
+
+    case 'QPlainTextEdit':
+    case 'QTextBrowser': {
+      const isReadOnly = w.qtClass === 'QTextBrowser';
+      if (interactive && !isReadOnly) {
+        return (
+          <textarea
+            aria-label={w.label}
+            value={rawVal}
+            onChange={(e) => onValueChange?.(e.target.value)}
+            className="h-full w-full resize-none rounded-xs border border-slate-700 bg-[#050810] p-1 font-mono text-[8px] leading-tight text-slate-200 focus:border-sky-400 focus:outline-none"
+          />
+        );
+      }
+      return (
+        <div className={`flex h-full w-full flex-col overflow-hidden rounded-xs border p-1 font-mono text-[8px] leading-tight ${isReadOnly ? 'border-sky-500/35 bg-[#060f1c] text-sky-100' : 'border-slate-700 bg-[#050810] text-slate-200'}`}>
+          <div className="mb-0.5 truncate border-b border-slate-700/70 pb-0.5 text-[7px] font-semibold uppercase tracking-wide opacity-70">{w.label}</div>
+          <div className="whitespace-pre-wrap break-words opacity-90">{rawVal}</div>
+        </div>
+      );
+    }
+
+    case 'QFontComboBox': {
+      const fonts = (rawVal || '5x7|6x8|Mono12').split('|').map((s) => s.trim()).filter(Boolean);
+      return interactive ? (
+        <select
+          aria-label={w.label}
+          value={fonts[0] ?? '5x7'}
+          onChange={(e) => onValueChange?.(e.target.value)}
+          className="h-full w-full rounded-xs border border-slate-600 bg-slate-900 px-1.5 font-mono text-[8.5px] text-slate-100 focus:border-sky-400 focus:outline-none"
+        >
+          {fonts.map((f) => (
+            <option key={f} value={f}>{f}</option>
+          ))}
+        </select>
+      ) : (
+        <div className="flex h-full w-full items-center justify-between rounded-xs border border-slate-600 bg-slate-900 px-1.5 font-mono text-[8.5px] text-slate-200">
+          <span className="truncate">{fonts[0]}</span>
+          <span className="text-[7px] opacity-70">▾</span>
+        </div>
+      );
+    }
+
+    case 'QKeySequenceEdit': {
+      return interactive ? (
+        <input
+          type="text"
+          aria-label={w.label}
+          value={rawVal}
+          onKeyDown={(e) => {
+            if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+            e.preventDefault();
+            const parts: string[] = [];
+            if (e.ctrlKey) parts.push('Ctrl');
+            if (e.altKey) parts.push('Alt');
+            if (e.shiftKey) parts.push('Shift');
+            parts.push(e.key.length === 1 ? e.key.toUpperCase() : e.key);
+            onValueChange?.(parts.join('+'));
+          }}
+          readOnly
+          className="h-full w-full rounded-xs border border-amber-500/50 bg-[#171206] px-1.5 text-center font-mono text-[8.5px] font-semibold text-amber-200 focus:border-amber-400 focus:outline-none"
+        />
+      ) : (
+        <div className="flex h-full w-full items-center justify-center rounded-xs border border-amber-500/50 bg-[#171206] px-1.5 font-mono text-[8.5px] font-semibold text-amber-200">
+          {rawVal || 'Ctrl+R'}
+        </div>
+      );
+    }
+
+    case 'QScrollBar': {
+      const pct = Math.max(0, Math.min(100, Number.parseFloat(rawVal) || 35));
+      return interactive ? (
+        <div className="flex h-full w-full items-center rounded-xs border border-slate-700 bg-slate-950 px-1">
+          <input
+            type="range"
+            aria-label={w.label}
+            min={0}
+            max={100}
+            value={pct}
+            onChange={(e) => onValueChange?.(e.target.value)}
+            className="h-1.5 w-full accent-slate-300"
+          />
+        </div>
+      ) : (
+        <div className="flex h-full w-full items-center rounded-xs border border-slate-700 bg-slate-950 px-0.5">
+          <div className="relative h-2 w-full rounded-full bg-slate-800">
+            <div style={{ left: `${Math.min(72, pct * 0.72)}%`, width: '28%' }} className="absolute top-0 h-2 rounded-full bg-slate-400" />
+          </div>
+        </div>
+      );
+    }
+
+    case 'QTimeEdit':
+    case 'QDateEdit': {
+      const inputType = w.qtClass === 'QTimeEdit' ? 'time' : 'date';
+      return interactive ? (
+        <input
+          type={inputType}
+          aria-label={w.label}
+          value={rawVal}
+          onChange={(e) => onValueChange?.(e.target.value)}
+          className="h-full w-full rounded-xs border border-sky-500/40 bg-[#071324] px-1.5 font-mono text-[8.5px] text-sky-100 tabular-nums focus:border-sky-400 focus:outline-none"
+        />
+      ) : (
+        <div className="flex h-full w-full items-center justify-between rounded-xs border border-sky-500/40 bg-[#071324] px-1.5 font-mono text-[8.5px] text-sky-100 tabular-nums">
+          <span className="truncate">{rawVal || (inputType === 'time' ? '12:30:00' : '2027-01-01')}</span>
+          <span className="text-[7px] opacity-65">⇅</span>
+        </div>
+      );
+    }
+
+    case 'QCalendarWidget': {
+      const selectedDay = Number.parseInt((rawVal || '2027-01-01').split('-')[2] ?? '1', 10) || 1;
+      const days = Array.from({ length: 14 }, (_, i) => i + 1);
+      return (
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-sky-500/40 bg-[#07101f] p-1 font-mono text-[7px] text-slate-200">
+          <div className="mb-0.5 flex items-center justify-between text-[7.5px] font-bold text-sky-300">
+            <span>{w.label}</span>
+            <span className="tabular-nums">{rawVal || '2027-01-01'}</span>
+          </div>
+          <div className="grid flex-1 grid-cols-7 gap-0.5">
+            {days.map((d) =>
+              interactive ? (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => onValueChange?.(`2027-01-${String(d).padStart(2, '0')}`)}
+                  className={`flex items-center justify-center rounded-xs ${d === selectedDay ? 'bg-sky-500 font-bold text-slate-950' : 'bg-slate-800/80 hover:bg-slate-700'}`}
+                >
+                  {d}
+                </button>
+              ) : (
+                <div key={d} className={`flex items-center justify-center rounded-xs ${d === selectedDay ? 'bg-sky-500 font-bold text-slate-950' : 'bg-slate-800/80'}`}>
+                  {d}
+                </div>
+              )
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    case 'QColorPicker': {
+      const hex = /^#[0-9a-fA-F]{6}$/.test(rawVal) ? rawVal : '#38BDF8';
+      return (
+        <div className="flex h-full w-full items-center gap-1.5 rounded-xs border border-slate-700 bg-slate-900 px-1.5">
+          {interactive ? (
+            <input
+              type="color"
+              aria-label={w.label}
+              value={hex}
+              onChange={(e) => onValueChange?.(e.target.value.toUpperCase())}
+              className="h-4 w-6 shrink-0 cursor-pointer rounded border border-slate-600 bg-transparent p-0"
+            />
+          ) : (
+            <span style={{ backgroundColor: hex }} className="h-3.5 w-5 shrink-0 rounded-xs border border-white/30" />
+          )}
+          <div className="min-w-0 flex-1 font-mono text-[8px] leading-tight text-slate-200">
+            <div className="truncate font-semibold">{w.label}</div>
+            <div className="truncate text-[7px] opacity-80">{hex.toUpperCase()}</div>
+          </div>
+        </div>
+      );
+    }
+
+    case 'QInputDialog':
+    case 'QFileDialog': {
+      const isFile = w.qtClass === 'QFileDialog';
+      return (
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-violet-500/45 bg-[#100d21] text-slate-100">
+          <div className="flex items-center justify-between bg-violet-500/20 px-1.5 py-0.5 font-mono text-[7px] font-bold text-violet-200">
+            <span className="truncate">{w.label}</span>
+            <span>{isFile ? 'FS' : '?'}</span>
+          </div>
+          <div className="flex flex-1 items-center gap-1 px-1.5">
+            {interactive ? (
+              <input
+                type="text"
+                aria-label={w.label}
+                value={rawVal}
+                onChange={(e) => onValueChange?.(e.target.value)}
+                className="min-w-0 flex-1 rounded-xs border border-slate-700 bg-slate-950 px-1 py-0.5 font-mono text-[7.5px] text-slate-100 focus:border-violet-400 focus:outline-none"
+              />
+            ) : (
+              <span className="min-w-0 flex-1 truncate rounded-xs border border-slate-700 bg-slate-950 px-1 py-0.5 font-mono text-[7.5px] text-slate-300">
+                {rawVal || (isFile ? '/littlefs/app.lisp' : 'value')}
+              </span>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    case 'QTouchArea': {
+      const [tx, ty] = (rawVal || '60,32').split(',').map((n) => Math.max(0, Number.parseInt(n.trim(), 10) || 0));
+      const inner = (
+        <div
+          onClick={(e) => {
+            if (!interactive) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const nx = Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * w.w);
+            const ny = Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * w.h);
+            onValueChange?.(`${nx},${ny}`);
+            onWidgetClick?.();
+          }}
+          className="relative flex h-full w-full cursor-crosshair flex-col items-center justify-center overflow-hidden rounded-xs border border-dashed border-violet-400/70 bg-[#120d26] font-mono text-[8px] text-violet-200"
+        >
+          <span className="font-semibold">{w.label}</span>
+          <span className="text-[7px] opacity-80 tabular-nums">({tx},{ty})</span>
+          <span
+            style={{
+              left: `${Math.max(4, Math.min(96, (tx / Math.max(1, w.w)) * 100))}%`,
+              top: `${Math.max(6, Math.min(94, (ty / Math.max(1, w.h)) * 100))}%`,
+            }}
+            className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-violet-400 ring-2 ring-violet-300/40"
+          />
+        </div>
+      );
+      return inner;
+    }
+
+    case 'QChartView':
+    case 'QSparkline': {
+      const nums = (rawVal || '12,28,24,42,38,54')
+        .split(',')
+        .map((n) => Number.parseFloat(n.trim()))
+        .filter((n) => Number.isFinite(n));
+      const vals = nums.length >= 2 ? nums : [10, 24, 18, 36, 30, 42];
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = Math.max(1, max - min);
+      const pts = vals
+        .map((v, i) => {
+          const x = (i / (vals.length - 1)) * 96 + 2;
+          const y = 38 - ((v - min) / span) * 32;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(' ');
+      const isSpark = w.qtClass === 'QSparkline';
+      return (
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-sky-500/35 bg-[#050d1a] p-1">
+          {!isSpark && (
+            <div className="flex items-center justify-between font-mono text-[7px] text-sky-300">
+              <span className="truncate font-semibold">{w.label}</span>
+              <span className="tabular-nums">{vals[vals.length - 1]}</span>
+            </div>
+          )}
+          <svg viewBox="0 0 100 42" preserveAspectRatio="none" className="min-h-0 flex-1 w-full">
+            <polyline fill="none" stroke={isSpark ? '#34d399' : '#38bdf8'} strokeWidth="2.2" points={pts} />
+          </svg>
+        </div>
+      );
+    }
+
+    case 'QGraphicsView':
+    case 'QFramebufferView': {
+      const isFb1 = w.qtClass === 'QFramebufferView';
+      return (
+        <div className={`relative flex h-full w-full flex-col items-center justify-center overflow-hidden rounded-xs border font-mono text-[8px] ${isFb1 ? 'border-sky-400/50 bg-[#040a15] text-sky-200' : 'border-emerald-400/50 bg-[#061412] text-emerald-200'}`}>
+          <div className="pointer-events-none absolute inset-0 opacity-20" style={{ backgroundImage: 'linear-gradient(to right, currentColor 1px, transparent 1px), linear-gradient(to bottom, currentColor 1px, transparent 1px)', backgroundSize: '12px 12px' }} />
+          <span className="relative font-semibold">{w.label}</span>
+          <span className="relative text-[7px] opacity-80">{rawVal || (isFb1 ? '/dev/fb1 RGB565' : 'Vector Scene')}</span>
+        </div>
+      );
+    }
+
+    case 'QSplashScreen': {
+      return (
+        <div className="flex h-full w-full flex-col items-center justify-center rounded-xs border border-violet-400/50 bg-gradient-to-br from-[#140e29] to-[#081529] px-2 text-center font-mono text-violet-100">
+          <div className="text-[10px] font-bold tracking-tight">{w.label}</div>
+          <div className="text-[7px] text-violet-300/90">{rawVal || 'v0.1 · 0 heap'}</div>
+        </div>
+      );
+    }
+
+    case 'QProgressDialog': {
+      const pct = Math.max(0, Math.min(100, Number.parseFloat(rawVal) || 64));
+      return (
+        <div className="flex h-full w-full flex-col justify-between rounded-xs border border-amber-400/50 bg-[#181207] p-1.5 font-mono text-[7.5px] text-amber-100">
+          <div className="flex items-center justify-between gap-1">
+            <span className="truncate font-semibold">{w.label}</span>
+            <span className="tabular-nums">{Math.round(pct)}%</span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+            <div style={{ width: `${pct}%` }} className="h-full bg-amber-400" />
+          </div>
+        </div>
+      );
+    }
+
+    case 'QToolTip': {
+      return (
+        <div className="flex h-full w-full items-center rounded-xs border border-slate-600 bg-slate-950 px-1.5 font-mono text-[7.5px] text-slate-200 shadow-sm">
+          <span className="truncate">{rawVal || w.label}</span>
+        </div>
+      );
+    }
+
+    case 'QTreeWidget':
+    case 'QColumnView':
+    case 'QToolBox': {
+      const items = (rawVal || 'root|io|wifi').split('|').map((s) => s.trim()).filter(Boolean);
+      const activeIdx = Math.max(0, Math.min(items.length - 1, w.activeChildIdx ?? 0));
+      return (
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-slate-700 bg-slate-950 p-1 font-mono text-[7.5px] text-slate-200">
+          <div className="mb-0.5 truncate border-b border-slate-800 pb-0.5 text-[7px] font-bold uppercase text-sky-300">{w.label}</div>
+          <div className={w.qtClass === 'QColumnView' ? 'flex flex-1 gap-0.5 overflow-hidden' : 'flex flex-1 flex-col gap-0.5 overflow-hidden'}>
+            {items.slice(0, 4).map((it, idx) =>
+              interactive ? (
+                <button
+                  key={it}
+                  type="button"
+                  onClick={() => onValueChange?.(it)}
+                  className={`truncate rounded-xs px-1 py-0.5 text-left ${w.qtClass === 'QColumnView' ? 'flex-1 border border-slate-800' : ''} ${idx === activeIdx ? 'bg-sky-500/25 text-sky-200' : 'hover:bg-slate-800'}`}
+                >
+                  {w.qtClass === 'QTreeWidget' ? (idx === 0 ? '▾ ' : '  ├─ ') : w.qtClass === 'QToolBox' ? '▸ ' : ''}
+                  {it}
+                </button>
+              ) : (
+                <div
+                  key={it}
+                  className={`truncate rounded-xs px-1 py-0.5 ${w.qtClass === 'QColumnView' ? 'flex-1 border border-slate-800' : ''} ${idx === 0 ? 'bg-sky-500/20 text-sky-200' : 'opacity-80'}`}
+                >
+                  {w.qtClass === 'QTreeWidget' ? (idx === 0 ? '▾ ' : '  ├─ ') : w.qtClass === 'QToolBox' ? '▸ ' : ''}
+                  {it}
+                </div>
+              )
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    case 'QHeaderView': {
+      const cols = (rawVal || 'ID|Type|Val').split('|').map((s) => s.trim()).filter(Boolean);
+      return (
+        <div className="flex h-full w-full items-stretch overflow-hidden rounded-xs border border-slate-700 bg-slate-800 font-mono text-[7.5px] font-semibold text-slate-200">
+          {cols.map((c) => (
+            <div key={c} className="flex flex-1 items-center justify-center truncate border-r border-slate-700 px-1 last:border-r-0">
+              {c}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    case 'QDockWidget':
+    case 'QMdiArea':
+    case 'QFormLayout': {
+      return (
+        <div className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-dashed border-slate-500/70 bg-slate-900/60 font-mono text-[7.5px] text-slate-300">
+          <div className="bg-slate-800/80 px-1.5 py-0.5 text-[7px] font-bold uppercase tracking-wide">{w.label}</div>
+          <div className="flex flex-1 items-center justify-center px-1 opacity-75">{rawVal || w.qtClass}</div>
+        </div>
+      );
+    }
+
+    case 'QSpacerItem': {
+      return (
+        <div className="flex h-full w-full items-center justify-center rounded-xs border border-dotted border-slate-600/70 font-mono text-[7px] text-slate-500">
+          ↔
+        </div>
+      );
+    }
+
       default:
         return (
           <div className="flex h-full w-full items-center justify-center bg-slate-900 font-mono text-[9px] text-slate-300">
@@ -1047,6 +1509,24 @@ export function QtWidgetFace({
   const nativelyInteractive =
     w.qtClass === 'QPushButton' ||
     w.qtClass === 'QToolButton' ||
+    w.qtClass === 'QCommandLinkButton' ||
+    w.qtClass === 'QDialogButtonBox' ||
+    w.qtClass === 'QButtonGroup' ||
+    w.qtClass === 'QToggleSwitch' ||
+    w.qtClass === 'QPlainTextEdit' ||
+    w.qtClass === 'QFontComboBox' ||
+    w.qtClass === 'QKeySequenceEdit' ||
+    w.qtClass === 'QScrollBar' ||
+    w.qtClass === 'QTimeEdit' ||
+    w.qtClass === 'QDateEdit' ||
+    w.qtClass === 'QCalendarWidget' ||
+    w.qtClass === 'QColorPicker' ||
+    w.qtClass === 'QInputDialog' ||
+    w.qtClass === 'QFileDialog' ||
+    w.qtClass === 'QTouchArea' ||
+    w.qtClass === 'QTreeWidget' ||
+    w.qtClass === 'QColumnView' ||
+    w.qtClass === 'QToolBox' ||
     w.qtClass === 'QCheckBox' ||
     w.qtClass === 'QRadioButton' ||
     w.qtClass === 'QSlider' ||

@@ -14,7 +14,7 @@
 
 import type { Esp32DisplayProfile } from './esp32s3';
 
-export type QtElementCategory = 'display' | 'input' | 'container' | 'chrome' | 'hardware' | 'network';
+export type QtElementCategory = 'display' | 'input' | 'view' | 'container' | 'chrome' | 'hardware' | 'network';
 
 export type QtPlatformTargetId =
   | 'esp32_st7789'
@@ -230,8 +230,8 @@ export const QT_MOCLESS_COMPAT_MATRIX: ReadonlyArray<MoclessCompatEntry> = [
   { qtClass: 'QScrollArea', category: 'container', cppStruct: 'QScrollAreaT', lispKind: 'display', hwaSignal: 'onScroll', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Paged list viewport' },
   { qtClass: 'QSplitter', category: 'container', cppStruct: 'QSplitterT', lispKind: 'label', hwaSignal: 'onSplit', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Pane ratio divider' },
   { qtClass: 'QStackedWidget', category: 'container', cppStruct: 'QStackedWidgetT', lispKind: 'toggle', hwaSignal: 'onIndex', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Active card index' },
-  { qtClass: 'QListWidget', category: 'container', cppStruct: 'QListWidgetT', lispKind: 'display', hwaSignal: 'onRow', byteFootprint: 68, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Numbered rows list' },
-  { qtClass: 'QTableWidget', category: 'container', cppStruct: 'QTableWidgetT', lispKind: 'display', hwaSignal: 'onCell', byteFootprint: 80, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'CSV matrix printout' },
+  { qtClass: 'QListWidget', category: 'view', cppStruct: 'QListWidgetT', lispKind: 'display', hwaSignal: 'onRow', byteFootprint: 68, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Numbered rows list' },
+  { qtClass: 'QTableWidget', category: 'view', cppStruct: 'QTableWidgetT', lispKind: 'display', hwaSignal: 'onCell', byteFootprint: 80, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'CSV matrix printout' },
   { qtClass: 'QVBoxLayout', category: 'container', cppStruct: 'QVBoxLayoutT', lispKind: 'label', hwaSignal: 'onLayout', byteFootprint: 32, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Vertical flow group' },
   { qtClass: 'QHBoxLayout', category: 'container', cppStruct: 'QHBoxLayoutT', lispKind: 'label', hwaSignal: 'onLayout', byteFootprint: 32, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Horizontal flow group' },
   { qtClass: 'QGridLayout', category: 'container', cppStruct: 'QGridLayoutT', lispKind: 'label', hwaSignal: 'onLayout', byteFootprint: 36, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '2D grid slot layout' },
@@ -294,13 +294,53 @@ export const QT_MOCLESS_COMPAT_MATRIX: ReadonlyArray<MoclessCompatEntry> = [
   { qtClass: 'QMax7219Matrix', category: 'hardware', cppStruct: 'QMax7219MatrixT', lispKind: 'display', hwaSignal: 'onMatrix', byteFootprint: 60, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'MAX7219 8x8 SPI' },
   { qtClass: 'QTm1637Display', category: 'hardware', cppStruct: 'QTm1637DisplayT', lispKind: 'display', hwaSignal: 'onDigits', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'TM1637 4-digit 7seg' },
   { qtClass: 'QTouchController', category: 'hardware', cppStruct: 'QTouchControllerT', lispKind: 'button', hwaSignal: 'onPointer', byteFootprint: 64, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'XPT2046/FT6336/GT911' },
+
+  // Extended Qt-Compatible Inputs (15)
+  { qtClass: 'QCommandLinkButton', category: 'input', cppStruct: 'QCommandLinkButtonT', lispKind: 'button', hwaSignal: 'onCommand', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Command link action' },
+  { qtClass: 'QDialogButtonBox', category: 'input', cppStruct: 'QDialogButtonBoxT', lispKind: 'button', hwaSignal: 'onDialogBtn', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'OK/Cancel/Apply enum' },
+  { qtClass: 'QButtonGroup', category: 'input', cppStruct: 'QButtonGroupT', lispKind: 'toggle', hwaSignal: 'onChoice', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Exclusive button group' },
+  { qtClass: 'QToggleSwitch', category: 'input', cppStruct: 'QToggleSwitchT', lispKind: 'toggle', hwaSignal: 'onSwitch', byteFootprint: 40, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Binary toggle switch' },
+  { qtClass: 'QPlainTextEdit', category: 'input', cppStruct: 'QPlainTextEditT', lispKind: 'display', hwaSignal: 'onPlainText', byteFootprint: 72, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Plain monospace buffer' },
+  { qtClass: 'QFontComboBox', category: 'input', cppStruct: 'QFontComboBoxT', lispKind: 'toggle', hwaSignal: 'onFont', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Font family enum' },
+  { qtClass: 'QKeySequenceEdit', category: 'input', cppStruct: 'QKeySequenceEditT', lispKind: 'display', hwaSignal: 'onKeySeq', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Key shortcut capture' },
+  { qtClass: 'QScrollBar', category: 'input', cppStruct: 'QScrollBarT', lispKind: 'slider', hwaSignal: 'onScrollPos', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Ratio scroll bar' },
+  { qtClass: 'QTimeEdit', category: 'input', cppStruct: 'QTimeEditT', lispKind: 'display', hwaSignal: 'onTime', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'HH:MM:SS time input' },
+  { qtClass: 'QDateEdit', category: 'input', cppStruct: 'QDateEditT', lispKind: 'display', hwaSignal: 'onDate', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'YYYY-MM-DD date input' },
+  { qtClass: 'QCalendarWidget', category: 'input', cppStruct: 'QCalendarWidgetT', lispKind: 'display', hwaSignal: 'onCalendar', byteFootprint: 72, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Mini month calendar' },
+  { qtClass: 'QColorPicker', category: 'input', cppStruct: 'QColorPickerT', lispKind: 'slider', hwaSignal: 'onColorPick', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'RGB565/24-bit color int' },
+  { qtClass: 'QInputDialog', category: 'input', cppStruct: 'QInputDialogT', lispKind: 'display', hwaSignal: 'onPromptText', byteFootprint: 60, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Inline modal prompt' },
+  { qtClass: 'QFileDialog', category: 'input', cppStruct: 'QFileDialogT', lispKind: 'display', hwaSignal: 'onFilePath', byteFootprint: 68, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'LittleFS/SD file path' },
+  { qtClass: 'QTouchArea', category: 'input', cppStruct: 'QTouchAreaT', lispKind: 'button', hwaSignal: 'onTouchXY', byteFootprint: 56, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Pointer (x,y) touch zone' },
+
+  // Extended Qt-Compatible Displays & Chrome (8)
+  { qtClass: 'QTextBrowser', category: 'display', cppStruct: 'QTextBrowserT', lispKind: 'display', hwaSignal: 'onAnchor', byteFootprint: 72, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Read-only rich text' },
+  { qtClass: 'QGraphicsView', category: 'display', cppStruct: 'QGraphicsViewT', lispKind: 'display', hwaSignal: 'onScene', byteFootprint: 80, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Static 2D vector scene' },
+  { qtClass: 'QChartView', category: 'display', cppStruct: 'QChartViewT', lispKind: 'display', hwaSignal: 'onSeries', byteFootprint: 84, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Q16.16 waveform chart' },
+  { qtClass: 'QSparkline', category: 'display', cppStruct: 'QSparklineT', lispKind: 'display', hwaSignal: 'onSpark', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Inline Q16.16 sparkline' },
+  { qtClass: 'QFramebufferView', category: 'display', cppStruct: 'QFramebufferViewT', lispKind: 'display', hwaSignal: 'onFbBlit', byteFootprint: 72, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '/dev/fb1 RGB565 view' },
+  { qtClass: 'QSplashScreen', category: 'chrome', cppStruct: 'QSplashScreenT', lispKind: 'label', hwaSignal: 'onSplash', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Boot splash banner' },
+  { qtClass: 'QProgressDialog', category: 'chrome', cppStruct: 'QProgressDialogT', lispKind: 'display', hwaSignal: 'onProgress', byteFootprint: 52, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Modal progress ratio' },
+  { qtClass: 'QToolTip', category: 'chrome', cppStruct: 'QToolTipT', lispKind: 'label', hwaSignal: 'onTip', byteFootprint: 40, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Contextual inline tip' },
+
+  // Structured Data Views (4)
+  { qtClass: 'QTreeWidget', category: 'view', cppStruct: 'QTreeWidgetT', lispKind: 'display', hwaSignal: 'onNode', byteFootprint: 76, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Hierarchical tree enum' },
+  { qtClass: 'QColumnView', category: 'view', cppStruct: 'QColumnViewT', lispKind: 'display', hwaSignal: 'onColumn', byteFootprint: 72, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Miller column view' },
+  { qtClass: 'QHeaderView', category: 'view', cppStruct: 'QHeaderViewT', lispKind: 'label', hwaSignal: 'onSection', byteFootprint: 44, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Section header bar' },
+  { qtClass: 'QToolBox', category: 'view', cppStruct: 'QToolBoxT', lispKind: 'toggle', hwaSignal: 'onDrawer', byteFootprint: 60, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Accordion toolbox enum' },
+
+  // Containers, Dock & Layout Primitives (4)
+  { qtClass: 'QDockWidget', category: 'container', cppStruct: 'QDockWidgetT', lispKind: 'label', hwaSignal: 'onDock', byteFootprint: 48, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Dockable side panel' },
+  { qtClass: 'QMdiArea', category: 'container', cppStruct: 'QMdiAreaT', lispKind: 'label', hwaSignal: 'onSubWindow', byteFootprint: 64, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Multi-document area' },
+  { qtClass: 'QFormLayout', category: 'container', cppStruct: 'QFormLayoutT', lispKind: 'label', hwaSignal: 'onLayout', byteFootprint: 36, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: '2-column form layout' },
+  { qtClass: 'QSpacerItem', category: 'container', cppStruct: 'QSpacerItemT', lispKind: 'label', hwaSignal: 'onSpacer', byteFootprint: 24, esp32Ready: true, desktopReady: true, mobileReady: true, wasmReady: true, headlessSummary: 'Zero-draw spacer item' },
 ];
 
 export const QT_CATEGORY_LABELS: Record<QtElementCategory, string> = {
-  display: 'Display',
-  input: 'Input',
+  display: 'Displays',
+  input: 'Inputs',
+  view: 'Views',
   container: 'Containers & Layouts',
-  chrome: 'Chrome & Feedback',
+  chrome: 'Chrome',
   hardware: 'Sensors & Parts',
   network: 'Network',
 };
@@ -417,6 +457,49 @@ ${structs}
 
 // Used widget types in "${safeApp}":
 // ${usedEntries.length > 0 ? usedEntries.map((e) => e.qtClass).join(', ') : '(empty () app)'}
+
+struct WidgetDescriptor {
+  const char* qt_class;
+  const char* hwa_signal;
+  uint16_t footprint_bytes;
+  uint8_t is_interactive;
+};
+
+inline constexpr WidgetDescriptor kCatalogDescriptors[] = {
+${QT_MOCLESS_COMPAT_MATRIX.map(
+  (entry) =>
+    `  { "${entry.qtClass}", "${entry.hwaSignal}", ${entry.byteFootprint}u, ${entry.lispKind === 'button' || entry.lispKind === 'slider' || entry.lispKind === 'toggle' ? 1 : 0}u },`
+).join('\n')}
+};
+
+using WidgetEventFn = void (*)(const WidgetBase&, const char* event_name, const char* payload, void* ctx);
+
+struct EventDispatchEntry {
+  const char* qt_class;
+  const char* signal_name;
+  WidgetEventFn handler;
+};
+
+inline bool dispatch_widget_event(
+    const EventDispatchEntry* table,
+    size_t table_len,
+    const WidgetBase& widget,
+    const char* qt_class,
+    const char* event_name,
+    const char* payload,
+    void* ctx = nullptr) noexcept {
+  if (!table || !qt_class || !event_name) return false;
+  for (size_t i = 0; i < table_len; ++i) {
+    const char* a = table[i].qt_class;
+    const char* b = qt_class;
+    while (*a && *b && *a == *b) { ++a; ++b; }
+    if (*a == *b && table[i].handler) {
+      table[i].handler(widget, event_name, payload, ctx);
+      return true;
+    }
+  }
+  return false;
+}
 
 template <typename DrawFn>
 inline void dispatch_render(const WidgetBase* items, size_t count, DrawFn&& draw) noexcept {

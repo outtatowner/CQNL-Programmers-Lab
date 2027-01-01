@@ -69,7 +69,9 @@ export function QtAppSurface({
   const handleSetVal = (w: QtCanvasWidget, nextVal: string) => {
     onUpdateWidgetValue?.(w.id, nextVal);
     const ev: HandlerEventType =
-      w.qtClass === 'QCheckBox' || w.qtClass === 'QRadioButton' ? 'onToggle' : 'onChange';
+      w.qtClass === 'QCheckBox' || w.qtClass === 'QRadioButton' || w.qtClass === 'QToggleSwitch'
+        ? 'onToggle'
+        : 'onChange';
     const fired = onTriggerWidgetEvent?.(w.id, ev) ?? false;
     setLastAction(fired ? `#${w.id}.${ev} (${nextVal})` : `${w.id} = ${nextVal}`);
   };

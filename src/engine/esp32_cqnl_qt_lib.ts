@@ -19,6 +19,7 @@ import {
   type Esp32BoardConfig,
 } from './esp32s3';
 import type { FlashProjectFile } from './esp32_ide';
+import { CQNL_PRIMITIVE_T, qtClassToT } from './qt_t_typemap';
 import {
   EIGHT_CRAFT_CHROMOSOME,
   QCNL10_BANACH_GAMMA,
@@ -602,10 +603,11 @@ static_assert(sizeof(ContinuumPage4096) == 4096, "ContinuumPage4096 must be exac
 } // namespace cqnl::q16
 `;
 
-  const widgetTable = widgets.slice(0, 24).map(
-    (w) =>
-      `  { "${escapeCString(w.id)}", "${escapeCString(w.qtClass)}", "${escapeCString(w.label)}", ${Math.round(w.x)}, ${Math.round(w.y)}, ${Math.round(w.w)}, ${Math.round(w.h)} },`
-  ).join('\n');
+  const primitiveEnumEntries = CQNL_PRIMITIVE_T.map((t, i) => `  ${t.toUpperCase()} = ${i},`).join('\n');
+  const widgetTable = widgets.map((w) => {
+    const prim = qtClassToT(w.qtClass).toUpperCase();
+    return `  { "${escapeCString(w.id)}", "${escapeCString(w.qtClass)}", "${escapeCString(w.label)}", CqnlPrimitiveTag::${prim}, ${Math.round(w.x)}, ${Math.round(w.y)}, ${Math.round(w.w)}, ${Math.round(w.h)} },`;
+  }).join('\n');
 
   const qtFaceHeader = `// Zero-moc ESP32_CQNL_QT<T> — Freestanding Qt6QuadbitFace & 16-Slot SelfEmitRing
 // No meta-object macro, no moc codegen, no heap allocation.
@@ -650,16 +652,36 @@ class SelfEmitRing {
   size_t head_ = 0u;
 };
 
+enum class CqnlPrimitiveTag : uint8_t {
+${primitiveEnumEntries}
+};
+
 struct WidgetRect {
   const char* id;
   const char* qt_class;
   const char* label;
+  CqnlPrimitiveTag primitive_t;
   int16_t x, y, w, h;
 };
 
 inline constexpr WidgetRect kIdeWidgets[] = {
-${widgetTable || '  { "root", "QWidget", "Root Surface", 0, 0, 240, 240 },'}
+${widgetTable || '  { "root", "QWidget", "Root Surface", CqnlPrimitiveTag::NIL, 0, 0, 240, 240 },'}
 };
+
+inline constexpr size_t kIdeWidgetCount = sizeof(kIdeWidgets) / sizeof(kIdeWidgets[0]);
+
+using WidgetDispatchCb = void (*)(const WidgetRect&, uint8_t event_code, int32_t value_q16, void* ctx);
+
+inline bool dispatch_ide_widget_event(
+    size_t widget_index,
+    uint8_t event_code,
+    int32_t value_q16,
+    WidgetDispatchCb cb,
+    void* ctx = nullptr) noexcept {
+  if (!cb || widget_index >= kIdeWidgetCount) return false;
+  cb(kIdeWidgets[widget_index], event_code, cqnl::q16::ban3(value_q16), ctx);
+  return true;
+}
 
 template <typename T, QtQuadPlane Plane = QtQuadPlane::CQNL>
 class ESP32_CQNL_QT {

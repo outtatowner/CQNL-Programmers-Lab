@@ -66,6 +66,13 @@ export interface Esp32FlashPanelProps {
 }
 
 const BAUD_OPTIONS = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600] as const;
+const PIO_VM_ENV_OPTIONS = [
+  'esp32_s3_cqnl_vm',
+  'esp32_cqnl_vm',
+  'esp32_c3_cqnl_vm',
+  'esp32_c6_cqnl_vm',
+  'esp32_s2_cqnl_vm',
+] as const;
 
 /** Parses GCC/PlatformIO error locations like `src/main.cpp:42:5: error: ...` */
 function parseCompilerLoc(line: string): CompilerDiagnosticLoc | null {
@@ -144,7 +151,13 @@ export function Esp32FlashPanel({
   onJumpToFileLine,
 }: Esp32FlashPanelProps) {
   const chip = getEsp32Chip(config.chip);
-  const pioEnv = `${chip.id}_cqnl`;
+  const defaultPioEnv = `${chip.id}_cqnl`;
+  const envOptions = useMemo(
+    () => Array.from(new Set<string>([defaultPioEnv, ...PIO_VM_ENV_OPTIONS])),
+    [defaultPioEnv]
+  );
+  const [selectedEnv, setSelectedEnv] = useState<string>(defaultPioEnv);
+  const pioEnv = envOptions.includes(selectedEnv) ? selectedEnv : defaultPioEnv;
   const safeProjectId = useMemo(
     () => projectId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'cqnl_app',
     [projectId]
@@ -491,6 +504,19 @@ export function Esp32FlashPanel({
             {BAUD_OPTIONS.map((b) => (
               <option key={b} value={b}>
                 {b} baud
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="PlatformIO target environment"
+            value={pioEnv}
+            onChange={(e) => setSelectedEnv(e.target.value)}
+            className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          >
+            {envOptions.map((envName) => (
+              <option key={envName} value={envName}>
+                {envName}
               </option>
             ))}
           </select>

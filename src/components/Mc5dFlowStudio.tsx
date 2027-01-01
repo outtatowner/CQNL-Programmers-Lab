@@ -43,6 +43,7 @@ import {
   StepForward,
   Sun,
   Terminal,
+  Usb,
   Users,
   Workflow,
   Wrench,
@@ -1530,6 +1531,16 @@ export function Mc5dFlowStudio({
               />
               <Cpu className="h-3 w-3" />
               <span className="hidden lg:inline">Ollama</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenIdeTab('package')}
+              title="Open LOCAL_HOST_HARDWARE Build, USB Flash & Serial Monitor"
+              className="inline-flex items-center gap-1 rounded border border-emerald-300/80 bg-emerald-50 px-2 py-1 font-mono text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
+            >
+              <Usb className="h-3 w-3" />
+              <span className="hidden sm:inline">Flash</span>
             </button>
 
             <button
