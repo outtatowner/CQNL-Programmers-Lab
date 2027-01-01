@@ -2708,8 +2708,19 @@ export function Mc5dFlowStudio({
           ctxMenu.coord.y,
           ctxMenu.coord.z
         );
-        const match = resolveFlowNodeForVoxel(flowRoot, ctxMenu.coord, holonMeta);
-        const subBlocks = match
+        const match = isInternalView
+          ? (() => {
+              const child = findInternalChildAtCoord(
+                activeFlowNode,
+                ctxMenu.coord.t,
+                ctxMenu.coord.x,
+                ctxMenu.coord.y,
+                ctxMenu.coord.z
+              );
+              return child ? { node: child, pathIds: [...flowTrail.map((n) => n.id), child.id] } : null;
+            })()
+          : resolveFlowNodeForVoxel(flowRoot, ctxMenu.coord, holonMeta);
+        const subBlocks = match && !match.node.isTerminalOrigin
           ? match.node.children.filter((c) => !c.isTerminalOrigin)
           : [];
         const cls = classifyVoxelBlock(ctxMenu.coord.blockId);
@@ -2759,7 +2770,20 @@ export function Mc5dFlowStudio({
       {/* Block Internals Exploded Modal */}
       {explodedBlock && (() => {
         const holonMeta = getHolonAt(displayWorld, explodedBlock.t, explodedBlock.x, explodedBlock.y, explodedBlock.z);
-        const match = resolveFlowNodeForVoxel(flowRoot, explodedBlock, holonMeta);
+        const match = isInternalView
+          ? (() => {
+              const child = findInternalChildAtCoord(
+                activeFlowNode,
+                explodedBlock.t,
+                explodedBlock.x,
+                explodedBlock.y,
+                explodedBlock.z
+              );
+              return child && !child.isTerminalOrigin
+                ? { node: child, pathIds: [...flowTrail.map((n) => n.id), child.id] }
+                : null;
+            })()
+          : resolveFlowNodeForVoxel(flowRoot, explodedBlock, holonMeta);
         const modalWidget =
           widgets.find(
             (w) =>

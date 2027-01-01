@@ -74,3 +74,24 @@ npm run pack:source
 npm run release:verify
 ```
 
+## Documentation Map
+
+| Document | Topic & Scope |
+| --- | --- |
+| [COAUTHOR.md](./COAUTHOR.md) | Reciprocal Human ↔ Si co-author surface: holes, qualia channel, shared journal, congruence metric, and machine focus at `(. asm (. lisp ()))`. |
+| [CORNERSTONE_5D.md](./CORNERSTONE_5D.md) | Studio 5D cornerstone specification for the CQNL VM peer `mesh<T>` model (`SIMULATED_HOST_MODEL`). |
+| [EMIT_T_SPINE.md](./EMIT_T_SPINE.md) | End-to-end typemap spine `(. asm (. Qt<T> (. lisp ())))` tying UI, Lisp, and ASM emitters together. |
+| [GENERATOR_TTT_DIAL_2P.md](./GENERATOR_TTT_DIAL_2P.md) | Two-player human Tic-Tac-Toe Dial generator patch and file map. |
+| [OLLAMA.md](./OLLAMA.md) | Local Ollama AI backend setup, prerequisites, and configuration without cloud API keys. |
+| [QT_T_TYPEMAP.md](./QT_T_TYPEMAP.md) | Primitive `Qt<T>` typemap projection through 6NF datum rows into Quadbit state. |
+| [STUDENT_SELF.md](./STUDENT_SELF.md) | Product axiom `* → self → * · self := student` governing clean starting state and student ownership. |
+| [STUDIO_OLLAMA_UI.md](./STUDIO_OLLAMA_UI.md) | Forward-facing Ollama configuration and wait-bar UI components (`OllamaModelConfig`, `OllamaWaitBar`). |
+
+### Large Artifact Migration Path (GitHub Releases)
+
+Two checked-in directories account for most repository blob weight (`public/downloads/cqnl-programmers-lab-source.tar.gz` at ~4.1 MB and reference dumps under `public/assets/aistudio/` totaling ~11 MB). They are kept in place so `slice-manifest.json`, `public/downloads/source-release.json`, `SHA256SUMS.txt`, and `npm run release:verify` continue passing locally and in CI.
+
+To move them out of Git history when publishing on GitHub:
+1. Upload `public/downloads/cqnl-programmers-lab-source.tar.gz` and the `public/assets/aistudio/*` files to a tagged **GitHub Release**.
+2. Set `APP_URL` to the release download base URL when running `npm run pack:source` so `nostr-nip94.json` and `source-release.json` emit external HTTPS URLs while keeping matching SHA-256 `x`/`ox` digests.
+3. Add a lightweight fetch step in CI/deploy (verifying each file against `SHA256SUMS.txt`) before removing the binary blobs from git and adding them to `.gitignore`.

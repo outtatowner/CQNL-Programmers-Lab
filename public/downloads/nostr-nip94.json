@@ -2,20 +2,20 @@
   "schema": "cqnl.nostr-nip94.v1",
   "signingPolicy": "offline_bip340_only",
   "note": "Sign events offline using external BIP-340 key management. Never place nsec or signing secrets in git, CI logs, or client bundles.",
-  "baseUrlApplied": "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app",
-  "generatedAt": "2026-12-31T20:34:56.977Z",
+  "baseUrlApplied": "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app",
+  "generatedAt": "2027-01-01T14:24:23.452Z",
   "events": [
     {
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
       "content": "CQNL Programmers Lab clean source release archive",
       "relativePath": "public/downloads/cqnl-programmers-lab-source.tar.gz",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/downloads/cqnl-programmers-lab-source.tar.gz"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/downloads/cqnl-programmers-lab-source.tar.gz"
         ],
         [
           "m",
@@ -23,15 +23,15 @@
         ],
         [
           "x",
-          "519c9bd2a5ffa6b6d24cc92f30d75bf8d11a7ae3b84f1389533dc4d66e6b9d20"
+          "c938348cd571b198ecb2da478d5d0dd2ce1de8645a278d5f244cb706a4aea655"
         ],
         [
           "ox",
-          "519c9bd2a5ffa6b6d24cc92f30d75bf8d11a7ae3b84f1389533dc4d66e6b9d20"
+          "c938348cd571b198ecb2da478d5d0dd2ce1de8645a278d5f244cb706a4aea655"
         ],
         [
           "size",
-          "4295733"
+          "4865157"
         ],
         [
           "alt",
@@ -40,11 +40,11 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/downloads/cqnl-programmers-lab-source.tar.gz",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/downloads/cqnl-programmers-lab-source.tar.gz",
         "m application/gzip",
-        "x 519c9bd2a5ffa6b6d24cc92f30d75bf8d11a7ae3b84f1389533dc4d66e6b9d20",
-        "ox 519c9bd2a5ffa6b6d24cc92f30d75bf8d11a7ae3b84f1389533dc4d66e6b9d20",
-        "size 4295733",
+        "x c938348cd571b198ecb2da478d5d0dd2ce1de8645a278d5f244cb706a4aea655",
+        "ox c938348cd571b198ecb2da478d5d0dd2ce1de8645a278d5f244cb706a4aea655",
+        "size 4865157",
         "alt CQNL Programmers Lab clean source release archive"
       ]
     },
@@ -52,13 +52,56 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
+      "content": "CQNL study artifact: buildasimple_specification_document_uml_spec_a1e3e06a.html",
+      "relativePath": "public/assets/aistudio/buildasimple_specification_document_uml_spec_a1e3e06a.html",
+      "tags": [
+        [
+          "url",
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/buildasimple_specification_document_uml_spec_a1e3e06a.html"
+        ],
+        [
+          "m",
+          "text/html"
+        ],
+        [
+          "x",
+          "a1e3e06a21760249a91e860953ad067fc1e114427708463470d387f542788619"
+        ],
+        [
+          "ox",
+          "a1e3e06a21760249a91e860953ad067fc1e114427708463470d387f542788619"
+        ],
+        [
+          "size",
+          "35800"
+        ],
+        [
+          "alt",
+          "CQNL study artifact: buildasimple_specification_document_uml_spec_a1e3e06a.html"
+        ]
+      ],
+      "imeta": [
+        "imeta",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/buildasimple_specification_document_uml_spec_a1e3e06a.html",
+        "m text/html",
+        "x a1e3e06a21760249a91e860953ad067fc1e114427708463470d387f542788619",
+        "ox a1e3e06a21760249a91e860953ad067fc1e114427708463470d387f542788619",
+        "size 35800",
+        "alt CQNL study artifact: buildasimple_specification_document_uml_spec_a1e3e06a.html"
+      ]
+    },
+    {
+      "kind": 1063,
+      "unsigned": true,
+      "signingPolicy": "offline_bip340_only",
+      "created_at": 1798813463,
       "content": "CQNL study artifact: codebase_d1426ac9.txt",
       "relativePath": "public/assets/aistudio/codebase_d1426ac9.txt",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/codebase_d1426ac9.txt"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/codebase_d1426ac9.txt"
         ],
         [
           "m",
@@ -83,7 +126,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/codebase_d1426ac9.txt",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/codebase_d1426ac9.txt",
         "m text/plain",
         "x d1426ac926e534e1d1cce365baa8270f15bd2facd08e9c135e0870f6e046639e",
         "ox d1426ac926e534e1d1cce365baa8270f15bd2facd08e9c135e0870f6e046639e",
@@ -95,13 +138,13 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
       "content": "CQNL study artifact: engine.0.0_d355b6de.txt",
       "relativePath": "public/assets/aistudio/engine.0.0_d355b6de.txt",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/engine.0.0_d355b6de.txt"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/engine.0.0_d355b6de.txt"
         ],
         [
           "m",
@@ -126,7 +169,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/engine.0.0_d355b6de.txt",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/engine.0.0_d355b6de.txt",
         "m text/plain",
         "x c7f2d568de1b8f439c7a2f65eaab278b57ad4bf6a2e0e213a895e43f1727740e",
         "ox c7f2d568de1b8f439c7a2f65eaab278b57ad4bf6a2e0e213a895e43f1727740e",
@@ -138,13 +181,13 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
       "content": "CQNL study artifact: esp_07aa7ad2.txt",
       "relativePath": "public/assets/aistudio/esp_07aa7ad2.txt",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/esp_07aa7ad2.txt"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp_07aa7ad2.txt"
         ],
         [
           "m",
@@ -169,7 +212,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/esp_07aa7ad2.txt",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp_07aa7ad2.txt",
         "m text/plain",
         "x 4b255a1ad413a326a46dd780c8b95b2460f3585a6d062d1cded4ca81b5f73f36",
         "ox 4b255a1ad413a326a46dd780c8b95b2460f3585a6d062d1cded4ca81b5f73f36",
@@ -181,13 +224,13 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
       "content": "CQNL study artifact: esp_2a6b6c11.txt",
       "relativePath": "public/assets/aistudio/esp_2a6b6c11.txt",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/esp_2a6b6c11.txt"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp_2a6b6c11.txt"
         ],
         [
           "m",
@@ -212,7 +255,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/esp_2a6b6c11.txt",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp_2a6b6c11.txt",
         "m text/plain",
         "x 566a748901231902a7103bb95ee39c50e01412dc6c30b2fbb874a002dc0ce92f",
         "ox 566a748901231902a7103bb95ee39c50e01412dc6c30b2fbb874a002dc0ce92f",
@@ -224,13 +267,13 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
       "content": "CQNL study artifact: esp_e32660c8.txt",
       "relativePath": "public/assets/aistudio/esp_e32660c8.txt",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/esp_e32660c8.txt"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp_e32660c8.txt"
         ],
         [
           "m",
@@ -255,7 +298,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/esp_e32660c8.txt",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp_e32660c8.txt",
         "m text/plain",
         "x 2b05fd2bb491e4381459b0c0a93793f81fab12bb6ff5bf5f1c5fd1ef177032bf",
         "ox 2b05fd2bb491e4381459b0c0a93793f81fab12bb6ff5bf5f1c5fd1ef177032bf",
@@ -267,13 +310,13 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
       "content": "CQNL study artifact: esp_f1fda65c.txt",
       "relativePath": "public/assets/aistudio/esp_f1fda65c.txt",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/esp_f1fda65c.txt"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp_f1fda65c.txt"
         ],
         [
           "m",
@@ -298,7 +341,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/esp_f1fda65c.txt",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp_f1fda65c.txt",
         "m text/plain",
         "x a69235c2799ba1f302a1c396344025566eb7de9f1538c9dc75ed9e40b8bc01b5",
         "ox a69235c2799ba1f302a1c396344025566eb7de9f1538c9dc75ed9e40b8bc01b5",
@@ -310,13 +353,56 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
+      "content": "CQNL study artifact: esp32s3_cqnl_tic-tac-toe.zip_aa684199.txt",
+      "relativePath": "public/assets/aistudio/esp32s3_cqnl_tic-tac-toe.zip_aa684199.txt",
+      "tags": [
+        [
+          "url",
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp32s3_cqnl_tic-tac-toe.zip_aa684199.txt"
+        ],
+        [
+          "m",
+          "text/plain"
+        ],
+        [
+          "x",
+          "2b522f6d05b72e47c5bf3ff87e145e62ab2e55c70997896b64352e14226b9428"
+        ],
+        [
+          "ox",
+          "2b522f6d05b72e47c5bf3ff87e145e62ab2e55c70997896b64352e14226b9428"
+        ],
+        [
+          "size",
+          "139540"
+        ],
+        [
+          "alt",
+          "CQNL study artifact: esp32s3_cqnl_tic-tac-toe.zip_aa684199.txt"
+        ]
+      ],
+      "imeta": [
+        "imeta",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/esp32s3_cqnl_tic-tac-toe.zip_aa684199.txt",
+        "m text/plain",
+        "x 2b522f6d05b72e47c5bf3ff87e145e62ab2e55c70997896b64352e14226b9428",
+        "ox 2b522f6d05b72e47c5bf3ff87e145e62ab2e55c70997896b64352e14226b9428",
+        "size 139540",
+        "alt CQNL study artifact: esp32s3_cqnl_tic-tac-toe.zip_aa684199.txt"
+      ]
+    },
+    {
+      "kind": 1063,
+      "unsigned": true,
+      "signingPolicy": "offline_bip340_only",
+      "created_at": 1798813463,
       "content": "CQNL study artifact: FNK0083.MAIN_0a98a5ef-1d2f-44ff-8548-d39023682e8e_9645cf3c.jpg",
       "relativePath": "public/assets/aistudio/FNK0083.MAIN_0a98a5ef-1d2f-44ff-8548-d39023682e8e_9645cf3c.jpg",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/FNK0083.MAIN_0a98a5ef-1d2f-44ff-8548-d39023682e8e_9645cf3c.jpg"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/FNK0083.MAIN_0a98a5ef-1d2f-44ff-8548-d39023682e8e_9645cf3c.jpg"
         ],
         [
           "m",
@@ -341,7 +427,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/FNK0083.MAIN_0a98a5ef-1d2f-44ff-8548-d39023682e8e_9645cf3c.jpg",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/FNK0083.MAIN_0a98a5ef-1d2f-44ff-8548-d39023682e8e_9645cf3c.jpg",
         "m image/jpeg",
         "x 9645cf3c044bdb0f62dcc615d340d05be3f7fa9147edf42be5e5a543dbf0f786",
         "ox 9645cf3c044bdb0f62dcc615d340d05be3f7fa9147edf42be5e5a543dbf0f786",
@@ -353,13 +439,13 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
       "content": "CQNL study artifact: FNK0083.PT01_e45fe1d9-4aa0-4e28-b89c-9db5536e74a2_3d0b951a.jpg",
       "relativePath": "public/assets/aistudio/FNK0083.PT01_e45fe1d9-4aa0-4e28-b89c-9db5536e74a2_3d0b951a.jpg",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/FNK0083.PT01_e45fe1d9-4aa0-4e28-b89c-9db5536e74a2_3d0b951a.jpg"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/FNK0083.PT01_e45fe1d9-4aa0-4e28-b89c-9db5536e74a2_3d0b951a.jpg"
         ],
         [
           "m",
@@ -384,7 +470,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/FNK0083.PT01_e45fe1d9-4aa0-4e28-b89c-9db5536e74a2_3d0b951a.jpg",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/FNK0083.PT01_e45fe1d9-4aa0-4e28-b89c-9db5536e74a2_3d0b951a.jpg",
         "m image/jpeg",
         "x 3d0b951a02773ab7ccd3e5ee962f95100acbc9afa937c65114a93cc974b2aa8d",
         "ox 3d0b951a02773ab7ccd3e5ee962f95100acbc9afa937c65114a93cc974b2aa8d",
@@ -396,13 +482,56 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
+      "content": "CQNL study artifact: image_06d2269e.png",
+      "relativePath": "public/assets/aistudio/image_06d2269e.png",
+      "tags": [
+        [
+          "url",
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/image_06d2269e.png"
+        ],
+        [
+          "m",
+          "image/png"
+        ],
+        [
+          "x",
+          "06d2269e0da2a8fcf68189b3fb7ee522cbf28bd1da9da63ccb510c1712e7c3fb"
+        ],
+        [
+          "ox",
+          "06d2269e0da2a8fcf68189b3fb7ee522cbf28bd1da9da63ccb510c1712e7c3fb"
+        ],
+        [
+          "size",
+          "811283"
+        ],
+        [
+          "alt",
+          "CQNL study artifact: image_06d2269e.png"
+        ]
+      ],
+      "imeta": [
+        "imeta",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/image_06d2269e.png",
+        "m image/png",
+        "x 06d2269e0da2a8fcf68189b3fb7ee522cbf28bd1da9da63ccb510c1712e7c3fb",
+        "ox 06d2269e0da2a8fcf68189b3fb7ee522cbf28bd1da9da63ccb510c1712e7c3fb",
+        "size 811283",
+        "alt CQNL study artifact: image_06d2269e.png"
+      ]
+    },
+    {
+      "kind": 1063,
+      "unsigned": true,
+      "signingPolicy": "offline_bip340_only",
+      "created_at": 1798813463,
       "content": "CQNL study artifact: qt_72bfeafd.txt",
       "relativePath": "public/assets/aistudio/qt_72bfeafd.txt",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/qt_72bfeafd.txt"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/qt_72bfeafd.txt"
         ],
         [
           "m",
@@ -427,7 +556,7 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/qt_72bfeafd.txt",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/qt_72bfeafd.txt",
         "m text/plain",
         "x 72bfeafd332b16c355d2ec34b4a6791dd43ae4bbfcbebfe15fefa936611d69c4",
         "ox 72bfeafd332b16c355d2ec34b4a6791dd43ae4bbfcbebfe15fefa936611d69c4",
@@ -439,13 +568,13 @@
       "kind": 1063,
       "unsigned": true,
       "signingPolicy": "offline_bip340_only",
-      "created_at": 1798749296,
+      "created_at": 1798813463,
       "content": "CQNL study artifact: qt_nomoc_3637c6db.txt",
       "relativePath": "public/assets/aistudio/qt_nomoc_3637c6db.txt",
       "tags": [
         [
           "url",
-          "https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/qt_nomoc_3637c6db.txt"
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/qt_nomoc_3637c6db.txt"
         ],
         [
           "m",
@@ -470,12 +599,98 @@
       ],
       "imeta": [
         "imeta",
-        "url https://ais-dev-amhcvaps4d7qja5x7i3ong-256344402093.us-west1.run.app/assets/aistudio/qt_nomoc_3637c6db.txt",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/qt_nomoc_3637c6db.txt",
         "m text/plain",
         "x 3637c6db74d7ae356ce0658fdf5b6e37d0ae0195bae369e84b0bae327eb7c545",
         "ox 3637c6db74d7ae356ce0658fdf5b6e37d0ae0195bae369e84b0bae327eb7c545",
         "size 52861",
         "alt CQNL study artifact: qt_nomoc_3637c6db.txt"
+      ]
+    },
+    {
+      "kind": 1063,
+      "unsigned": true,
+      "signingPolicy": "offline_bip340_only",
+      "created_at": 1798813463,
+      "content": "CQNL study artifact: spec_buildasimple_v4_bf812d44.md",
+      "relativePath": "public/assets/aistudio/spec_buildasimple_v4_bf812d44.md",
+      "tags": [
+        [
+          "url",
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/spec_buildasimple_v4_bf812d44.md"
+        ],
+        [
+          "m",
+          "text/markdown"
+        ],
+        [
+          "x",
+          "bf812d44c1f52aa5c6df2f5ad46c695013f30d3ae39c18a70491372034766d59"
+        ],
+        [
+          "ox",
+          "bf812d44c1f52aa5c6df2f5ad46c695013f30d3ae39c18a70491372034766d59"
+        ],
+        [
+          "size",
+          "6658"
+        ],
+        [
+          "alt",
+          "CQNL study artifact: spec_buildasimple_v4_bf812d44.md"
+        ]
+      ],
+      "imeta": [
+        "imeta",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/spec_buildasimple_v4_bf812d44.md",
+        "m text/markdown",
+        "x bf812d44c1f52aa5c6df2f5ad46c695013f30d3ae39c18a70491372034766d59",
+        "ox bf812d44c1f52aa5c6df2f5ad46c695013f30d3ae39c18a70491372034766d59",
+        "size 6658",
+        "alt CQNL study artifact: spec_buildasimple_v4_bf812d44.md"
+      ]
+    },
+    {
+      "kind": 1063,
+      "unsigned": true,
+      "signingPolicy": "offline_bip340_only",
+      "created_at": 1798813463,
+      "content": "CQNL study artifact: tictactoe_specification_document_uml_spec_a2799a09.html",
+      "relativePath": "public/assets/aistudio/tictactoe_specification_document_uml_spec_a2799a09.html",
+      "tags": [
+        [
+          "url",
+          "https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/tictactoe_specification_document_uml_spec_a2799a09.html"
+        ],
+        [
+          "m",
+          "text/html"
+        ],
+        [
+          "x",
+          "a2799a091100ca2e4c2a67cd29089c0c2e3ff46bcf05eea85d728d75a99f8d0c"
+        ],
+        [
+          "ox",
+          "a2799a091100ca2e4c2a67cd29089c0c2e3ff46bcf05eea85d728d75a99f8d0c"
+        ],
+        [
+          "size",
+          "36212"
+        ],
+        [
+          "alt",
+          "CQNL study artifact: tictactoe_specification_document_uml_spec_a2799a09.html"
+        ]
+      ],
+      "imeta": [
+        "imeta",
+        "url https://ais-dev-2adlxhkhzp25xoxppnzesj-138261176638.us-west2.run.app/assets/aistudio/tictactoe_specification_document_uml_spec_a2799a09.html",
+        "m text/html",
+        "x a2799a091100ca2e4c2a67cd29089c0c2e3ff46bcf05eea85d728d75a99f8d0c",
+        "ox a2799a091100ca2e4c2a67cd29089c0c2e3ff46bcf05eea85d728d75a99f8d0c",
+        "size 36212",
+        "alt CQNL study artifact: tictactoe_specification_document_uml_spec_a2799a09.html"
       ]
     }
   ]

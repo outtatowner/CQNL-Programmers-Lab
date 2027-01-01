@@ -1,5 +1,5 @@
-import type { CalcOp } from '../../engine/esp32_ide';
-import { CLEAN_STUDIO_APP_NAME } from '../../engine/student_self_app';
+import type { CalcOp } from '../../engine/ui_hwa';
+import { CLEAN_STUDIO_APP_NAME } from '../../engine/mc5d_flow_studio';
 import type { UiHwaSpec } from '../../engine/ui_hwa';
 import type { CodeLang } from '../CodeHighlight';
 

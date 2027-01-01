@@ -1,11 +1,11 @@
 {
   "filename": "cqnl-programmers-lab-source.tar.gz",
   "url": "/downloads/cqnl-programmers-lab-source.tar.gz",
-  "bytes": 4295733,
-  "sizeLabel": "4.10 MB",
-  "sha256": "519c9bd2a5ffa6b6d24cc92f30d75bf8d11a7ae3b84f1389533dc4d66e6b9d20",
-  "fileCount": 267,
-  "generatedAt": "2026-12-31T20:34:56.977Z",
+  "bytes": 4865157,
+  "sizeLabel": "4.64 MB",
+  "sha256": "c938348cd571b198ecb2da478d5d0dd2ce1de8645a278d5f244cb706a4aea655",
+  "fileCount": 306,
+  "generatedAt": "2027-01-01T14:24:23.452Z",
   "excludedDirs": [
     ".aistudio",
     ".git",

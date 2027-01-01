@@ -157,6 +157,25 @@ export function trimAtWordBoundary(text: string, maxChars = MAX_CLAUSE_CHARS): s
   return sliced.slice(0, cutoff).trim().replace(/[,\-–—;\s]+$/g, '');
 }
 
+/**
+ * Truncates text on word boundaries and drops any trailing unbalanced double-quoted
+ * fragment so generated labels, specs, and story snippets stay clean and balanced.
+ */
+export function truncateWordSafe(text: string, maxChars = MAX_CLAUSE_CHARS): string {
+  const cleaned = text.trim().replace(/\s+/g, ' ');
+  if (cleaned.length <= maxChars) return cleaned;
+  let cut = trimAtWordBoundary(cleaned, maxChars);
+  if (((cut.match(/"/g) ?? []).length % 2) !== 0) {
+    const lastQuote = cut.lastIndexOf('"');
+    if (lastQuote > 0) {
+      cut = cut.slice(0, lastQuote).trim().replace(/[,\-–—;:\s]+$/g, '');
+    } else {
+      cut = cut.replace(/"/g, '').trim();
+    }
+  }
+  return cut;
+}
+
 const COMPOUND_SPLIT_PATTERNS: RegExp[] = [
   // Comma-separated trigger/effect clauses
   /^(.{10,}?),\s+(.{10,})$/,
@@ -685,7 +704,7 @@ export function synthesizeFallbackFromStories(
 
   const normalized: NormalizedAiAppBundle = normalizeAiAppBundle(
     {
-      appName: `${model.name} (Stories)`,
+      appName: model.name,
       summary: `Deterministic fallback from ${aggregated.storyCount} user stor${aggregated.storyCount === 1 ? 'y' : 'ies'} (${aggregated.datum.length} datum, ${aggregated.factum.length} factum, ${aggregated.qualia.length} qualia).`,
       lispLoop: `(emit ${Math.max(1, aggregated.datum.length + aggregated.factum.length)})`,
       widgets: [],

@@ -421,7 +421,7 @@ pio device monitor -b ${config.serialBaud}
 Run these commands in the serial monitor @ **${config.serialBaud} baud**:
 | Command | Expected Result |
 | --- | --- |
-| \`status\` | Prints \`chip=${chip.id}\`, \`MAGIC=0x4D414749\` / active mode & epoch |
+| \`status\` | Prints \`chip=${chip.id}\`, \`MAGIC=0x34644F53\` / active mode & epoch |
 | \`damp\` | Prints \`STAS 0x00 OK\` and \`step 3: 0x00002000\` (Part A Q16.16 oracle match) |
 | \`ban3\` | Prints \`BAN3_Q16 = ±0x00007000\` |
 | \`step\` | Advances deterministic standing-wave epoch by 1 |

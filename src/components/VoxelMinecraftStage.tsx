@@ -1219,7 +1219,7 @@ export function VoxelMinecraftStage({
             });
             if (spec.lastOutput) rows.push({ k: 'Last Out', v: spec.lastOutput });
           }
-          rows.push({ k: 'Action', v: holon ? 'Click inspect · Shift+click break · Dbl-click internals' : 'Click edit · Shift+click break · Dbl-click inspect' });
+          rows.push({ k: 'Action', v: holon ? 'Click inspect · Right-click menu · Dbl-click internals' : 'Click edit · Right-click menu · Dbl-click inspect' });
           setHoverTip({
             x: relX,
             y: relY,

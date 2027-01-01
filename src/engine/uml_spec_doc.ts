@@ -1430,36 +1430,103 @@ export function synthesizeUmlDraftFromIdea(
   const lower = cleaned.toLowerCase();
   const profile = getEsp32Profile(config.profile);
 
-  const isGame = /tic[\s-]?tac|game|pong|snake|quiz|dice|board/i.test(lower);
-  const usesDial = /dial|pot|knob|rotary|slider|encoder/i.test(lower);
-  const usesTemp = /temp|thermo|heat|ntc|climate|fan/i.test(lower);
-  const usesLight = /light|lux|ldr|lamp|brightness|solar/i.test(lower);
-  const usesDist = /dist|sonar|ultra|prox|range|radar/i.test(lower);
-  const usesButton = /button|press|tap|click|switch|place|confirm/i.test(lower);
+  const isTicTacToe = /tic[\s-]?tac/i.test(lower);
+  const isGame = isTicTacToe || /game|pong|snake|quiz|dice|board/i.test(lower);
+  const usesDial = isTicTacToe || /dial|pot|knob|rotary|slider|encoder/i.test(lower);
+  const usesTemp = !isTicTacToe && /temp|thermo|heat|ntc|climate|fan/i.test(lower);
+  const usesLight = !isTicTacToe && /light|lux|ldr|lamp|brightness|solar/i.test(lower);
+  const usesDist = !isTicTacToe && /dist|sonar|ultra|prox|range|radar/i.test(lower);
+  const usesButton = isTicTacToe || /button|press|tap|click|switch|place|confirm/i.test(lower);
   const usesAudio = /beep|buzzer|alarm|chime|audio|sound|tone/i.test(lower);
-  const usesRgb = /rgb|led|glow|beacon|lamp|pulse|color/i.test(lower);
+  const usesRgb = !isTicTacToe && /rgb|led|glow|beacon|lamp|pulse|color/i.test(lower);
 
-  const inputLabel = usesDial
-    ? 'DialInput'
-    : usesTemp
-      ? 'TempSensor'
-      : usesLight
-        ? 'LightSensor'
-        : usesDist
-          ? 'RangeSensor'
-          : 'SensorInput';
+  const inputLabel = isTicTacToe
+    ? 'BoardCellInput'
+    : usesDial
+      ? 'DialInput'
+      : usesTemp
+        ? 'TempSensor'
+        : usesLight
+          ? 'LightSensor'
+          : usesDist
+            ? 'RangeSensor'
+            : 'SensorInput';
 
-  const inputAttr = usesDial
-    ? { name: 'dialPos', type: 'uint16', init: '0' }
-    : usesTemp
-      ? { name: 'tempC', type: 'int16', init: '24' }
-      : usesLight
-        ? { name: 'luxPct', type: 'uint8', init: '50' }
-        : usesDist
-          ? { name: 'distCm', type: 'uint16', init: '40' }
-          : { name: 'reading', type: 'int32', init: '12' };
+  const inputAttr = isTicTacToe
+    ? { name: 'cellIndex', type: 'uint8', init: '0' }
+    : usesDial
+      ? { name: 'dialPos', type: 'uint16', init: '0' }
+      : usesTemp
+        ? { name: 'tempC', type: 'int16', init: '24' }
+        : usesLight
+          ? { name: 'luxPct', type: 'uint8', init: '50' }
+          : usesDist
+            ? { name: 'distCm', type: 'uint16', init: '40' }
+            : { name: 'reading', type: 'int32', init: '12' };
 
   const thresholdVal = usesTemp ? '30' : usesLight ? '40' : usesDist ? '20' : isGame ? '8' : '50';
+
+  const ctrlStates = isTicTacToe
+    ? [
+        {
+          from: 'PLAYER_X',
+          event: 'onPlaceX',
+          guard: '(<= cellIndex 8)',
+          to: 'PLAYER_O',
+          action: '(emit 1)',
+        },
+        {
+          from: 'PLAYER_O',
+          event: 'onPlaceO',
+          guard: '(<= cellIndex 8)',
+          to: 'PLAYER_X',
+          action: '(emit 2)',
+        },
+        {
+          from: 'PLAYER_X',
+          event: 'onWinOrDraw',
+          guard: '1',
+          to: 'GAME_OVER',
+          action: '(emit 3)',
+        },
+        {
+          from: 'PLAYER_O',
+          event: 'onWinOrDraw',
+          guard: '1',
+          to: 'GAME_OVER',
+          action: '(emit 3)',
+        },
+        {
+          from: 'GAME_OVER',
+          event: 'onReset',
+          guard: '1',
+          to: 'PLAYER_X',
+          action: '(emit 0)',
+        },
+      ]
+    : [
+        {
+          from: 'IDLE',
+          event: usesDial ? 'onDialTurn' : usesButton ? 'onPress' : 'onSample',
+          guard: `(>= ${inputAttr.name} 0)`,
+          to: 'ACTIVE',
+          action: '(emit 1)',
+        },
+        {
+          from: 'ACTIVE',
+          event: 'onConfirm',
+          guard: `(>= ${inputAttr.name} threshold)`,
+          to: 'COMMITTED',
+          action: '(emit 2)',
+        },
+        {
+          from: 'COMMITTED',
+          event: 'onReset',
+          guard: '1',
+          to: 'IDLE',
+          action: '(emit 0)',
+        },
+      ];
 
   const classes: UmlClassNode[] = [
     {
@@ -1509,29 +1576,7 @@ export function synthesizeUmlDraftFromIdea(
         },
       ],
       invariants: [`(>= threshold 0)`, `(>= score 0)`],
-      states: [
-        {
-          from: 'IDLE',
-          event: usesDial ? 'onDialTurn' : usesButton ? 'onPress' : 'onSample',
-          guard: `(>= ${inputAttr.name} 0)`,
-          to: 'ACTIVE',
-          action: '(emit 1)',
-        },
-        {
-          from: 'ACTIVE',
-          event: 'onConfirm',
-          guard: `(>= ${inputAttr.name} threshold)`,
-          to: 'COMMITTED',
-          action: '(emit 2)',
-        },
-        {
-          from: 'COMMITTED',
-          event: 'onReset',
-          guard: '1',
-          to: 'IDLE',
-          action: '(emit 0)',
-        },
-      ],
+      states: ctrlStates,
     },
     {
       id: 'cls_view',
@@ -1564,7 +1609,7 @@ export function synthesizeUmlDraftFromIdea(
       fromId: 'cls_input',
       toId: 'cls_ctrl',
       kind: 'message',
-      label: usesDial ? 'dialEvent' : 'sensorReading',
+      label: isTicTacToe ? 'cellMove' : usesDial ? 'dialEvent' : 'sensorReading',
     },
     {
       id: 'rel_ctrl_view',
@@ -1581,7 +1626,7 @@ export function synthesizeUmlDraftFromIdea(
   if (usesTemp) hwParts.push('thermistor');
   if (usesLight) hwParts.push('photoresistor');
   if (usesDist) hwParts.push('ultrasonic sensor');
-  if (usesRgb || !usesAudio) hwParts.push('RGB LED');
+  if (!isTicTacToe && (usesRgb || !usesAudio)) hwParts.push('RGB LED');
   if (usesAudio) hwParts.push('buzzer');
 
   const userStories: UmlUserStoryAnnotation[] = [
@@ -1889,6 +1934,10 @@ export function applyLlmUmlCritique(
 
   const stateAdds = Array.isArray(data.statesToAdd) ? data.statesToAdd : [];
   const classesWithStates = nextClasses.map((cls) => {
+    const existing = cls.states ?? [];
+    const seenEdgeKeys = new Set(
+      existing.map((s) => `${s.from.toLowerCase()}::${s.event.toLowerCase()}::${s.to.toLowerCase()}`)
+    );
     const matching = stateAdds
       .filter((entry) => {
         const e = (entry ?? {}) as Record<string, unknown>;
@@ -1903,10 +1952,16 @@ export function applyLlmUmlCritique(
           to: String(e.to ?? 'FAULT_SAFE').trim() || 'FAULT_SAFE',
           action: String(e.action ?? '(emit 0)').trim() || '(emit 0)',
         };
+      })
+      .filter((s) => {
+        const key = `${s.from.toLowerCase()}::${s.event.toLowerCase()}::${s.to.toLowerCase()}`;
+        if (seenEdgeKeys.has(key)) return false;
+        seenEdgeKeys.add(key);
+        return true;
       });
     if (matching.length === 0) return cls;
     addedStates += matching.length;
-    return { ...cls, states: [...(cls.states ?? []), ...matching] };
+    return { ...cls, states: [...existing, ...matching] };
   });
 
   const existingStories = [...(model.userStories ?? [])];
@@ -1942,7 +1997,8 @@ export function applyLlmUmlCritique(
   const baseScore = deriveSpecScore(nextModel, compiled, aggregateUmlUserStories(existingStories), openQuestions.length);
   const llmScore = typeof data.score === 'number' && Number.isFinite(data.score) ? Math.round(data.score) : baseScore;
   const score = Math.max(0, Math.min(100, Math.max(baseScore, llmScore)));
-  const ratified = Boolean(data.ratified) || (score >= DEFAULT_SPEC_THRESHOLD && openQuestions.length === 0);
+  const ratified =
+    openQuestions.length === 0 && (Boolean(data.ratified) || score >= DEFAULT_SPEC_THRESHOLD);
 
   return {
     model: nextModel,

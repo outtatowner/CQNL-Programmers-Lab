@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Guard against tracked build and artifact directories
+        run: |
+          TRACKED=$(git ls-files .aistudio dev-dist)
+          if [ -n "$TRACKED" ]; then
+            echo "ERROR: Ignored build/artifact directories are tracked in git:"
+            echo "$TRACKED"
+            exit 1
+          fi
+          echo "OK: .aistudio/ and dev-dist/ are not tracked in git."
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check (strict TypeScript)
+        run: npm run lint
+
+      - name: Run unit and server smoke tests
+        run: npm test
+
+      - name: Build client and server bundles
+        run: npm run build
+
+      - name: Verify release manifests and checksums
+        run: npm run release:verify
+
+      - name: Check C++17 host syntax for ESP32 shim headers
+        run: |
+          g++ -std=c++17 -Wall -Wextra -fsyntax-only \
+            -I cqnl_vm_esp32_shim/include \
+            -x c++ cqnl_vm_esp32_shim/include/cqnl_vm_t.hpp
+          g++ -std=c++17 -Wall -Wextra -fsyntax-only \
+            -I cqnl_vm_esp32_shim/include \
+            -x c++ cqnl_vm_esp32_shim/include/cqnl_mesh_t.hpp
+          echo "OK: C++17 host syntax checks passed."

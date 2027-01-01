@@ -143,7 +143,7 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
   CORE: {
     heading: 'CORE_SUBSTRATE',
     body: [
-      `- Spec: ${CQNL_SPEC_VERSION} | Magic: QNL1 (0x314C4E51 LE) | Version: 0x0100 | Zero-heap deterministic execution.`,
+      `- Spec: ${CQNL_SPEC_VERSION} | Magic: QNL1 (0x314C4E51 LE) | 4dOS wire magic: 0x34644F53 | Version: 0x0100 | Zero-heap deterministic execution.`,
       `- Authorship axiom: self := student. Assistant is * (carrier): propose only; never claim self or unilaterally seal.`,
       `- Fixed-point Q16.16: UNITY=0x00010000 (65536), HALF=0x00008000 (32768), SANCTUARY/BAN3=0x00007000 (7/16=28672), PERMEABILITY=0x0000E000 (0.875), BANACH_GAMMA=0x0000F333 (~0.95), LYAP_DELTA=0x00000100 (256), HOST_MAX_REGS=16.`,
       `- Arithmetic: SMUL uses two's-complement arithmetic right-shift (oracle: mul(-1,1)===-1, NOT trunc-toward-zero). SADD/SSUB saturate to signed int32. Strict decimal parser (parseQ16Strict) admits only positive literals quantizing into [1,65535].`,
@@ -155,7 +155,7 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
     body: [
       `- Allowed primitives ONLY: define, if, emit, +, -, *, /, <, <=, >, >=, =, and, or, not.`,
       `- Forbidden: closures/lambda captures, recursion, dynamic heap allocation, floats, or invented helpers (NEVER emit make-6nf-entity-type, make-6nf-entity-tuple, set-game-state-*, get-game-state-*, makeMove).`,
-      `- Keep expressions concise, deterministic integer or Q16.16 forms ending in (emit <expr>).`,
+      `- Keep expressions concise, deterministic integer or Q16.16 forms ending in (emit <expr>). NEVER echo or duplicate the existing base Lisp.`,
       `- For dial/board games (e.g. tic-tac-toe): prefer QDial cell 0-8, Place button, Reset button, turn label, board label.`,
     ].join('\n'),
   },
@@ -164,7 +164,7 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
     body: [
       `- Supported event hooks: onClick | onChange | onToggle | onTick | onBoot | onDbCommit.`,
       `- Bind each handler explicitly to an existing widgetIndex/widgetId with deterministic fromState -> targetState transitions.`,
-      `- Prefer explicit fail-closed fault/reset transitions (e.g. ACTIVE -> FAULT_SAFE or IDLE).`,
+      `- Never emit duplicate (fromState, event, targetState) edges. Prefer explicit fail-closed fault/reset transitions (e.g. ACTIVE -> FAULT_SAFE or IDLE).`,
     ].join('\n'),
   },
   QT_UI: {
@@ -210,7 +210,8 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
     body: [
       `- Stereotypes: boundary | state-machine | specialist | entity | contract | actor.`,
       `- Operations carry pure integer/Lisp schemeExpr; invariants are Design-by-Contract predicates (e.g. "(>= reading 0)").`,
-      `- Separate humanist user stories into: datum (observable input), factum (deterministic transition/effect), qualia (operator feel/feedback). Avoid compounded clauses.`,
+      `- Separate humanist user stories into: datum (observable input), factum (deterministic transition/effect), qualia (operator feel/feedback). Avoid compounded clauses. NEVER truncate tokens mid-word.`,
+      `- For grid/board games (e.g. tic-tac-toe), model explicit BoardCellInput boundary controls rather than generic SensorInput.`,
       `- Include explicit safety invariants and fail-closed state transitions (e.g. onFault -> FAULT_SAFE).`,
     ].join('\n'),
   },
