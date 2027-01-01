@@ -13,7 +13,6 @@ import {
   Layers,
   LayoutGrid,
   Plus,
-  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -65,7 +64,6 @@ import {
   clampFontSize,
   clampWidgetToCircle,
   clampWidgetToScreen,
-  defaultWysiwygWidgets,
   formatFontStyleBadge,
   generateWysiwygCode,
   getCatalogItem,
@@ -581,38 +579,23 @@ export function QtWysiwygEditor({
     onChangeWidgets(reorderSiblingInContainer(widgets, widgetId, direction));
   };
 
-  const handlePreset = (preset: 'calculator' | 'sensor' | 'nested' | 'multipage' | 'blank') => {
-    const next = defaultWysiwygWidgets(config.profile, preset);
-    onChangeWidgets(next);
-    setActiveContainerId(null);
-    setShowFullPreview(preset === 'multipage');
-    setSelectedId(next[0]?.id ?? null);
-    setEditingId(null);
-    if (preset === 'calculator') onChangeAppName('CQNL Calculator');
-    else if (preset === 'sensor') onChangeAppName('Sensor HUD');
-    else if (preset === 'nested') onChangeAppName('Nested HWA HUD');
-    else if (preset === 'multipage') onChangeAppName('Multi-Page Hub');
-    else onChangeAppName('Custom () App');
-  };
-
   const handleGenerateFromSpec = () => {
-    const sourceModel = umlModel ?? null;
-    if (sourceModel) {
-      const next = buildMultiPageUiFromModel(sourceModel, config, {
-        allContractsPass: specDoc ? specDoc.status === 'contract_sealed' || specDoc.classes.some((c) => c.invariants.length > 0) : true,
-        statusNote: specDoc
-          ? `${specDoc.status === 'contract_sealed' ? 'Contract' : 'Spec'} v${specDoc.version} · 0 heap`
-          : undefined,
-      });
-      onChangeWidgets(next);
-      onChangeAppName(sourceModel.name);
-      setActiveContainerId(null);
-      setShowFullPreview(true);
-      setSelectedId(next.find((w) => w.qtClass === 'QTabWidget')?.id ?? next[0]?.id ?? null);
-      setEditingId(null);
-      return;
-    }
-    handlePreset('multipage');
+    const sourceModel = umlModel && umlModel.classes.length > 0 ? umlModel : null;
+    if (!sourceModel) return;
+    const next = buildMultiPageUiFromModel(sourceModel, config, {
+      allContractsPass: specDoc
+        ? specDoc.status === 'contract_sealed' || specDoc.classes.some((c) => c.invariants.length > 0)
+        : true,
+      statusNote: specDoc
+        ? `${specDoc.status === 'contract_sealed' ? 'Contract' : 'Spec'} v${specDoc.version} · 0 heap`
+        : undefined,
+    });
+    onChangeWidgets(next);
+    onChangeAppName(sourceModel.name);
+    setActiveContainerId(null);
+    setShowFullPreview(true);
+    setSelectedId(next.find((w) => w.qtClass === 'QTabWidget')?.id ?? next[0]?.id ?? null);
+    setEditingId(null);
   };
 
   const handleWidgetPointerDown = (e: React.PointerEvent, w: QtCanvasWidget) => {
@@ -752,39 +735,16 @@ export function QtWysiwygEditor({
           </label>
 
           <div className="flex flex-wrap items-center gap-1">
-            {(['calculator', 'sensor', 'nested', 'multipage', 'blank'] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => handlePreset(p)}
-                className={`rounded border px-2 py-1 text-xs transition-colors ${
-                  p === 'multipage'
-                    ? 'border-emerald-300 bg-emerald-50 font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25'
-                    : p === 'nested'
-                      ? 'border-sky-300 bg-sky-50 font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800'
-                }`}
-              >
-                {p === 'sensor'
-                  ? 'Sensor HUD'
-                  : p === 'nested'
-                    ? 'Nested HWA'
-                    : p === 'multipage'
-                      ? 'Multi-Page'
-                      : p === 'blank'
-                        ? '() Blank'
-                        : 'Calculator'}
-              </button>
-            ))}
             <button
               type="button"
               onClick={handleGenerateFromSpec}
+              disabled={!umlModel || umlModel.classes.length === 0}
               title={
-                umlModel
+                umlModel && umlModel.classes.length > 0
                   ? `Generate tabbed multi-page UI from "${umlModel.name}"`
-                  : 'Generate tabbed multi-page embedded UI'
+                  : 'Add classes in UML→Scheme first to generate UI from live spec'
               }
-              className="inline-flex items-center gap-1 rounded border border-violet-300 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-800 transition-colors hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
+              className="inline-flex items-center gap-1 rounded border border-violet-300 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-800 transition-colors hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
             >
               <Sparkles className="h-3 w-3" />
               <span>From Spec</span>
@@ -2454,15 +2414,7 @@ export function QtWysiwygEditor({
             </div>
           ) : (
             <div className="flex flex-col items-start gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <p>Select any element on the canvas to inspect its C++17 mocless struct, Lisp binding, and cross-platform parity.</p>
-              <button
-                type="button"
-                onClick={() => handlePreset('calculator')}
-                className="inline-flex items-center gap-1 rounded border border-slate-200 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span>Restore Calculator</span>
-              </button>
+              <p>Select any element on the canvas to inspect its C++17 mocless struct, Lisp binding, and cross-platform parity, or add one from the palette on the left.</p>
             </div>
           )}
         </aside>

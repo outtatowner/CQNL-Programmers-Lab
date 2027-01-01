@@ -9,7 +9,6 @@ import {
   LayoutGrid,
   Plus,
   Repeat,
-  RotateCcw,
   Trash2,
   Workflow,
   Zap,
@@ -94,8 +93,6 @@ export interface HwaEditViewProps {
     valueType: Datastore6nfValueType;
   }) => void;
   onRetractAtom: (atomId: number) => void;
-  onQuickSeedTemplate: (templateId: 'thermostat' | 'calculator' | 'sensor_hud') => void;
-  onResetEmptyApp: () => void;
   onOpenTab: (tab: 'tensor' | 'idea' | 'wysiwyg' | 'handlers' | 'logic' | 'debug' | 'trace' | 'datastore' | 'package') => void;
   onDownloadFlashZip: () => void;
 }
@@ -125,8 +122,6 @@ export function HwaEditView({
   onSimulateVirtualStep,
   onPutAtom,
   onRetractAtom,
-  onQuickSeedTemplate,
-  onResetEmptyApp,
   onOpenTab,
   onDownloadFlashZip,
 }: HwaEditViewProps) {
@@ -434,38 +429,6 @@ export function HwaEditView({
           <span className="ml-auto text-slate-500 tabular-nums dark:text-slate-400">
             {model.container.count}/256 · {model.container.congruent ? 'EQUIV' : 'SKEW'}
           </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1 pt-0.5">
-          <button
-            type="button"
-            onClick={() => onQuickSeedTemplate('thermostat')}
-            className="rounded border border-sky-300/70 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200"
-          >
-            Thermostat
-          </button>
-          <button
-            type="button"
-            onClick={() => onQuickSeedTemplate('calculator')}
-            className="rounded border border-sky-300/70 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200"
-          >
-            Calculator
-          </button>
-          <button
-            type="button"
-            onClick={() => onQuickSeedTemplate('sensor_hud')}
-            className="rounded border border-sky-300/70 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200"
-          >
-            Sensor HUD
-          </button>
-          <button
-            type="button"
-            onClick={onResetEmptyApp}
-            className="ml-auto inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 font-mono text-[10px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            () Empty
-          </button>
         </div>
 
         <div className="mt-auto rounded border border-slate-200/80 bg-[#05070E] px-2 py-1 font-mono text-[9.5px] text-sky-200/90 tabular-nums">

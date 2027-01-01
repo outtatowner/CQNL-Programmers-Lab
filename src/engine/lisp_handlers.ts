@@ -895,3 +895,70 @@ export function renameWidgetInHandlers(
     ),
   }));
 }
+
+/**
+ * Returns every handler widgetId or set_widget targetWidgetId that does not
+ * correspond to any widget currently present in `widgets`.
+ */
+const SYSTEM_HANDLER_WIDGET_IDS = new Set(['system']);
+
+export function findDanglingHandlerWidgetIds(
+  handlers: ReadonlyArray<QtLispHandler>,
+  widgets: ReadonlyArray<QtCanvasWidget>
+): Array<{ handlerId: string; field: 'widgetId' | 'targetWidgetId'; missingWidgetId: string }> {
+  const validIds = new Set(widgets.map((w) => w.id));
+  const dangling: Array<{
+    handlerId: string;
+    field: 'widgetId' | 'targetWidgetId';
+    missingWidgetId: string;
+  }> = [];
+
+  for (const h of handlers) {
+    if (h.widgetId && !SYSTEM_HANDLER_WIDGET_IDS.has(h.widgetId) && !validIds.has(h.widgetId)) {
+      dangling.push({ handlerId: h.id, field: 'widgetId', missingWidgetId: h.widgetId });
+    }
+    for (const b of h.blocks) {
+      if (b.kind === 'set_widget' && b.targetWidgetId && !validIds.has(b.targetWidgetId)) {
+        dangling.push({
+          handlerId: h.id,
+          field: 'targetWidgetId',
+          missingWidgetId: b.targetWidgetId,
+        });
+      }
+    }
+  }
+  return dangling;
+}
+
+/**
+ * Reconciles handlers against the live widget list so zero dangling widget IDs
+ * remain after widget edits, deletions, or UML materialization.
+ */
+export function reconcileHandlersWithWidgets(
+  handlers: ReadonlyArray<QtLispHandler>,
+  widgets: ReadonlyArray<QtCanvasWidget>
+): QtLispHandler[] {
+  if (handlers.length === 0) return [];
+  const validIds = new Set(widgets.map((w) => w.id));
+  const fallbackDisplay = findPrimaryDisplayWidget([...widgets]);
+  const fallbackDisplayId = fallbackDisplay?.id ?? widgets[0]?.id ?? '';
+
+  return handlers
+    .filter(
+      (h) =>
+        Boolean(h.widgetId) &&
+        (SYSTEM_HANDLER_WIDGET_IDS.has(h.widgetId) || validIds.has(h.widgetId))
+    )
+    .map((h) => ({
+      ...h,
+      blocks: h.blocks.map((b) => {
+        if (b.kind === 'set_widget' && b.targetWidgetId && !validIds.has(b.targetWidgetId)) {
+          return fallbackDisplayId
+            ? { ...b, targetWidgetId: fallbackDisplayId }
+            : { ...b, targetWidgetId: h.widgetId };
+        }
+        return b;
+      }),
+    }));
+}
+

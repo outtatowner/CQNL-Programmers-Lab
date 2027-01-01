@@ -14,7 +14,15 @@
  */
 
 import { hex32 } from './cqnl';
-import { getEsp32Chip, type Esp32BoardConfig } from './esp32s3';
+import {
+  getBoardMemoryType,
+  getEffectiveFlashMb,
+  getEffectivePsramMb,
+  getEffectiveVddSpiMv,
+  getEsp32BoardModule,
+  getEsp32Chip,
+  type Esp32BoardConfig,
+} from './esp32s3';
 import { fnv1a64Hex } from './hwa_cons';
 import { executeLabCode } from './lab';
 
@@ -23,7 +31,8 @@ export const BUS_SELF_STATE_BYTES = 16;
 export const BUS_BIND_BYTES = 4;
 export const BUS_FRAME_BYTES = BUS_WORKSPACE_BYTES + BUS_SELF_STATE_BYTES + BUS_BIND_BYTES; // 64
 export const MAX_EPOC_SPECIALISTS = 4; // Classic 4-bit thread binding mask (0b0001..0b1111)
-export const MAX_EPOC_SPECIALISTS_P4 = 8; // ESP32-P4 8-bit thread binding mask (0x00..0xFF)
+export const MAX_EPOC_SPECIALISTS_N16R8 = 6; // ESP32-S3 N16R8 (16MB Flash / 8MB OPI PSRAM)
+export const MAX_EPOC_SPECIALISTS_P4 = 8; // ESP32-S3 N32R16V & ESP32-P4 8-bit thread binding mask (0x00..0xFF)
 
 export type EpocCoreId = 0 | 1 | 2; // 0 = HP0, 1 = HP1, 2 = LP0 (RISC-V low-power core on P4)
 export type EpocThreadSlot = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -38,11 +47,154 @@ export type EpocPresetId =
   | 'empty'
   | 'quad_planet'
   | 'quorum_reactor'
+  | 's3_n16r8_planet'
+  | 's3_n32r16v_planet'
   | 'p4_multimedia_planet'
   | 'p4_edge_compute_planet';
 
-export function getMaxEpocSpecialists(config?: Esp32BoardConfig): 4 | 8 {
-  return config?.chip === 'esp32_p4' ? MAX_EPOC_SPECIALISTS_P4 : MAX_EPOC_SPECIALISTS;
+export type EpocHardwareTierId =
+  | 'classic_sram'
+  | 's3_n16r8'
+  | 's3_n32r16v'
+  | 'p4_n16r16'
+  | 'p4_n32r32';
+
+export interface EpocHardwareProfile {
+  tierId: EpocHardwareTierId;
+  label: string;
+  boardBadge: string;
+  maxSpecialists: 4 | 6 | 8;
+  maxCore: EpocCoreId;
+  useBind8: boolean;
+  flashMb: number;
+  psramMb: number;
+  psramArenaBudgetKb: number;
+  defaultSpecialistArenaKb: number;
+  supportsPsramArenas: boolean;
+  supportsLpCore: boolean;
+  supportsPpa2dDma: boolean;
+  vddSpiMv: 1800 | 3300;
+  memoryType: string;
+  notes: string;
+}
+
+export function getEpocHardwareProfile(config?: Esp32BoardConfig): EpocHardwareProfile {
+  if (!config) {
+    return {
+      tierId: 'classic_sram',
+      label: 'Classic SRAM EPOC',
+      boardBadge: '4-slot · SRAM',
+      maxSpecialists: MAX_EPOC_SPECIALISTS,
+      maxCore: 1,
+      useBind8: false,
+      flashMb: 16,
+      psramMb: 0,
+      psramArenaBudgetKb: 0,
+      defaultSpecialistArenaKb: 0,
+      supportsPsramArenas: false,
+      supportsLpCore: false,
+      supportsPpa2dDma: false,
+      vddSpiMv: 3300,
+      memoryType: 'qio_qspi',
+      notes: 'Classic 4-slot 44:16:4 bus in internal SRAM.',
+    };
+  }
+
+  const chip = getEsp32Chip(config.chip);
+  const mod = getEsp32BoardModule(config.boardModule);
+  const flashMb = getEffectiveFlashMb(config);
+  const psramMb = getEffectivePsramMb(config);
+  const vddSpiMv = getEffectiveVddSpiMv(config);
+  const memoryType = getBoardMemoryType(config);
+
+  if (chip.id === 'esp32_p4') {
+    const is32 = psramMb >= 32 || mod?.id === 'p4_n32r32';
+    return {
+      tierId: is32 ? 'p4_n32r32' : 'p4_n16r16',
+      label: is32 ? 'ESP32-P4 N32R32 Workstation EPOC' : 'ESP32-P4 N16R16 Edge EPOC',
+      boardBadge: is32 ? 'P4 N32R32 · 8-slot · HP0/HP1/LP0' : 'P4 N16R16 · 8-slot · HP0/HP1/LP0',
+      maxSpecialists: MAX_EPOC_SPECIALISTS_P4,
+      maxCore: 2,
+      useBind8: true,
+      flashMb,
+      psramMb,
+      psramArenaBudgetKb: is32 ? 24 * 1024 : 12 * 1024,
+      defaultSpecialistArenaKb: is32 ? 2048 : 1024,
+      supportsPsramArenas: psramMb > 0,
+      supportsLpCore: true,
+      supportsPpa2dDma: true,
+      vddSpiMv: 3300,
+      memoryType: 'qio_hex',
+      notes: is32
+        ? '8-slot bind8 bus across HP0/HP1/LP0 (400 MHz) with 24 MB isolated Hex PSRAM DMA arenas, PPA 2D-DMA & PIE SIMD.'
+        : '8-slot bind8 bus across HP0/HP1/LP0 (400 MHz) with 12 MB isolated Hex PSRAM DMA arenas & Full Qt<T>.',
+    };
+  }
+
+  if (mod?.id === 's3_n32r16v' || (chip.id === 'esp32_s3' && config.flashMb === 32 && config.psramMb === 16)) {
+    return {
+      tierId: 's3_n32r16v',
+      label: 'ESP32-S3 N32R16V High-Memory EPOC',
+      boardBadge: 'N32R16V · 8-slot · 12MB PSRAM · 1.8V',
+      maxSpecialists: MAX_EPOC_SPECIALISTS_P4,
+      maxCore: 1,
+      useBind8: true,
+      flashMb: 32,
+      psramMb: 16,
+      psramArenaBudgetKb: 12 * 1024,
+      defaultSpecialistArenaKb: 1024,
+      supportsPsramArenas: true,
+      supportsLpCore: false,
+      supportsPpa2dDma: false,
+      vddSpiMv: 1800,
+      memoryType: 'opi_opi',
+      notes: '8-slot bind8 bus on Dual LX7 SMP with 12 MB isolated Octal PSRAM arenas, 32 MB OPI Flash XIP & Full Qt<T> (1.8V VDD_SPI).',
+    };
+  }
+
+  if (mod?.id === 's3_n16r8' || (chip.id === 'esp32_s3' && config.flashMb === 16 && config.psramMb === 8)) {
+    return {
+      tierId: 's3_n16r8',
+      label: 'ESP32-S3 N16R8 Octal-PSRAM EPOC',
+      boardBadge: 'N16R8 · 6-slot · 6MB PSRAM',
+      maxSpecialists: MAX_EPOC_SPECIALISTS_N16R8,
+      maxCore: 1,
+      useBind8: true,
+      flashMb: 16,
+      psramMb: 8,
+      psramArenaBudgetKb: 6 * 1024,
+      defaultSpecialistArenaKb: 512,
+      supportsPsramArenas: true,
+      supportsLpCore: false,
+      supportsPpa2dDma: false,
+      vddSpiMv: 3300,
+      memoryType: 'qio_opi',
+      notes: '6-slot bind8 bus on Dual LX7 SMP with 6 MB isolated Octal PSRAM arenas & 16 MB QIO Flash (3.3V VDD_SPI).',
+    };
+  }
+
+  return {
+    tierId: 'classic_sram',
+    label: `${chip.short} Classic EPOC`,
+    boardBadge: `${chip.short} · 4-slot · SRAM`,
+    maxSpecialists: MAX_EPOC_SPECIALISTS,
+    maxCore: (chip.logicalCores ?? chip.cores) >= 3 ? 2 : chip.cores > 1 ? 1 : 0,
+    useBind8: false,
+    flashMb,
+    psramMb,
+    psramArenaBudgetKb: 0,
+    defaultSpecialistArenaKb: 0,
+    supportsPsramArenas: false,
+    supportsLpCore: Boolean(chip.hasLpCore),
+    supportsPpa2dDma: Boolean(chip.hasPpa2dDma),
+    vddSpiMv,
+    memoryType,
+    notes: '4-slot bind4 44:16:4 bus in internal SRAM (select N16R8, N32R16V, or ESP32-P4 to unlock 6–8 slots & PSRAM arenas).',
+  };
+}
+
+export function getMaxEpocSpecialists(config?: Esp32BoardConfig): 4 | 6 | 8 {
+  return getEpocHardwareProfile(config).maxSpecialists;
 }
 
 export function getMaxEpocCore(config?: Esp32BoardConfig): EpocCoreId {
@@ -712,6 +864,182 @@ export function createEpocPlanet(
     });
   }
 
+  if (preset === 's3_n16r8_planet') {
+    return normalizePlanetBusState({
+      name: appName && appName !== 'Empty App' ? `${appName} N16R8 Planet` : 'ESP32-S3 N16R8 6-Slot Planet',
+      preset,
+      epoch: 0,
+      quorumPolicy: 'majority',
+      specialists: [
+        makeSpecialist({
+          id: 'spec_n16_sense',
+          name: 'sense_core',
+          role: 'SPI/I2C sensor acquisition & ADC filter',
+          entrySymbol: 'ebbe_entry_sense',
+          core: 0,
+          threadSlot: 0,
+          psramArenaKb: 512,
+          capabilities: ['sensor.adc', 'bus.44w', 'psram.opi_8mb'],
+          lispCode: `;; N16R8 C0: sensor acquisition\n(print (+ 24 2))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n16_logic',
+          name: 'logic_core',
+          role: 'BAN3 deterministic Lisp/VM control loop',
+          entrySymbol: 'ebbe_entry_logic',
+          core: 1,
+          threadSlot: 1,
+          psramArenaKb: 512,
+          capabilities: ['logic.lisp', 'vm.asm', 'quorum.vote'],
+          lispCode: `;; N16R8 C1: BAN3 control loop\n(print (* 6 7))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n16_ui',
+          name: 'ui_fb1',
+          role: 'Qt<T> /dev/fb1 strip-DMA compositor',
+          entrySymbol: 'ebbe_entry_ui',
+          core: 0,
+          threadSlot: 2,
+          psramArenaKb: 1024,
+          capabilities: ['ui.qt', 'fb1.strip_dma', 'psram.opi_8mb'],
+          lispCode: `;; N16R8 C0: Qt<T> fb1 frame\n(print (+ 240 240))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n16_store',
+          name: 'store_6nf_ring',
+          role: 'PSRAM-backed 6NF temporal ring + 16MB QIO SPIFFS',
+          entrySymbol: 'ebbe_entry_store',
+          core: 1,
+          threadSlot: 3,
+          psramArenaKb: 1024,
+          capabilities: ['store.6nf', 'flash.qio_16mb', 'quorum.seal'],
+          lispCode: `;; N16R8 C1: 6NF ring seal\n(print (+ 128 64))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n16_net',
+          name: 'radio_mesh',
+          role: 'Wi-Fi / BLE 5 peer telemetry bridge',
+          entrySymbol: 'ebbe_entry_radio',
+          core: 0,
+          threadSlot: 4,
+          psramArenaKb: 512,
+          capabilities: ['net.wifi', 'net.ble', 'peer.mesh'],
+          lispCode: `;; N16R8 C0: Wi-Fi/BLE peer sync\n(print (+ 100 16))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n16_guard',
+          name: 'watchdog_quorum',
+          role: 'Quorum verifier & thermal/voltage guard',
+          entrySymbol: 'ebbe_entry_guard',
+          core: 1,
+          threadSlot: 5,
+          psramArenaKb: 512,
+          capabilities: ['safety.watchdog', 'quorum.vote', 'vdd_spi.3v3'],
+          lispCode: `;; N16R8 C1: quorum verifier\n(print (+ 1 1))`,
+        }),
+      ],
+    });
+  }
+
+  if (preset === 's3_n32r16v_planet') {
+    return normalizePlanetBusState({
+      name: appName && appName !== 'Empty App' ? `${appName} N32R16V Planet` : 'ESP32-S3 N32R16V 8-Slot Planet',
+      preset,
+      epoch: 0,
+      quorumPolicy: 'supermajority',
+      specialists: [
+        makeSpecialist({
+          id: 'spec_n32_sense',
+          name: 'sense_array',
+          role: 'High-rate sensor DMA + Q16.16 pre-filter',
+          entrySymbol: 'ebbe_entry_sense_n32',
+          core: 0,
+          threadSlot: 0,
+          psramArenaKb: 1024,
+          capabilities: ['sensor.dma', 'dsp.q16', 'psram.opi_16mb'],
+          lispCode: `;; N32R16V C0: sensor DMA\n(print (+ 32 16))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n32_logic',
+          name: 'logic_kernel',
+          role: 'BAN3 multi-FSM Lisp/Scheme kernel',
+          entrySymbol: 'ebbe_entry_logic_n32',
+          core: 1,
+          threadSlot: 1,
+          psramArenaKb: 1024,
+          capabilities: ['logic.lisp', 'vm.asm', 'quorum.vote'],
+          lispCode: `;; N32R16V C1: BAN3 kernel\n(print (* 8 8))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n32_qt',
+          name: 'qt_full_fb1',
+          role: 'Full Qt<T> PSRAM double-buffered /dev/fb1',
+          entrySymbol: 'ebbe_entry_qt_n32',
+          core: 0,
+          threadSlot: 2,
+          psramArenaKb: 2048,
+          capabilities: ['ui.qt_full', 'fb1.psram_double', 'psram.opi_16mb'],
+          lispCode: `;; N32R16V C0: Full Qt<T> fb1\n(print (+ 320 240))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n32_flash',
+          name: 'opi_flash_xip',
+          role: '32 MB OPI Flash XIP asset & firmware vault (1.8V)',
+          entrySymbol: 'ebbe_entry_opi_xip',
+          core: 1,
+          threadSlot: 3,
+          psramArenaKb: 2048,
+          capabilities: ['flash.opi_32mb', 'vdd_spi.1v8', 'cache.xip'],
+          lispCode: `;; N32R16V C1: 32MB OPI vault\n(print (* 32 1024))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n32_6nf',
+          name: 'store_6nf_journal',
+          role: '6NF temporal datastore + snapshot journal',
+          entrySymbol: 'ebbe_entry_store_n32',
+          core: 0,
+          threadSlot: 4,
+          psramArenaKb: 2048,
+          capabilities: ['store.6nf', 'quorum.seal', 'psram.opi_16mb'],
+          lispCode: `;; N32R16V C0: 6NF journal\n(print (+ 512 256))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n32_net',
+          name: 'wifi_ble_hub',
+          role: 'Wi-Fi / BLE 5 / HTTP /dev/fb mirror server',
+          entrySymbol: 'ebbe_entry_net_n32',
+          core: 1,
+          threadSlot: 5,
+          psramArenaKb: 1024,
+          capabilities: ['net.wifi', 'net.ble', 'http.devfb'],
+          lispCode: `;; N32R16V C1: HTTP/BLE hub\n(print (+ 80 443))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n32_dsp',
+          name: 'audio_dsp_q16',
+          role: 'I2S audio & Q16.16 standing-wave DSP',
+          entrySymbol: 'ebbe_entry_dsp_n32',
+          core: 0,
+          threadSlot: 6,
+          psramArenaKb: 1024,
+          capabilities: ['audio.i2s', 'dsp.q16', 'bus.44w'],
+          lispCode: `;; N32R16V C0: Q16 DSP\n(print (* 48 8))`,
+        }),
+        makeSpecialist({
+          id: 'spec_n32_guard',
+          name: 'vdd_quorum_guard',
+          role: '1.8V VDD_SPI & 8-slot supermajority quorum guard',
+          entrySymbol: 'ebbe_entry_guard_n32',
+          core: 1,
+          threadSlot: 7,
+          psramArenaKb: 512,
+          capabilities: ['safety.watchdog', 'vdd_spi.1v8', 'quorum.vote'],
+          lispCode: `;; N32R16V C1: 1.8V quorum guard\n(print (+ 1800 0))`,
+        }),
+      ],
+    });
+  }
+
   // Default: minimal clean empty planet (1 root specialist slot preserving empty-app start)
   return normalizePlanetBusState({
     name: appName || '()',
@@ -738,11 +1066,16 @@ export function addEpocSpecialist(
   config: Esp32BoardConfig,
   opts?: { name?: string; role?: string; capabilities?: string[]; lispCode?: string; psramArenaKb?: number }
 ): EpocPlanet {
-  const maxSlots = getMaxEpocSpecialists(config);
+  const hw = getEpocHardwareProfile(config);
+  const maxSlots = hw.maxSpecialists;
   if (planet.specialists.length >= maxSlots) return planet;
   const usedSlots = new Set(planet.specialists.map((s) => s.threadSlot));
   const candidateSlots: ReadonlyArray<EpocThreadSlot> =
-    maxSlots === 8 ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3];
+    maxSlots === 8
+      ? [0, 1, 2, 3, 4, 5, 6, 7]
+      : maxSlots === 6
+        ? [0, 1, 2, 3, 4, 5]
+        : [0, 1, 2, 3];
   const freeSlot = candidateSlots.find((sl) => !usedSlots.has(sl)) ?? 0;
   const maxCore = getMaxEpocCore(config);
   const core: EpocCoreId =
@@ -752,6 +1085,12 @@ export function addEpocSpecialist(
         ? 1
         : 0;
   const name = sanitizeIdent(opts?.name ?? `specialist_${freeSlot}`);
+  const usedArenaKb = planet.specialists.reduce((acc, s) => acc + Math.max(0, s.psramArenaKb ?? 0), 0);
+  const remainingArenaKb = Math.max(0, hw.psramArenaBudgetKb - usedArenaKb);
+  const autoArenaKb =
+    hw.supportsPsramArenas && remainingArenaKb > 0
+      ? Math.min(hw.defaultSpecialistArenaKb, remainingArenaKb)
+      : undefined;
   const next = makeSpecialist({
     id: `spec_${freeSlot}_${Date.now().toString(36)}`,
     name,
@@ -761,8 +1100,8 @@ export function addEpocSpecialist(
     threadSlot: freeSlot,
     ...(opts?.psramArenaKb !== undefined
       ? { psramArenaKb: opts.psramArenaKb }
-      : maxSlots === 8
-        ? { psramArenaKb: 512 }
+      : autoArenaKb !== undefined
+        ? { psramArenaKb: autoArenaKb }
         : {}),
     capabilities: opts?.capabilities ?? ['worker.thread', 'bus.44w'],
     lispCode: opts?.lispCode ?? `;; ${name} (slot ${freeSlot})\n(print (+ ${freeSlot + 1} 10))`,
@@ -771,6 +1110,171 @@ export function addEpocSpecialist(
     ...planet,
     specialists: [...planet.specialists, next],
   });
+}
+
+export interface EpocBoardUpgradeResult {
+  planet: EpocPlanet;
+  tier: EpocHardwareProfile;
+  addedSlots: number;
+  allocatedArenaKb: number;
+  summary: string;
+}
+
+/**
+ * Non-destructively upgrades an active EPOC planet to match the selected board
+ * hardware tier (N16R8, N32R16V, ESP32-P4 N16R16, or ESP32-P4 N32R32):
+ * - Preserves 100% of existing user specialists and Lisp code.
+ * - Clamps cores for the target silicon and assigns isolated per-specialist PSRAM arenas.
+ * - Appends complementary board-tier specialists (up to the board's slot cap) when headroom exists.
+ */
+export function upgradeEpocPlanetForBoard(
+  planet: EpocPlanet,
+  config: Esp32BoardConfig
+): EpocBoardUpgradeResult {
+  const tier = getEpocHardwareProfile(config);
+  const clamped = clampPlanetCoresForChip(planet, config);
+
+  if (!tier.supportsPsramArenas) {
+    return {
+      planet: clamped,
+      tier,
+      addedSlots: 0,
+      allocatedArenaKb: clamped.specialists.reduce((s, sp) => s + (sp.psramArenaKb ?? 0), 0),
+      summary: `${tier.label}: cores aligned to ${tier.maxCore + 1} core(s) (${clamped.specialists.length}/${tier.maxSpecialists} slots).`,
+    };
+  }
+
+  const tierCapTag =
+    tier.tierId === 'p4_n32r32'
+      ? 'psram.hex_32mb'
+      : tier.tierId === 'p4_n16r16'
+        ? 'psram.hex_16mb'
+        : tier.tierId === 's3_n32r16v'
+          ? 'psram.opi_16mb'
+          : 'psram.opi_8mb';
+
+  let budgetLeft = tier.psramArenaBudgetKb;
+  const upgradedSpecialists = clamped.specialists.map((sp) => {
+    const desired =
+      sp.psramArenaKb && sp.psramArenaKb > 0
+        ? Math.min(sp.psramArenaKb, budgetLeft)
+        : Math.min(tier.defaultSpecialistArenaKb, budgetLeft);
+    budgetLeft = Math.max(0, budgetLeft - desired);
+    const caps = new Set(sp.capabilities);
+    caps.add(tierCapTag);
+    if (tier.vddSpiMv === 1800) caps.add('vdd_spi.1v8');
+    return {
+      ...sp,
+      psramArenaKb: desired,
+      capabilities: Array.from(caps),
+    };
+  });
+
+  let nextPlanet = normalizePlanetBusState({
+    ...clamped,
+    specialists: upgradedSpecialists,
+  });
+
+  const existingNames = new Set(nextPlanet.specialists.map((s) => s.name));
+  const recommendedAddons: Array<{
+    name: string;
+    role: string;
+    core: EpocCoreId;
+    psramArenaKb: number;
+    capabilities: string[];
+    lispCode: string;
+  }> =
+    tier.tierId === 'p4_n32r32' || tier.tierId === 'p4_n16r16'
+      ? [
+          {
+            name: 'ppa_qt_compositor',
+            role: 'Full Qt<T> double-buffered /dev/fb1 + PPA 2D-DMA',
+            core: 1,
+            psramArenaKb: tier.tierId === 'p4_n32r32' ? 4096 : 2048,
+            capabilities: ['ui.qt_full', 'mipi.dsi', 'ppa.2d_dma', tierCapTag],
+            lispCode: `;; P4 HP1: Full Qt<T> PPA 2D-DMA compositor\n(print (+ 1024 600))`,
+          },
+          {
+            name: 'pie_simd_worker',
+            role: 'RISC-V PIE SIMD edge-compute & Q16.16 DSP lane',
+            core: 0,
+            psramArenaKb: tier.tierId === 'p4_n32r32' ? 4096 : 2048,
+            capabilities: ['pie.simd', 'dsp.q16', 'dma.psram', tierCapTag],
+            lispCode: `;; P4 HP0: PIE SIMD Q16 vector tick\n(print (* 64 16))`,
+          },
+          {
+            name: 'lp0_watchdog',
+            role: 'LP0 RISC-V low-power heartbeat & quorum sentinel',
+            core: 2,
+            psramArenaKb: 128,
+            capabilities: ['core.lp0', 'safety.watchdog', 'quorum.vote'],
+            lispCode: `;; P4 LP0: low-power watchdog heartbeat\n(print (+ 1 0))`,
+          },
+        ]
+      : tier.tierId === 's3_n32r16v'
+        ? [
+            {
+              name: 'qt_full_fb1',
+              role: 'Full Qt<T> 16 MB OPI PSRAM double-buffered /dev/fb1',
+              core: 0,
+              psramArenaKb: 2048,
+              capabilities: ['ui.qt_full', 'fb1.psram_double', 'psram.opi_16mb', 'vdd_spi.1v8'],
+              lispCode: `;; N32R16V C0: Full Qt<T> fb1 buffer\n(print (+ 320 240))`,
+            },
+            {
+              name: 'opi_flash_vault',
+              role: '32 MB OPI Flash XIP asset & 6NF journal worker (1.8V)',
+              core: 1,
+              psramArenaKb: 2048,
+              capabilities: ['flash.opi_32mb', 'store.6nf', 'vdd_spi.1v8', 'quorum.seal'],
+              lispCode: `;; N32R16V C1: 32MB OPI 6NF vault\n(print (+ 32 16))`,
+            },
+          ]
+        : [
+            {
+              name: 'psram_ring_6nf',
+              role: 'N16R8 8 MB Octal PSRAM 6NF ring & telemetry buffer',
+              core: 1,
+              psramArenaKb: 1024,
+              capabilities: ['store.6nf', 'psram.opi_8mb', 'flash.qio_16mb', 'quorum.seal'],
+              lispCode: `;; N16R8 C1: Octal PSRAM 6NF ring\n(print (+ 16 8))`,
+            },
+          ];
+
+  let addedSlots = 0;
+  for (const addon of recommendedAddons) {
+    if (nextPlanet.specialists.length >= tier.maxSpecialists) break;
+    if (existingNames.has(addon.name)) continue;
+    const alloc = Math.min(addon.psramArenaKb, budgetLeft);
+    budgetLeft = Math.max(0, budgetLeft - alloc);
+    nextPlanet = addEpocSpecialist(nextPlanet, config, {
+      name: addon.name,
+      role: addon.role,
+      capabilities: addon.capabilities,
+      lispCode: addon.lispCode,
+      psramArenaKb: alloc,
+    });
+    // Pin explicit target core (e.g., LP0 core=2 on ESP32-P4)
+    const last = nextPlanet.specialists[nextPlanet.specialists.length - 1];
+    if (last && last.core !== addon.core && addon.core <= tier.maxCore) {
+      nextPlanet = updateEpocSpecialist(nextPlanet, last.id, { core: addon.core }, config);
+    }
+    existingNames.add(addon.name);
+    addedSlots += 1;
+  }
+
+  const allocatedArenaKb = nextPlanet.specialists.reduce(
+    (sum, s) => sum + Math.max(0, s.psramArenaKb ?? 0),
+    0
+  );
+
+  return {
+    planet: nextPlanet,
+    tier,
+    addedSlots,
+    allocatedArenaKb,
+    summary: `Upgraded EPOC to ${tier.label}: ${nextPlanet.specialists.length}/${tier.maxSpecialists} slots, ${(allocatedArenaKb / 1024).toFixed(1)}/${(tier.psramArenaBudgetKb / 1024).toFixed(0)} MB isolated PSRAM arenas${addedSlots > 0 ? ` (+${addedSlots} board specialist${addedSlots === 1 ? '' : 's'})` : ''}.`,
+  };
 }
 
 export function removeEpocSpecialist(planet: EpocPlanet, specialistId: string): EpocPlanet {
@@ -1076,9 +1580,16 @@ function escapeCpp(raw: string): string {
  */
 export function emitEpocPlanetHeader(planet: EpocPlanet, config: Esp32BoardConfig): string {
   const chip = getEsp32Chip(config.chip);
+  const hw = getEpocHardwareProfile(config);
+  const mod = getEsp32BoardModule(config.boardModule);
   const quorum = evaluateEpocQuorum(planet);
-  const useExtended8 = chip.id === 'esp32_p4' || planet.specialists.some((s) => s.threadSlot >= 4);
-  const maxSlots = useExtended8 ? MAX_EPOC_SPECIALISTS_P4 : MAX_EPOC_SPECIALISTS;
+  const useExtended8 = hw.useBind8 || planet.specialists.some((s) => s.threadSlot >= 4);
+  const maxSlots =
+    hw.maxSpecialists > MAX_EPOC_SPECIALISTS
+      ? hw.maxSpecialists
+      : useExtended8
+        ? MAX_EPOC_SPECIALISTS_P4
+        : MAX_EPOC_SPECIALISTS;
   const specRows = planet.specialists.map((s) => {
     const caps = s.capabilities.join(', ');
     const sealLo = s.sealHex.slice(0, 10);
@@ -1099,10 +1610,11 @@ export function emitEpocPlanetHeader(planet: EpocPlanet, config: Esp32BoardConfi
 
   return `// ============================================================================
 // epoc_planet.h — EPOC (EBBE Planet On a Chip) Concurrent Runtime Header
-// Planet: ${escapeCpp(planet.name)} | Target: ${chip.label} (${chip.logicalCores ?? chip.cores}C)
+// Planet: ${escapeCpp(planet.name)} | Target: ${mod ? escapeCpp(mod.label) : chip.label} (${chip.logicalCores ?? chip.cores}C)
+// Tier: ${escapeCpp(hw.label)} | Memory: ${hw.flashMb}MB Flash / ${hw.psramMb}MB PSRAM (${hw.memoryType} @ ${hw.vddSpiMv}mV)
 // Bus: 44:16:4 (64B exact) | Specialists: ${planet.specialists.length}/${maxSlots} | Bind: ${useExtended8 ? quorum.bindMask8Bin : quorum.bindMaskBin}
 // Quorum: ${planet.quorumPolicy.toUpperCase()} (${quorum.votesFor}/${quorum.enabledCount}, need ${quorum.requiredVotes}) | Seal: ${quorum.planetSealHex}
-// Zero Q_OBJECT / zero moc / strict per-thread 44B workspace isolation.
+// Zero Q_OBJECT / zero moc / strict per-thread 44B workspace + isolated PSRAM arenas.
 // ============================================================================
 #pragma once
 #include <cstdint>
@@ -1111,6 +1623,7 @@ export function emitEpocPlanetHeader(planet: EpocPlanet, config: Esp32BoardConfi
 #if defined(ARDUINO)
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <esp_heap_caps.h>
 #endif
 
 namespace cqnl::epoc {
@@ -1122,7 +1635,13 @@ inline constexpr size_t kBusFrameBytes  = 64u;
 inline constexpr size_t kMaxSpecialists = ${maxSlots}u;
 inline constexpr uint8_t kThreadMask4   = ${quorum.bindMask4}u;
 inline constexpr uint8_t kThreadMask8   = ${quorum.bindMask8}u;
-inline constexpr uint32_t kTotalPsramArenaKb = ${quorum.totalPsramArenaKb}u;
+inline constexpr uint32_t kTotalPsramArenaKb  = ${quorum.totalPsramArenaKb}u;
+inline constexpr uint32_t kPsramArenaBudgetKb = ${hw.psramArenaBudgetKb}u;
+inline constexpr uint16_t kFlashMb      = ${hw.flashMb}u;
+inline constexpr uint16_t kPsramMb      = ${hw.psramMb}u;
+inline constexpr uint16_t kVddSpiMv     = ${hw.vddSpiMv}u;
+inline constexpr const char* kBoardModule = "${escapeCpp(mod?.id ?? chip.id)}";
+inline constexpr const char* kMemoryType  = "${escapeCpp(hw.memoryType)}";
 inline constexpr uint16_t kEpochSeed    = ${planet.epoch}u;
 
 enum class QuorumPolicy : uint8_t { Majority = 0, Supermajority = 1, Unanimous = 2 };
@@ -1140,8 +1659,8 @@ struct SpecialistDescriptor {
   const char* id;
   const char* name;
   const char* entry_symbol;
-  uint8_t core_id;       // 0=HP0, 1=HP1, 2=LP0 (RISC-V low-power core on ESP32-P4)
-  uint8_t thread_slot;   // 0..3 classic, 0..7 on ESP32-P4
+  uint8_t core_id;       // 0=HP0/C0, 1=HP1/C1, 2=LP0 (RISC-V low-power core on ESP32-P4)
+  uint8_t thread_slot;   // 0..3 classic, 0..5 N16R8, 0..7 N32R16V / ESP32-P4
   bool enabled;
   uint32_t seal_lo32;
   uint32_t psram_arena_kb;
@@ -1157,6 +1676,8 @@ ${specRows.join('\n')}
 
 // Strictly isolated 44B private workspaces embedded inside each slot's 64B bus frame
 inline BusFrame44_16_4 g_bus_frames[kMaxSpecialists] = {};
+// Strictly isolated per-specialist PSRAM DMA arena pointers (zero cross-thread aliasing)
+inline uint8_t* g_psram_arenas[kMaxSpecialists] = {};
 
 // Forward declarations for concurrent ebbe_specialist entry points
 ${entryDecl}
@@ -1187,7 +1708,8 @@ inline bool evaluate_quorum(uint8_t bind_mask, QuorumPolicy policy, uint8_t* out
 inline void epoc_bind_all_threads(uint16_t epoch) noexcept {
   for (size_t i = 0u; i < kSpecialistCount; ++i) {
     const auto& sp = EPOC_SPECIALISTS[i];
-    auto& f = g_bus_frames[sp.thread_slot & (kMaxSpecialists - 1u)];
+    const size_t slot = sp.thread_slot < kMaxSpecialists ? sp.thread_slot : (i % kMaxSpecialists);
+    auto& f = g_bus_frames[slot];
     f.self_state[2] = sp.core_id;
     f.self_state[3] = sp.thread_slot;
     f.bind[0] = static_cast<uint8_t>(${useExtended8 ? 'kThreadMask8' : 'kThreadMask4'} & 0xFFu);
@@ -1200,10 +1722,16 @@ inline void epoc_bind_all_threads(uint16_t epoch) noexcept {
 inline void epoc_launch_planet() noexcept {
   epoc_bind_all_threads(kEpochSeed);
 #if defined(ARDUINO)
-  // Bind each enabled ebbe_specialist to its dedicated FreeRTOS core/slot
+  // Bind each enabled ebbe_specialist to its dedicated core/slot and isolated PSRAM arena
   for (size_t i = 0u; i < kSpecialistCount; ++i) {
     const auto& sp = EPOC_SPECIALISTS[i];
     if (!sp.enabled) continue;
+    const size_t slot = sp.thread_slot < kMaxSpecialists ? sp.thread_slot : (i % kMaxSpecialists);
+    if (sp.psram_arena_kb > 0u && g_psram_arenas[slot] == nullptr) {
+      g_psram_arenas[slot] = static_cast<uint8_t*>(
+        heap_caps_malloc(static_cast<size_t>(sp.psram_arena_kb) * 1024u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+      );
+    }
     const BaseType_t target_core = (${chip.cores} > 1) ? static_cast<BaseType_t>(sp.core_id & 1u) : 0;
     (void)target_core; // Wire HP0/HP1 via xTaskCreatePinnedToCore; LP0 runs via ulp_riscv coprocessor on P4
   }
@@ -1551,13 +2079,21 @@ ${spec.aggregatedCapabilities.length ? spec.aggregatedCapabilities.map((c) => `-
 
 export function emitEpocManifestJson(planet: EpocPlanet, config: Esp32BoardConfig): string {
   const chip = getEsp32Chip(config.chip);
+  const hw = getEpocHardwareProfile(config);
+  const mod = getEsp32BoardModule(config.boardModule);
   const quorum = evaluateEpocQuorum(planet);
   return JSON.stringify(
     {
       schema: 'epoc-planet-44-16-4-v1',
       planetName: planet.name,
       targetChip: chip.id,
-      chipCores: chip.cores,
+      boardModule: mod?.id ?? null,
+      hardwareTier: hw.tierId,
+      flashMb: hw.flashMb,
+      psramMb: hw.psramMb,
+      vddSpiMv: hw.vddSpiMv,
+      memoryType: hw.memoryType,
+      chipCores: chip.logicalCores ?? chip.cores,
       epoch: planet.epoch,
       bus: {
         layout: '44:16:4',
@@ -1565,9 +2101,11 @@ export function emitEpocManifestJson(planet: EpocPlanet, config: Esp32BoardConfi
         selfStateBytes: BUS_SELF_STATE_BYTES,
         bindBytes: BUS_BIND_BYTES,
         totalFrameBytes: BUS_FRAME_BYTES,
+        maxSpecialists: hw.maxSpecialists,
         bindMask4: quorum.bindMaskBin,
         bindMask8: quorum.bindMask8Bin,
         totalPsramArenaKb: quorum.totalPsramArenaKb,
+        psramArenaBudgetKb: hw.psramArenaBudgetKb,
       },
       quorum: {
         policy: planet.quorumPolicy,

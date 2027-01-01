@@ -1,14 +1,18 @@
 import { AlertTriangle, ChevronLeft, ChevronRight, Cpu, Monitor, Radio, Terminal } from 'lucide-react';
 import {
   ESP32_P4_PERIPHERAL_BUSES,
+  getBoardMemoryType,
   getEffectiveFlashMb,
   getEffectivePsramMb,
+  getEffectiveVddSpiMv,
+  getEsp32BoardModule,
   getEsp32Chip,
   getEsp32Profile,
   isFullQtUnlocked,
   type Esp32BoardConfig,
   type PinIssue,
 } from '../engine/esp32s3';
+import { getEpocHardwareProfile } from '../engine/epoc_planet';
 import type { BusPinIssue } from '../engine/esp32_bus_validator';
 import type { ActiveWireId, DataTraceFrame } from '../engine/esp32_ide';
 
@@ -747,6 +751,78 @@ export function Esp32PinoutTracer({
           </table>
         </div>
       </div>
+
+      {(() => {
+        const boardMod = getEsp32BoardModule(config.boardModule);
+        if (!boardMod) return null;
+        const epocHw = getEpocHardwareProfile(config);
+        const vddMv = getEffectiveVddSpiMv(config);
+        const memType = getBoardMemoryType(config);
+        return (
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 text-[11px] dark:border-indigo-500/30 dark:bg-indigo-950/20">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-indigo-950 dark:text-indigo-200">
+                <Cpu className="h-3.5 w-3.5 shrink-0" />
+                <span>{boardMod.label} · Memory, Rail &amp; EPOC Profile</span>
+              </div>
+              <span className="font-mono text-[10px] text-indigo-800 tabular-nums dark:text-indigo-300">
+                {boardMod.flashMb} MB {boardMod.flashMode.toUpperCase()} Flash · {boardMod.psramMb} MB {boardMod.psramMode.toUpperCase()} PSRAM ({memType}) ·{' '}
+                <strong className={vddMv === 1800 ? 'text-amber-700 dark:text-amber-300' : ''}>
+                  VDD_SPI {(vddMv / 1000).toFixed(1)}V
+                </strong>
+              </span>
+            </div>
+            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded border border-indigo-200/70 bg-white/80 px-2.5 py-1.5 dark:border-indigo-800/60 dark:bg-[#0B0F17]">
+                <div className="font-mono text-[10px] font-bold text-slate-900 dark:text-slate-100">
+                  Flash &amp; Partitions
+                </div>
+                <div className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300">
+                  {boardMod.flashMb} MB {boardMod.flashMode.toUpperCase()} · {boardMod.partitions}
+                </div>
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                  Env: {boardMod.platformioEnv}
+                </div>
+              </div>
+              <div className="rounded border border-indigo-200/70 bg-white/80 px-2.5 py-1.5 dark:border-indigo-800/60 dark:bg-[#0B0F17]">
+                <div className="font-mono text-[10px] font-bold text-slate-900 dark:text-slate-100">
+                  PSRAM &amp; Qt&lt;T&gt;
+                </div>
+                <div className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300">
+                  {boardMod.psramMb} MB ({memType}) · {isFullQtUnlocked(config) ? 'Full Qt<T> UNLOCKED' : 'Standard Qt<T>'}
+                </div>
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                  {boardMod.hardwareNotes}
+                </div>
+              </div>
+              <div className="rounded border border-indigo-200/70 bg-white/80 px-2.5 py-1.5 dark:border-indigo-800/60 dark:bg-[#0B0F17]">
+                <div className="font-mono text-[10px] font-bold text-slate-900 dark:text-slate-100">
+                  VDD_SPI Rail &amp; Guards
+                </div>
+                <div className={`font-mono text-[10px] font-semibold ${vddMv === 1800 ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`}>
+                  {(vddMv / 1000).toFixed(1)}V ({vddMv} mV){boardMod.strappingGuardPins.length > 0 ? ` · Guard GPIO${boardMod.strappingGuardPins.join(', ')}` : ''}
+                </div>
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                  {vddMv === 1800
+                    ? '1.8V OPI flash/PSRAM rail — keep GPIO45 strapping untouched.'
+                    : 'Standard 3.3V SPI flash/PSRAM supply.'}
+                </div>
+              </div>
+              <div className="rounded border border-indigo-200/70 bg-white/80 px-2.5 py-1.5 dark:border-indigo-800/60 dark:bg-[#0B0F17]">
+                <div className="font-mono text-[10px] font-bold text-slate-900 dark:text-slate-100">
+                  EPOC Planet Upgrade
+                </div>
+                <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                  {epocHw.maxSpecialists} concurrent slots ({epocHw.useBind8 ? 'bind8' : 'bind4'}) · {(epocHw.psramArenaBudgetKb / 1024).toFixed(0)} MB arenas
+                </div>
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">
+                  {epocHw.defaultSpecialistArenaKb} KB/slot default · {epocHw.supportsLpCore ? 'HP0/HP1/LP0' : epocHw.maxCore > 0 ? '2C SMP' : '1C'}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {chip.id === 'esp32_p4' && (
         <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-3 text-[11px] dark:border-sky-500/30 dark:bg-sky-950/20">

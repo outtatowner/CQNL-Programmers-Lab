@@ -8,9 +8,15 @@
 import {
   type Esp32BoardConfig,
   generateEsp32Bundle,
+  getBoardMemoryType,
+  getEffectiveFlashMb,
+  getEffectivePsramMb,
+  getEffectiveVddSpiMv,
+  getEsp32BoardModule,
   getEsp32Chip,
   getEsp32Profile,
   estimateEsp32Budget,
+  isFullQtUnlocked,
 } from './esp32s3';
 import { evalCalcOnVm, type CalcOp, type UiHwaSpec } from './ui_hwa';
 import { BAN3, MAGIC_4DOS, MAGIC_HQ6T, TAG_HOLON_QT6_T } from './qt_bridge';
@@ -827,20 +833,46 @@ project(cqnl_esp32s3_${summary.safeIdent})
 # Live App: ${summary.appName} | Mode: ${summary.mode.toUpperCase()} | Ops: ${summary.asmLines.length} | CRC: ${summary.checksumHex}
 # Magic: ${hex32(MAGIC_4DOS)} | HQ6T: ${hex32(MAGIC_HQ6T)} | BAN3: ${hex32(BAN3)}`;
 
-  const partitionsCsv = `# ESP32-S3 CQNL 1.0 Partition Table (4MB+ Flash)
+  const targetChip = getEsp32Chip(config.chip);
+  const targetMod = getEsp32BoardModule(config.boardModule);
+  const effFlashMb = getEffectiveFlashMb(config);
+  const effPsramMb = getEffectivePsramMb(config);
+  const effMemType = getBoardMemoryType(config);
+  const effVddMv = getEffectiveVddSpiMv(config);
+
+  const partitionsCsv =
+    effFlashMb >= 32
+      ? `# ${targetMod ? targetMod.label : targetChip.label} CQNL 1.0 Partition Table (32MB Flash)
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x600000,
+app1,     app,  ota_1,   0x610000, 0x600000,
+spiffs,   data, spiffs,  0xC10000, 0x13E0000,`
+      : effFlashMb >= 16
+        ? `# ${targetMod ? targetMod.label : targetChip.label} CQNL 1.0 Partition Table (16MB Flash)
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x300000,
+app1,     app,  ota_1,   0x310000, 0x300000,
+spiffs,   data, spiffs,  0x610000, 0x9E0000,`
+        : `# ${targetChip.label} CQNL 1.0 Partition Table (4MB+ Flash)
 # Name,   Type, SubType, Offset,  Size,    Flags
 nvs,      data, nvs,     0x9000,  0x5000,
 otadata,  data, ota,     0xe000,  0x2000,
 app0,     app,  ota_0,   0x10000, 0x1E0000,
 spiffs,   data, spiffs,  0x1F0000,0x100000,`;
 
-  const readme = `# CQNL 1.0 ESP32-S3 Flash Package — ${summary.appName}
+  const readme = `# CQNL 1.0 ${targetMod ? targetMod.label : targetChip.label} Flash Package — ${summary.appName}
 
+Target Silicon: ${targetChip.label}${targetMod ? ` · Module: ${targetMod.label}` : ''}
+Memory & Rail: ${effFlashMb} MB Flash · ${effPsramMb > 0 ? `${effPsramMb} MB PSRAM (${effMemType})` : 'Internal SRAM only'} · VDD_SPI ${(effVddMv / 1000).toFixed(1)}V${isFullQtUnlocked(config) ? ' · Full Qt<T> UNLOCKED' : ''}
 Target Display: ${meta.label} (${meta.driver})
 Source Mode: ${summary.mode.toUpperCase()} (${summary.asmLines.length} ops · ${summary.cycles} cycles · ${summary.heapCells} heap cells)
 Live Output: ${summary.output.join(' · ') || '(none)'}
 Sync Checksum: ${summary.checksumHex}
-PSRAM Mode: ${config.psramOctal ? 'Octal PSRAM (qio_opi)' : 'Internal SRAM only'}
+PSRAM Mode: ${effPsramMb > 0 ? `${effPsramMb} MB PSRAM (${effMemType})` : 'Internal SRAM only'}
 Strip DMA: ${config.stripDma ? 'Enabled (16-row DMA buffer)' : 'Disabled (full framebuffer)'}
 
 ## Flash with PlatformIO

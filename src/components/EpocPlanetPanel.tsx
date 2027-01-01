@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -20,12 +20,12 @@ import {
   BUS_FRAME_BYTES,
   BUS_SELF_STATE_BYTES,
   BUS_WORKSPACE_BYTES,
-  createEpocPlanet,
   decodeBusFrame64,
   emitEpocPlanetHeader,
   encodeBusFrame64,
   evaluateEpocQuorum,
   formatBytesHex,
+  getEpocHardwareProfile,
   getMaxEpocCore,
   getMaxEpocSpecialists,
   healEpocPlanet,
@@ -37,13 +37,18 @@ import {
   SELF_OFF_STATUS,
   SELF_OFF_VOTE,
   updateEpocSpecialist,
+  upgradeEpocPlanetForBoard,
   type EpocCoreId,
   type EpocPlanet,
   type EpocPlanetScope,
-  type EpocPresetId,
   type EpocQuorumPolicy,
 } from '../engine/epoc_planet';
-import { getEsp32Chip, type Esp32BoardConfig } from '../engine/esp32s3';
+import {
+  getEffectiveVddSpiMv,
+  getEsp32Chip,
+  isFullQtUnlocked,
+  type Esp32BoardConfig,
+} from '../engine/esp32s3';
 
 export interface EpocPlanetPanelProps {
   config: Esp32BoardConfig;
@@ -65,6 +70,9 @@ export function EpocPlanetPanel({
   onOpen5dPlanet,
 }: EpocPlanetPanelProps) {
   const chip = useMemo(() => getEsp32Chip(config.chip), [config.chip]);
+  const hw = useMemo(() => getEpocHardwareProfile(config), [config]);
+  const vddSpiMv = useMemo(() => getEffectiveVddSpiMv(config), [config]);
+  const fullQtUnlocked = useMemo(() => isFullQtUnlocked(config), [config]);
   const maxSlots = useMemo(() => getMaxEpocSpecialists(config), [config]);
   const maxCore = useMemo(() => getMaxEpocCore(config), [config]);
   const quorum = useMemo(() => evaluateEpocQuorum(planet), [planet]);
@@ -72,6 +80,11 @@ export function EpocPlanetPanel({
     () => planet.specialists[0]?.id ?? ''
   );
   const [copiedCpp, setCopiedCpp] = useState(false);
+  const [upgradeNotice, setUpgradeNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUpgradeNotice(null);
+  }, [hw.tierId]);
 
   const selected =
     planet.specialists.find((s) => s.id === selectedId) ?? planet.specialists[0];
@@ -100,17 +113,30 @@ export function EpocPlanetPanel({
     return Array.from(caps).sort();
   }, [planet.specialists]);
 
-  const handlePreset = (preset: EpocPresetId) => {
-    const next = createEpocPlanet(preset, planet.name);
-    onChangePlanet(next);
-    setSelectedId(next.specialists[0]?.id ?? '');
-  };
 
   const handleAddSpecialist = () => {
     const next = addEpocSpecialist(planet, config);
     onChangePlanet(next);
     setSelectedId(next.specialists[next.specialists.length - 1]?.id ?? selectedId);
   };
+
+  const handleUpgradeForBoard = () => {
+    const res = upgradeEpocPlanetForBoard(planet, config);
+    onChangePlanet(res.planet);
+    if (res.addedSlots > 0) {
+      setSelectedId(res.planet.specialists[res.planet.specialists.length - 1]?.id ?? selectedId);
+    }
+    setUpgradeNotice(res.summary);
+  };
+
+  const psramBudgetKb = hw.psramArenaBudgetKb;
+  const psramBudgetMb = (psramBudgetKb / 1024).toFixed(0);
+  const bindLabel = hw.useBind8 ? 'bind8' : 'bind4';
+  const psramOverBudget = psramBudgetKb > 0 && quorum.totalPsramArenaKb > psramBudgetKb;
+  const psramPct =
+    psramBudgetKb > 0
+      ? Math.min(100, Math.round((quorum.totalPsramArenaKb / psramBudgetKb) * 100))
+      : 0;
 
   const handleCopyHeader = async () => {
     try {
@@ -150,24 +176,34 @@ export function EpocPlanetPanel({
             className="w-40 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
           />
           <span className="font-mono text-[10.5px] text-slate-500 tabular-nums dark:text-slate-400">
-            Bus {BUS_WORKSPACE_BYTES}:{BUS_SELF_STATE_BYTES}:{BUS_BIND_BYTES} ({BUS_FRAME_BYTES}B) · {chip.short}{' '}
-            {chip.cores > 1 ? `${chip.cores}C SMP` : '1C time-sliced'}
+            Bus {BUS_WORKSPACE_BYTES}:{BUS_SELF_STATE_BYTES}:{BUS_BIND_BYTES} ({BUS_FRAME_BYTES}B) ·{' '}
+            <strong className="text-slate-800 dark:text-slate-200">{hw.boardBadge}</strong> · {bindLabel}
+            {vddSpiMv === 1800 && (
+              <span className="ml-1 font-semibold text-amber-700 dark:text-amber-300">
+                · 1.8V VDD_SPI
+              </span>
+            )}
+            {fullQtUnlocked && (
+              <span className="ml-1 font-semibold text-emerald-700 dark:text-emerald-300">
+                · Full Qt&lt;T&gt;
+              </span>
+            )}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <select
-            aria-label="EPOC planet preset"
-            value={planet.preset}
-            onChange={(e) => handlePreset(e.target.value as EpocPresetId)}
-            className="rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-          >
-            <option value="empty">Empty Planet ()</option>
-            <option value="quad_planet">Quad-Core Planet (4 Specialists)</option>
-            <option value="quorum_reactor">Fail-Safe Quorum Reactor</option>
-            <option value="p4_multimedia_planet">ESP32-P4 Multimedia Planet (6 Slots · HP0/HP1/LP0)</option>
-            <option value="p4_edge_compute_planet">ESP32-P4 Edge-Compute Planet (6 Slots · PIE SIMD)</option>
-          </select>
+          {hw.tierId !== 'classic_sram' && (
+            <button
+              type="button"
+              aria-label="Upgrade EPOC planet for target board"
+              onClick={handleUpgradeForBoard}
+              title={`Non-destructively upgrade active planet for ${hw.label} (${hw.maxSpecialists} slots, ${psramBudgetMb} MB PSRAM arenas)`}
+              className="inline-flex items-center gap-1 rounded border border-indigo-500/50 bg-indigo-50 px-2 py-1 font-mono text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100 dark:border-indigo-400/50 dark:bg-indigo-500/15 dark:text-indigo-200"
+            >
+              <Cpu className="h-3 w-3" />
+              <span>Upgrade EPOC ({hw.maxSpecialists}s)</span>
+            </button>
+          )}
 
           <select
             aria-label="Quorum policy"
@@ -245,6 +281,22 @@ export function EpocPlanetPanel({
         </div>
       </section>
 
+      {upgradeNotice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-300/70 bg-indigo-50/80 px-3 py-1.5 font-mono text-[10.5px] text-indigo-950 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200"
+        >
+          <span>{upgradeNotice}</span>
+          <button
+            type="button"
+            onClick={() => setUpgradeNotice(null)}
+            className="text-[10px] underline opacity-80 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Planet Quorum & Seal Summary Strip */}
       <section className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 font-mono text-[11px] ${statusTone}`}>
         <div className="flex flex-wrap items-center gap-2">
@@ -259,7 +311,10 @@ export function EpocPlanetPanel({
           <span>· {quorum.summary}</span>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[10.5px] tabular-nums">
-          <span>bind4: <strong>{quorum.bindMaskBin}</strong></span>
+          <span>
+            {bindLabel}:{' '}
+            <strong>{hw.useBind8 ? quorum.bindMask8Bin : quorum.bindMaskBin}</strong>
+          </span>
           <span>votes: <strong>{quorum.votesFor}/{quorum.enabledCount}</strong> (need {quorum.requiredVotes})</span>
           <span>seal: <strong>{quorum.planetSealHex}</strong></span>
         </div>
@@ -297,6 +352,49 @@ export function EpocPlanetPanel({
             <div className="text-[9px] opacity-80">bind</div>
           </div>
         </div>
+
+        {/* Isolated PSRAM Arena Budget Bar (N16R8 / N32R16V / ESP32-P4) */}
+        {hw.supportsPsramArenas && (
+          <div
+            className={`mt-2 rounded border px-2.5 py-1.5 font-mono text-[10px] ${
+              psramOverBudget
+                ? 'border-amber-400/80 bg-amber-50/70 dark:border-amber-500/40 dark:bg-amber-950/25'
+                : 'border-violet-200/80 bg-violet-50/50 dark:border-violet-500/30 dark:bg-violet-950/25'
+            }`}
+          >
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 ${
+                psramOverBudget
+                  ? 'text-amber-950 dark:text-amber-200'
+                  : 'text-violet-950 dark:text-violet-200'
+              }`}
+            >
+              <span>
+                <strong>PSRAM Isolated Arenas</strong> · {hw.label} ({hw.memoryType} · {(vddSpiMv / 1000).toFixed(1)}V)
+                {psramOverBudget && ' · Over budget (click Upgrade EPOC to fit)'}
+              </span>
+              <span className="tabular-nums">
+                <strong>{(quorum.totalPsramArenaKb / 1024).toFixed(1)} MB</strong> / {psramBudgetMb} MB ({psramPct}%)
+              </span>
+            </div>
+            <div
+              className={`mt-1 h-1.5 w-full overflow-hidden rounded-full ${
+                psramOverBudget
+                  ? 'bg-amber-200/80 dark:bg-amber-950'
+                  : 'bg-violet-200/80 dark:bg-violet-950'
+              }`}
+            >
+              <div
+                className={`h-full rounded-full transition-all ${
+                  psramOverBudget
+                    ? 'bg-amber-500 dark:bg-amber-400'
+                    : 'bg-violet-600 dark:bg-violet-400'
+                }`}
+                style={{ width: `${psramPct}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Planet Capabilities aggregated across all enabled specialists */}
         <div className="mt-2 flex flex-wrap items-center gap-1 font-mono text-[10px]">
@@ -474,7 +572,13 @@ export function EpocPlanetPanel({
               </label>
             </div>
 
-            <div className="grid gap-1.5 sm:grid-cols-[120px_minmax(0,1fr)_auto]">
+            <div
+              className={`grid gap-1.5 ${
+                hw.supportsPsramArenas
+                  ? 'sm:grid-cols-[120px_105px_minmax(0,1fr)_auto]'
+                  : 'sm:grid-cols-[120px_minmax(0,1fr)_auto]'
+              }`}
+            >
               <label className="flex flex-col gap-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
                 <span>Core Pin</span>
                 <select
@@ -496,6 +600,33 @@ export function EpocPlanetPanel({
                   {maxCore >= 2 && <option value={2}>Core 2 (LP0)</option>}
                 </select>
               </label>
+              {hw.supportsPsramArenas && (
+                <label className="flex flex-col gap-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  <span>PSRAM (KB)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={psramBudgetKb}
+                    step={256}
+                    value={selected.psramArenaKb ?? 0}
+                    onChange={(e) => {
+                      const raw = Number.parseInt(e.target.value, 10);
+                      const clamped = Number.isFinite(raw)
+                        ? Math.max(0, Math.min(psramBudgetKb, raw))
+                        : 0;
+                      onChangePlanet(
+                        updateEpocSpecialist(
+                          planet,
+                          selected.id,
+                          { psramArenaKb: clamped },
+                          config
+                        )
+                      );
+                    }}
+                    className="rounded border border-violet-200 bg-violet-50/40 px-2 py-1 text-[11px] text-slate-900 tabular-nums focus:border-violet-500 focus:outline-none dark:border-violet-500/40 dark:bg-[#0B0F17] dark:text-violet-200"
+                  />
+                </label>
+              )}
               <label className="flex flex-col gap-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
                 <span>Capabilities (comma-separated)</span>
                 <input

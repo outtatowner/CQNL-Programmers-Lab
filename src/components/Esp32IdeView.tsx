@@ -30,15 +30,21 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_ESP32_CONFIG,
+  ESP32_BOARD_MODULES,
   ESP32_CHIP_VARIANTS,
   ESP32_PROFILES,
+  applyBoardModule,
   applyChipDefaultPins,
   applyMaxCapabilityConfig,
   estimateEsp32Budget,
+  getEffectiveFlashMb,
+  getEffectivePsramMb,
+  getEffectiveVddSpiMv,
   getEsp32Chip,
   getEsp32Profile,
   validateEsp32Pins,
   type Esp32BoardConfig,
+  type Esp32BoardModuleId,
   type Esp32ChipVariantId,
   type Esp32DisplayProfile,
   type Esp32Pins,
@@ -52,7 +58,7 @@ import {
   type DataTraceFrame,
 } from '../engine/esp32_ide';
 import { executeLabCode } from '../engine/lab';
-import { UI_HWA_PRESETS, clonePreset, generateUiHwaBundle, type CalcOp, type UiHwaSpec } from '../engine/ui_hwa';
+import { type CalcOp, type UiHwaSpec } from '../engine/ui_hwa';
 import { buildFb1FrameData, type FbBindTarget } from '../engine/qt_fb1';
 import {
   clampWidgetToCircle,
@@ -61,8 +67,6 @@ import {
   type QtCanvasWidget,
 } from '../engine/qt_wysiwyg';
 import {
-  BE_IDEA_TEMPLATES,
-  brainstormFromIdea,
   type BeBlueprint,
 } from '../engine/be_brainstorm';
 import {
@@ -84,6 +88,7 @@ import {
   buildDefaultHandlersForWidgets,
   buildHandlersBundleHeader,
   compileAndTestHandler,
+  reconcileHandlersWithWidgets,
   renameWidgetInHandlers,
   type HandlerEventType,
   type QtLispHandler,
@@ -155,7 +160,6 @@ import {
   runSpecRefinementRound,
   type RecursivePipelineResult,
 } from '../engine/recursive_pipeline';
-import { compileUmlToScheme } from '../engine/uml_to_scheme';
 import {
   buildCqnlNetProjectBundle,
   generateCqnlNetCppHeader,
@@ -163,7 +167,10 @@ import {
   type CqnlNetProjectBundle,
 } from '../engine/cqnl_net_ab';
 import {
+  compileUmlToScheme,
   createUmlPreset,
+  deriveUmlModelFromLiveProject,
+  mergeMaterializedWidgetsPreservingGeometry,
   type MaterializedUmlBundle,
   type UmlModel,
 } from '../engine/uml_to_scheme';
@@ -194,11 +201,9 @@ import {
   type NormalizedAiAppBundle,
 } from '../engine/mc5d_block_modal';
 import {
-  LEGACY_CPP_SAMPLES,
   hydrateReverseAtoms,
   mergeReverseEpocPlanet,
   reverseEngineerCppToStudio5d,
-  type LegacyCppSample,
   type ReverseEngineeredResult,
 } from '../engine/cpp_reverse_engineer';
 import { compileLispToAsm } from '../engine/lisp';
@@ -236,6 +241,7 @@ import {
   emitEpocPlanetHeader,
   emitEpocPlanetSpecMarkdown,
   evaluateEpocQuorum,
+  getMaxEpocSpecialists,
   projectPlanetToVoxelCells,
   type EpocPlanet,
   type EpocPlanetScope,
@@ -888,21 +894,64 @@ export function Esp32IdeView({
     ]
   );
 
+  const [pendingWorkspaceConfirm, setPendingWorkspaceConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
+
+  const effectiveUmlModel = useMemo(
+    () =>
+      deriveUmlModelFromLiveProject({
+        appName: wysiwygAppName || appliedAppName,
+        ideaPrompt,
+        widgets: wysiwygWidgets,
+        handlers,
+        lispCode: effectiveLisp,
+        disk6nf,
+        epocPlanet,
+        config,
+        existingModel: umlModel,
+      }),
+    [
+      wysiwygAppName,
+      appliedAppName,
+      ideaPrompt,
+      wysiwygWidgets,
+      handlers,
+      effectiveLisp,
+      disk6nf,
+      epocPlanet,
+      config,
+      umlModel,
+    ]
+  );
+
   const handleMaterializeUml = useCallback(
-    (bundle: MaterializedUmlBundle, targetView: 'studio' | 'epoc' | 'wysiwyg', spec?: SpecificationDocument) => {
+    (
+      bundle: MaterializedUmlBundle,
+      targetView: 'studio' | 'epoc' | 'wysiwyg',
+      spec?: SpecificationDocument,
+      replaceAll = false
+    ) => {
       if (spec) setSpecDoc(spec);
       handleChangeEpocPlanet(bundle.epocPlanet, true);
       setProjectScope('planet');
       setActiveKitProjectId(null);
       setWysiwygAppName(bundle.appName);
       setAppliedAppName(bundle.appName);
-      setWysiwygWidgets(bundle.widgets);
-      setAppliedWidgets(bundle.widgets);
-      widgetsRef.current = bundle.widgets;
-      const nextHandlers =
+      const mergedWidgets = replaceAll
+        ? bundle.widgets.map((w) => ({ ...w }))
+        : mergeMaterializedWidgetsPreservingGeometry(widgetsRef.current, bundle.widgets);
+      setWysiwygWidgets(mergedWidgets);
+      setAppliedWidgets(mergedWidgets.map((w) => ({ ...w })));
+      widgetsRef.current = mergedWidgets;
+      const rawHandlers =
         bundle.handlers && bundle.handlers.length > 0
           ? bundle.handlers
-          : buildDefaultHandlersForWidgets(bundle.widgets, bundle.appName);
+          : buildDefaultHandlersForWidgets(mergedWidgets, bundle.appName);
+      const nextHandlers = reconcileHandlersWithWidgets(rawHandlers, mergedWidgets);
       setHandlers(nextHandlers);
       handlersRef.current = nextHandlers;
       if (bundle.atoms6nf && bundle.atoms6nf.length > 0) {
@@ -920,7 +969,14 @@ export function Esp32IdeView({
           )
         );
       }
+      const generatedCode = generateWysiwygCode(mergedWidgets, bundle.appName, config.profile);
+      const compiledLisp = compileLispToAsm(bundle.lispCode);
       setLispCode(bundle.lispCode);
+      setAsmCode(
+        compiledLisp.errors.length === 0 && compiledLisp.asm ? compiledLisp.asm : generatedCode.asm
+      );
+      setQtLayoutCpp(generatedCode.cpp);
+      setCustomOutOverride(null);
       setLogicMode('lisp');
       setDisplaySource('code');
       setFbBindTarget('fb1');
@@ -932,19 +988,22 @@ export function Esp32IdeView({
             ? 'story-fallback'
             : 'UML';
       setHandlerFireLog((prev) => [
-        `[UML→Scheme · ${sourceTag}] Materialized "${bundle.appName}" (${bundle.epocPlanet.specialists.length} EPOC lanes, ${bundle.widgets.length} Qt<T> widgets, ${nextHandlers.length} handlers${bundle.atoms6nf?.length ? `, ${bundle.atoms6nf.length} 6NF atoms` : ''})`,
+        `[UML→Scheme · ${sourceTag}] Materialized "${bundle.appName}" (${bundle.epocPlanet.specialists.length} EPOC lanes, ${mergedWidgets.length} Qt<T> widgets, ${nextHandlers.length} handlers${bundle.atoms6nf?.length ? `, ${bundle.atoms6nf.length} 6NF atoms` : ''})`,
         ...prev.slice(0, 7),
       ]);
       setIdeTab(targetView);
     },
-    [handleChangeEpocPlanet, updateDisk]
+    [config.profile, handleChangeEpocPlanet, updateDisk]
   );
 
   const handleApplyPipelineResult = useCallback(
     (result: RecursivePipelineResult) => {
       setUmlModel(result.model);
       setSpecDoc(result.spec);
-      handleMaterializeUml(result.bundle, 'studio', result.spec);
+      if (result.spec.ideaPrompt || result.spec.executiveSummary) {
+        setIdeaPrompt(result.spec.ideaPrompt || result.spec.executiveSummary);
+      }
+      handleMaterializeUml(result.bundle, 'studio', result.spec, true);
     },
     [handleMaterializeUml]
   );
@@ -962,7 +1021,7 @@ export function Esp32IdeView({
     setSpecRefining(true);
     try {
       const refined = await runSpecRefinementRound({
-        model: umlModel,
+        model: effectiveUmlModel,
         config,
         epocPlanet,
         existingSpec: specDoc,
@@ -983,7 +1042,7 @@ export function Esp32IdeView({
     } finally {
       setSpecRefining(false);
     }
-  }, [config, epocPlanet, specDoc, specRefining, umlModel]);
+  }, [config, effectiveUmlModel, epocPlanet, specDoc, specRefining]);
 
   const handleHumanApproveSpec = useCallback(() => {
     if (!specDoc) return;
@@ -1145,9 +1204,15 @@ export function Esp32IdeView({
   const handleLiveWidgetsMirror = useCallback(
     (next: QtCanvasWidget[]) => {
       const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+      widgetsRef.current = next;
       setWysiwygWidgets(next);
       setAppliedWidgets(next.map((w) => ({ ...w })));
       setAppliedAppName(wysiwygAppName);
+      setHandlers((prev) => {
+        const reconciled = reconcileHandlersWithWidgets(prev, next);
+        handlersRef.current = reconciled;
+        return reconciled;
+      });
       setLispCode(code.lisp);
       setAsmCode(code.asm);
       setQtLayoutCpp(code.cpp);
@@ -1445,28 +1510,6 @@ export function Esp32IdeView({
     [appliedAppName, config.chip, config.profile, updateDisk, wysiwygAppName]
   );
 
-  const handleLoadLegacySample = useCallback(
-    (sample: LegacyCppSample) => {
-      setCustomFiles((prev) => {
-        if (prev.some((cf) => cf.path === sample.filename)) {
-          return prev.map((cf) =>
-            cf.path === sample.filename ? { path: sample.filename, content: sample.code } : cf
-          );
-        }
-        return [...prev, { path: sample.filename, content: sample.code }];
-      });
-      setFileOverrides((prev) => {
-        if (!(sample.filename in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[sample.filename];
-        return copy;
-      });
-      setSelectedFilePath(sample.filename);
-      handleReverseEngineerCpp(sample.filename, sample.code);
-    },
-    [handleReverseEngineerCpp]
-  );
-
   const activeFile = flashFiles.find((f) => f.path === selectedFilePath) ?? flashFiles[0];
   const isActiveFileCustom = customFilePathSet.has(activeFile.path);
   const isActiveFileModified = fileOverrides[activeFile.path] !== undefined || isActiveFileCustom;
@@ -1511,8 +1554,8 @@ export function Esp32IdeView({
       epocEnabledCount: epocPlanetSpec.enabledCount,
       epocTotalCount: epocPlanet.specialists.length,
       epocQuorumStatus: quorum.status,
-      umlClassCount: umlModel.classes.length,
-      umlRelationCount: umlModel.relations.length,
+      umlClassCount: effectiveUmlModel.classes.length,
+      umlRelationCount: effectiveUmlModel.relations.length,
       quadbitEpoch: quadbitLattice.epoch,
       quadbitActiveCells: activeCells,
       widgetCount: wysiwygWidgets.length,
@@ -1534,8 +1577,8 @@ export function Esp32IdeView({
     liveSummary.asmLines.length,
     liveSummary.hasErrors,
     liveScopeTrace.fixedPointClosed,
-    umlModel.classes.length,
-    umlModel.relations.length,
+    effectiveUmlModel.classes.length,
+    effectiveUmlModel.relations.length,
     wysiwygWidgets.length,
     disk6nf.atoms.length,
     disk6nf.currentEpoch,
@@ -1546,6 +1589,26 @@ export function Esp32IdeView({
   const handleChipChange = (nextChip: Esp32ChipVariantId) => {
     setConfig((prev) => {
       const updated = applyChipDefaultPins(prev, nextChip);
+      setEpocPlanet((cur) => clampPlanetCoresForChip(cur, updated));
+      return updated;
+    });
+    setFb0Epoch((e) => e + 1);
+  };
+
+  const handleBoardModuleChange = (nextMod: Esp32BoardModuleId | '') => {
+    setConfig((prev) => {
+      if (!nextMod) {
+        const cleared: Esp32BoardConfig = {
+          ...prev,
+          boardModule: undefined,
+          flashMb: undefined,
+          psramMb: undefined,
+          fullQtMode: prev.chip === 'esp32_p4' ? true : undefined,
+        };
+        setEpocPlanet((cur) => clampPlanetCoresForChip(cur, cleared));
+        return cleared;
+      }
+      const updated = applyBoardModule(prev, nextMod);
       setEpocPlanet((cur) => clampPlanetCoresForChip(cur, updated));
       return updated;
     });
@@ -1688,17 +1751,6 @@ export function Esp32IdeView({
     setLogicMode(nextMode);
   };
 
-  const handleSelectUiPreset = (id: string) => {
-    const next = clonePreset(id);
-    const bundle = generateUiHwaBundle(next);
-    setUiSpec(next);
-    setLogicMode('lisp');
-    setLispCode(bundle.lisp);
-    setAsmCode(bundle.asm);
-    setDisplaySource('code');
-    setFb0Epoch((e) => e + 1);
-  };
-
   const handleDownloadZip = () => {
     const zipBytes = buildStoreZip(flashFiles);
     downloadBytes(zipBytes, `esp32s3_cqnl_${liveSummary.safeIdent}.zip`, 'application/zip');
@@ -1707,10 +1759,15 @@ export function Esp32IdeView({
   const handleDownloadPrintableSpec = useCallback(() => {
     const doc =
       specDoc ??
-      buildSpecificationDocument(umlModel, compileUmlToScheme(umlModel, config), config, {
-        ideaPrompt,
-        epocPlanet,
-      });
+      buildSpecificationDocument(
+        effectiveUmlModel,
+        compileUmlToScheme(effectiveUmlModel, config),
+        config,
+        {
+          ideaPrompt,
+          epocPlanet,
+        }
+      );
     const html = buildPrintableSpecHtml(doc);
     const safe =
       (doc.title || liveSummary.safeIdent || 'cqnl_spec')
@@ -1730,7 +1787,7 @@ export function Esp32IdeView({
         message: `Downloaded printable UML specification "${safe}_uml_spec.html".`,
       },
     ]);
-  }, [config, epocPlanet, ideaPrompt, liveSummary.safeIdent, specDoc, umlModel]);
+  }, [config, effectiveUmlModel, epocPlanet, ideaPrompt, liveSummary.safeIdent, specDoc]);
 
   const buildWorkingSet = useCallback((): CqnlProjectWorkingSet => {
     return {
@@ -1759,7 +1816,7 @@ export function Esp32IdeView({
       quadbitLattice,
       voxelWorld,
       epocPlanet,
-      umlModel,
+      umlModel: effectiveUmlModel,
       projectScope,
       activeKitProjectId,
       napkinDoc: cloneNapkinDoc(napkinDoc),
@@ -1775,6 +1832,7 @@ export function Esp32IdeView({
     customFiles,
     disk6nf,
     displaySource,
+    effectiveUmlModel,
     epocPlanet,
     fbBindTarget,
     fileOverrides,
@@ -1791,7 +1849,6 @@ export function Esp32IdeView({
     quadbitLattice,
     specDoc,
     uiSpec,
-    umlModel,
     voxelWorld,
     wysiwygAppName,
     wysiwygWidgets,
@@ -1811,11 +1868,14 @@ export function Esp32IdeView({
       setWysiwygWidgets(ws.wysiwygWidgets);
       setAppliedAppName(ws.appliedAppName);
       setAppliedWidgets(ws.appliedWidgets);
+      widgetsRef.current = ws.wysiwygWidgets;
       setIdeaPrompt(ws.ideaPrompt);
       setFbBindTarget(ws.fbBindTarget);
       setFileOverrides(ws.fileOverrides ? { ...ws.fileOverrides } : {});
       setCustomFiles(ws.customFiles ? ws.customFiles.map((cf) => ({ ...cf })) : []);
-      setHandlers(ws.handlers);
+      const reconciledHandlers = reconcileHandlersWithWidgets(ws.handlers, ws.wysiwygWidgets);
+      setHandlers(reconciledHandlers);
+      handlersRef.current = reconciledHandlers;
       setFsmStateId(ws.fsmStateId || 'BOOT');
       updateDisk(() => ws.disk6nf);
       setHwaStore(ws.hwaStore);
@@ -2001,9 +2061,18 @@ export function Esp32IdeView({
     setIdeaPrompt(bp.summary);
     setWysiwygAppName(bp.title);
     setAppliedAppName(bp.title);
-    setWysiwygWidgets(bp.widgets.map((w) => ({ ...w })));
-    setAppliedWidgets(bp.widgets.map((w) => ({ ...w })));
-    setHandlers(buildDefaultHandlersForWidgets(bp.widgets, bp.title));
+    const clonedWidgets = bp.widgets.map((w) => ({ ...w }));
+    setWysiwygWidgets(clonedWidgets);
+    setAppliedWidgets(clonedWidgets.map((w) => ({ ...w })));
+    widgetsRef.current = clonedWidgets;
+    const nextHandlers = reconcileHandlersWithWidgets(
+      buildDefaultHandlersForWidgets(clonedWidgets, bp.title),
+      clonedWidgets
+    );
+    setHandlers(nextHandlers);
+    handlersRef.current = nextHandlers;
+    setUmlModel(createUmlPreset('empty'));
+    setSpecDoc(null);
     setFsmStateId('BOOT');
     setLastFiredEdgeId(null);
     setHandlerFireLog(['State machine ready at BOOT. Click a transition, Test Fire, or a linked widget on Display.']);
@@ -2036,21 +2105,20 @@ export function Esp32IdeView({
     setIdeTab(nextTab);
   };
 
-  const handleQuickSeedTemplate = (templateId: 'thermostat' | 'calculator' | 'sensor_hud') => {
-    const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
-    if (!tmpl) return;
-    const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
-    handleAcceptBlueprint(bp, 'tensor');
-  };
-
   const handleLoadFreenoveProject = (projectId: string, targetTab: 'wysiwyg' | 'trace') => {
     const bundle = buildFreenoveProjectBundle(projectId, config.profile);
     setActiveKitProjectId(bundle.project.id);
     setWysiwygAppName(bundle.appName);
     setAppliedAppName(bundle.appName);
-    setWysiwygWidgets(bundle.widgets.map((w) => ({ ...w })));
-    setAppliedWidgets(bundle.widgets.map((w) => ({ ...w })));
-    setHandlers(bundle.handlers);
+    const clonedWidgets = bundle.widgets.map((w) => ({ ...w }));
+    setWysiwygWidgets(clonedWidgets);
+    setAppliedWidgets(clonedWidgets.map((w) => ({ ...w })));
+    widgetsRef.current = clonedWidgets;
+    const nextHandlers = reconcileHandlersWithWidgets(bundle.handlers, clonedWidgets);
+    setHandlers(nextHandlers);
+    handlersRef.current = nextHandlers;
+    setUmlModel(createUmlPreset('empty'));
+    setSpecDoc(null);
     setFsmStateId('BOOT');
     setLastFiredEdgeId(null);
     setHandlerFireLog([
@@ -2067,7 +2135,7 @@ export function Esp32IdeView({
     const kitPlanet = createPlanetForGeneratedApp(bundle.appName, projectScope, config, {
       hasSensors: bundle.widgets.some((w) => Boolean(w.partId)),
       hasDisplay: meta.hasScreen,
-      handlerCount: bundle.handlers.length,
+      handlerCount: nextHandlers.length,
       lispCode: bundle.lispCode,
     });
     handleChangeEpocPlanet(kitPlanet, projectScope === 'planet');
@@ -2107,36 +2175,6 @@ export function Esp32IdeView({
     }
   };
 
-  const handleResetEmptyApp = () => {
-    const emptyBundle = generateWysiwygCode([], EMPTY_APP_NAME, config.profile);
-    virtualStepRef.current = {};
-    widgetsRef.current = [];
-    handlersRef.current = [];
-    setActiveKitProjectId(null);
-    setIdeaPrompt('');
-    setWysiwygAppName(EMPTY_APP_NAME);
-    setAppliedAppName(EMPTY_APP_NAME);
-    setWysiwygWidgets([]);
-    setAppliedWidgets([]);
-    setHandlers([]);
-    setFsmStateId('BOOT');
-    setLastFiredEdgeId(null);
-    setLispCode(emptyBundle.lisp);
-    setAsmCode(emptyBundle.asm);
-    setQtLayoutCpp(emptyBundle.cpp);
-    setCustomOutOverride(null);
-    setVoxelWorld(createVoxelWorld('flat_world'));
-    setEpocPlanet(createEpocPlanet('empty', EMPTY_APP_NAME));
-    setUmlModel(createUmlPreset('empty'));
-    setQuadbitLattice(createQuadbitLattice('vacuum', EMPTY_APP_NAME, 0));
-    setNapkinDoc({ title: EMPTY_APP_NAME, note: '', strokes: [], stamps: [], wires: [] });
-    updateDisk(() => createDiskFromDataset('empty'));
-    setFileOverrides({});
-    setCustomFiles([]);
-    setFb0Epoch((e) => e + 1);
-    setHandlerFireLog(['Reset to empty () app at BOOT.']);
-  };
-
   const handleCommitNapkin = (
     compiled: NapkinCompiledReality,
     targetTab: 'wysiwyg' | 'trace' | 'handlers' | 'package'
@@ -2145,9 +2183,15 @@ export function Esp32IdeView({
     setIdeaPrompt(napkinDoc.note ?? compiled.summary);
     setWysiwygAppName(compiled.appName);
     setAppliedAppName(compiled.appName);
-    setWysiwygWidgets(compiled.widgets.map((w) => ({ ...w })));
-    setAppliedWidgets(compiled.widgets.map((w) => ({ ...w })));
-    setHandlers(compiled.handlers);
+    const clonedWidgets = compiled.widgets.map((w) => ({ ...w }));
+    setWysiwygWidgets(clonedWidgets);
+    setAppliedWidgets(clonedWidgets.map((w) => ({ ...w })));
+    widgetsRef.current = clonedWidgets;
+    const nextHandlers = reconcileHandlersWithWidgets(compiled.handlers, clonedWidgets);
+    setHandlers(nextHandlers);
+    handlersRef.current = nextHandlers;
+    setUmlModel(createUmlPreset('empty'));
+    setSpecDoc(null);
     setFsmStateId('BOOT');
     setLastFiredEdgeId(null);
     setLispCode(compiled.lispCode);
@@ -2161,7 +2205,7 @@ export function Esp32IdeView({
     const napPlanet = createPlanetForGeneratedApp(compiled.appName, projectScope, config, {
       hasSensors: compiled.widgets.some((w) => Boolean(w.partId)),
       hasDisplay: meta.hasScreen,
-      handlerCount: compiled.handlers.length,
+      handlerCount: nextHandlers.length,
       lispCode: compiled.lispCode,
     });
     handleChangeEpocPlanet(napPlanet, projectScope === 'planet');
@@ -2191,6 +2235,12 @@ export function Esp32IdeView({
     activeKitProjectId,
     epocPlanet,
     projectScope,
+    umlModel: effectiveUmlModel,
+    specDoc,
+    fsmStateId,
+    voxelWorld,
+    quadbitLattice,
+    hwaStore,
     fileOverrides: Object.keys(fileOverrides).length > 0 ? fileOverrides : undefined,
     customFiles: customFiles.length > 0 ? customFiles : undefined,
   });
@@ -2212,14 +2262,24 @@ export function Esp32IdeView({
     setLispCode(proj.lispCode);
     setAsmCode(proj.asmCode);
     setQtLayoutCpp(proj.qtLayoutCpp);
-    setWysiwygWidgets(proj.widgets.map((w) => ({ ...w })));
-    setAppliedWidgets(proj.widgets.map((w) => ({ ...w })));
-    setHandlers(proj.handlers);
+    const loadedWidgets = proj.widgets.map((w) => ({ ...w }));
+    setWysiwygWidgets(loadedWidgets);
+    setAppliedWidgets(loadedWidgets.map((w) => ({ ...w })));
+    widgetsRef.current = loadedWidgets;
+    const loadedHandlers = reconcileHandlersWithWidgets(proj.handlers, loadedWidgets);
+    setHandlers(loadedHandlers);
+    handlersRef.current = loadedHandlers;
     updateDisk(() => proj.disk6nf);
     setNapkinDoc(cloneNapkinDoc(proj.napkinDoc));
     setActiveKitProjectId(proj.activeKitProjectId);
     setEpocPlanet(proj.epocPlanet ?? createEpocPlanet('empty', proj.appName));
     setProjectScope(proj.projectScope ?? (proj.epocPlanet && proj.epocPlanet.specialists.length > 1 ? 'planet' : 'single'));
+    setUmlModel(proj.umlModel ?? createUmlPreset('empty'));
+    setSpecDoc(proj.specDoc ? ensureSpecContractFields(proj.specDoc) : null);
+    setFsmStateId(proj.fsmStateId || 'BOOT');
+    if (proj.voxelWorld) setVoxelWorld(proj.voxelWorld);
+    if (proj.quadbitLattice) setQuadbitLattice(proj.quadbitLattice);
+    if (proj.hwaStore) setHwaStore(proj.hwaStore);
     setFileOverrides(proj.fileOverrides ? { ...proj.fileOverrides } : {});
     setCustomFiles(proj.customFiles ? proj.customFiles.map((cf) => ({ ...cf })) : []);
     setCustomOutOverride(null);
@@ -2256,6 +2316,9 @@ export function Esp32IdeView({
 
   const handleResetCleanProject = () => {
     const emptyBundle = generateWysiwygCode([], CLEAN_STUDIO_APP_NAME, config.profile);
+    virtualStepRef.current = {};
+    widgetsRef.current = [];
+    handlersRef.current = [];
     setWysiwygAppName(CLEAN_STUDIO_APP_NAME);
     setAppliedAppName(CLEAN_STUDIO_APP_NAME);
     setWysiwygWidgets([]);
@@ -2287,6 +2350,42 @@ export function Esp32IdeView({
     setFb0Epoch((e) => e + 1);
   };
 
+  const requestNewCleanProject = () => {
+    const ws = latestWorkingSetRef.current;
+    if (ws && hasMeaningfulProjectState(ws)) {
+      setPendingWorkspaceConfirm({
+        title: 'Start a new () project?',
+        message:
+          'Your active workspace has live changes. Resetting will clear the current project unless you save it to disk first.',
+        confirmLabel: 'Reset to ()',
+        onConfirm: () => {
+          setPendingWorkspaceConfirm(null);
+          handleResetCleanProject();
+        },
+      });
+      return;
+    }
+    handleResetCleanProject();
+  };
+
+  const requestOpenExamples = () => {
+    const ws = latestWorkingSetRef.current;
+    if (ws && hasMeaningfulProjectState(ws)) {
+      setPendingWorkspaceConfirm({
+        title: 'Open Examples & Starter Templates?',
+        message:
+          'Your active workspace has live changes. Loading a starter template from Examples will replace the workspace unless you save it first.',
+        confirmLabel: 'Open Examples',
+        onConfirm: () => {
+          setPendingWorkspaceConfirm(null);
+          onNavigate('examples');
+        },
+      });
+      return;
+    }
+    onNavigate('examples');
+  };
+
   const handleApplyAiApp = (bundle: NormalizedAiAppBundle) => {
     const code = generateWysiwygCode(bundle.widgets, bundle.appName, config.profile);
     const nextLisp = bundle.lispLoop || code.lisp;
@@ -2298,6 +2397,9 @@ export function Esp32IdeView({
       name: bundle.appName,
     };
 
+    const clonedWidgets = bundle.widgets.map((w) => ({ ...w }));
+    const nextHandlers = reconcileHandlersWithWidgets(bundle.handlers, clonedWidgets);
+
     setWysiwygAppName(bundle.appName);
     setAppliedAppName(bundle.appName);
     setUiSpec((prev) => ({
@@ -2307,9 +2409,13 @@ export function Esp32IdeView({
       summary: bundle.summary,
     }));
     setIdeaPrompt(bundle.summary);
-    setWysiwygWidgets(bundle.widgets.map((w) => ({ ...w })));
-    setAppliedWidgets(bundle.widgets.map((w) => ({ ...w })));
-    setHandlers(bundle.handlers);
+    setWysiwygWidgets(clonedWidgets);
+    setAppliedWidgets(clonedWidgets.map((w) => ({ ...w })));
+    widgetsRef.current = clonedWidgets;
+    setHandlers(nextHandlers);
+    handlersRef.current = nextHandlers;
+    setUmlModel(createUmlPreset('empty'));
+    setSpecDoc(null);
     setLogicMode('lisp');
     setDisplaySource('code');
     setFbBindTarget('fb1');
@@ -2317,19 +2423,19 @@ export function Esp32IdeView({
     setAsmCode(nextAsm);
     setQtLayoutCpp(code.cpp);
     setCustomOutOverride(null);
-    setFsmStateId(bundle.handlers[0]?.fromState || 'BOOT');
+    setFsmStateId(nextHandlers[0]?.fromState || 'BOOT');
     setCalc((prev) => ({
       ...prev,
-      lastTrace: `${bundle.appName} · ${bundle.handlers[0]?.fromState || 'BOOT'}`,
+      lastTrace: `${bundle.appName} · ${nextHandlers[0]?.fromState || 'BOOT'}`,
     }));
     setLastFiredEdgeId(null);
     setHandlerFireLog([
-      `[ai] ${bundle.appName} · ${bundle.widgets.length} UI · ${bundle.handlers.length} HDL · ${bundle.atoms6nf.length} 6NF`,
+      `[ai] ${bundle.appName} · ${clonedWidgets.length} UI · ${nextHandlers.length} HDL · ${bundle.atoms6nf.length} 6NF`,
     ]);
     const aiPlanet = createPlanetForGeneratedApp(bundle.appName, projectScope, config, {
-      hasSensors: bundle.widgets.some((w) => Boolean(w.partId)),
+      hasSensors: clonedWidgets.some((w) => Boolean(w.partId)),
       hasDisplay: meta.hasScreen,
-      handlerCount: bundle.handlers.length,
+      handlerCount: nextHandlers.length,
       lispCode: nextLisp,
     });
     const aiWorld: VoxelWorld =
@@ -2351,7 +2457,7 @@ export function Esp32IdeView({
       prependHwaHolon(prev, {
         tag: bundle.appName.slice(0, 12).toUpperCase(),
         layer: 'AI',
-        payload: `${bundle.widgets.length}w/${bundle.handlers.length}h/${bundle.atoms6nf.length}a`,
+        payload: `${clonedWidgets.length}w/${nextHandlers.length}h/${bundle.atoms6nf.length}a`,
       })
     );
     updateDisk(() =>
@@ -2409,6 +2515,61 @@ export function Esp32IdeView({
     </div>
   ) : null;
 
+  const workspaceConfirmModalNode = pendingWorkspaceConfirm ? (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="workspace-confirm-title"
+      className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+      onClick={() => setPendingWorkspaceConfirm(null)}
+    >
+      <div
+        className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#0F141F]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+          <div className="min-w-0 flex-1">
+            <h2
+              id="workspace-confirm-title"
+              className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+            >
+              {pendingWorkspaceConfirm.title}
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {pendingWorkspaceConfirm.message}
+            </p>
+          </div>
+        </div>
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setPendingWorkspaceConfirm(null)}
+            className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              handleSaveProjectToDisk();
+            }}
+            className="rounded-md border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200"
+          >
+            Save .cqnl First
+          </button>
+          <button
+            type="button"
+            onClick={pendingWorkspaceConfirm.onConfirm}
+            className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 dark:bg-amber-500 dark:text-slate-950"
+          >
+            {pendingWorkspaceConfirm.confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (ideTab === 'studio') {
     return (
       <>
@@ -2439,6 +2600,7 @@ export function Esp32IdeView({
             setUiSpec((prev) => ({ ...prev, name: next }));
           }}
           onChangeChip={handleChipChange}
+          onChangeBoardModule={handleBoardModuleChange}
           onChangeProfile={handleProfileChange}
           onChangeWorld={handleChangeVoxelWorld}
           onChangePlanet={handleChangeEpocPlanet}
@@ -2450,6 +2612,7 @@ export function Esp32IdeView({
           onAddWidget={(widget) => {
             const next = [...wysiwygWidgets, widget];
             const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            widgetsRef.current = next;
             setWysiwygWidgets(next);
             setAppliedWidgets(next.map((w) => ({ ...w })));
             setQtLayoutCpp(code.cpp);
@@ -2459,6 +2622,7 @@ export function Esp32IdeView({
           onUpdateWidget={(widget) => {
             const next = wysiwygWidgets.map((w) => (w.id === widget.id ? widget : w));
             const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            widgetsRef.current = next;
             setWysiwygWidgets(next);
             setAppliedWidgets(next.map((w) => ({ ...w })));
             setQtLayoutCpp(code.cpp);
@@ -2468,28 +2632,49 @@ export function Esp32IdeView({
           onDeleteWidget={(widgetId) => {
             const next = wysiwygWidgets.filter((w) => w.id !== widgetId);
             const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            widgetsRef.current = next;
             setWysiwygWidgets(next);
             setAppliedWidgets(next.map((w) => ({ ...w })));
-            setHandlers((prev) => prev.filter((h) => h.widgetId !== widgetId));
+            setHandlers((prev) => {
+              const reconciled = reconcileHandlersWithWidgets(prev, next);
+              handlersRef.current = reconciled;
+              return reconciled;
+            });
             setQtLayoutCpp(code.cpp);
             setCustomOutOverride(null);
             setFb0Epoch((e) => e + 1);
           }}
           onUpdateWidgetValue={(id, value) => {
-            setWysiwygWidgets((prev) => prev.map((w) => (w.id === id ? { ...w, value } : w)));
+            setWysiwygWidgets((prev) => {
+              const next = prev.map((w) => (w.id === id ? { ...w, value } : w));
+              widgetsRef.current = next;
+              return next;
+            });
             setAppliedWidgets((prev) => prev.map((w) => (w.id === id ? { ...w, value } : w)));
             setFb0Epoch((e) => e + 1);
           }}
           onAddHandler={(handler) => {
-            setHandlers((prev) => [...prev, handler]);
+            setHandlers((prev) => {
+              const next = [...prev, handler];
+              handlersRef.current = next;
+              return next;
+            });
             setFb0Epoch((e) => e + 1);
           }}
           onUpdateHandler={(handler) => {
-            setHandlers((prev) => prev.map((h) => (h.id === handler.id ? handler : h)));
+            setHandlers((prev) => {
+              const next = prev.map((h) => (h.id === handler.id ? handler : h));
+              handlersRef.current = next;
+              return next;
+            });
             setFb0Epoch((e) => e + 1);
           }}
           onDeleteHandler={(handlerId) => {
-            setHandlers((prev) => prev.filter((h) => h.id !== handlerId));
+            setHandlers((prev) => {
+              const next = prev.filter((h) => h.id !== handlerId);
+              handlersRef.current = next;
+              return next;
+            });
             setFb0Epoch((e) => e + 1);
           }}
           onTriggerWidgetEvent={handleTriggerWidgetEvent}
@@ -2503,12 +2688,12 @@ export function Esp32IdeView({
           }}
           onApplyAiApp={handleApplyAiApp}
           specDoc={specDoc}
-          umlModel={umlModel}
+          umlModel={effectiveUmlModel}
           ideaPrompt={ideaPrompt}
           onChangeIdeaPrompt={setIdeaPrompt}
           onOpenSpecPanel={() => setSpecModalOpen(true)}
           onApplyPipelineResult={handleApplyPipelineResult}
-          onResetCleanProject={handleResetCleanProject}
+          onResetCleanProject={requestNewCleanProject}
           onResetFsm={handleResetFsm}
           onCalcDigit={handleDigit}
           onCalcOp={handleOp}
@@ -2521,7 +2706,10 @@ export function Esp32IdeView({
           onSaveProjectToDisk={handleSaveProjectToDisk}
           onOpenProjectFromDisk={handleOpenProjectFromDisk}
           onOpenIdeTab={(tab) => setIdeTab(tab)}
-          onNavigateSuite={onNavigate}
+          onNavigateSuite={(page) => {
+            if (page === 'examples') requestOpenExamples();
+            else onNavigate(page);
+          }}
           onOpenProjectsModal={() => setProjectModalTab('projects')}
           onOpenSerialModal={() => setProjectModalTab('serial')}
           fb0Frame={fb0Frame}
@@ -2591,6 +2779,7 @@ export function Esp32IdeView({
           </div>
         </div>
       )}
+      {workspaceConfirmModalNode}
       </>
     );
   }
@@ -2626,6 +2815,26 @@ export function Esp32IdeView({
               {ESP32_CHIP_VARIANTS.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.short}
+                </option>
+              ))}
+            </select>
+            <label htmlFor="esp32-ide-board-module" className="sr-only">
+              Board memory module
+            </label>
+            <select
+              id="esp32-ide-board-module"
+              aria-label="Board memory module"
+              value={config.boardModule ?? ''}
+              onChange={(e) =>
+                handleBoardModuleChange(e.target.value as Esp32BoardModuleId | '')
+              }
+              title="Select ESP32-S3 N16R8, N32R16V (1.8V VDD_SPI), or ESP32-P4 memory module"
+              className="hidden rounded border border-indigo-200 bg-indigo-50/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 focus:border-indigo-500 focus:outline-none md:block dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200"
+            >
+              <option value="">Default Mem</option>
+              {ESP32_BOARD_MODULES.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.short} ({m.flashMb}M/{m.psramMb}M{m.vddSpiMv === 1800 ? ' 1.8V' : ''})
                 </option>
               ))}
             </select>
@@ -2788,6 +2997,8 @@ export function Esp32IdeView({
             </button>
             <PWAInstallButton />
             <HeaderFileMenu
+              onNewProject={requestNewCleanProject}
+              onOpenExamples={requestOpenExamples}
               onDownloadZip={handleDownloadZip}
               onDownloadPrintableSpec={handleDownloadPrintableSpec}
               onSaveProjectToDisk={handleSaveProjectToDisk}
@@ -2810,7 +3021,7 @@ export function Esp32IdeView({
           onSelectPrimary={(tab) => setIdeTab(tab)}
           onSelectSecondary={(tab) => setIdeTab(tab)}
           onOpenTextbook={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
-          onOpenExamples={() => onNavigate('examples')}
+          onOpenExamples={requestOpenExamples}
           onOpenSpec={() => setSpecModalOpen(true)}
           specScore={specDoc?.ratificationScore ?? null}
           isContractSealed={specDoc?.status === 'contract_sealed'}
@@ -2824,7 +3035,9 @@ export function Esp32IdeView({
                 className="rounded border border-emerald-500/40 bg-emerald-50/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 focus:outline-none dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-200"
               >
                 <option value="single">()</option>
-                <option value="planet">Planet ({epocPlanetSpec.enabledCount}/4)</option>
+                <option value="planet">
+                  Planet ({epocPlanetSpec.enabledCount}/{getMaxEpocSpecialists(config)})
+                </option>
               </select>
 
               {liveValidation.errorCount > 0 && (
@@ -2844,8 +3057,25 @@ export function Esp32IdeView({
                   onChange={(e) => setConfig((prev) => ({ ...prev, psramOctal: e.target.checked }))}
                   className="rounded border-slate-300 accent-sky-600"
                 />
-                <span>PSRAM</span>
+                <span>
+                  {getEffectiveFlashMb(config)}M/{getEffectivePsramMb(config)}M
+                  {getEffectiveVddSpiMv(config) === 1800 ? ' 1.8V' : ''}
+                </span>
               </label>
+
+              {chip.id === 'esp32_p4' && (
+                <label className="hidden cursor-pointer items-center gap-1 whitespace-nowrap font-mono text-[10px] text-sky-700 sm:inline-flex dark:text-sky-300">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.companionC6)}
+                    onChange={(e) =>
+                      setConfig((prev) => ({ ...prev, companionC6: e.target.checked }))
+                    }
+                    className="rounded border-slate-300 accent-sky-600"
+                  />
+                  <span>C6 SDIO</span>
+                </label>
+              )}
 
               {meta.hasScreen && (
                 <>
@@ -3027,13 +3257,6 @@ export function Esp32IdeView({
             onSimulateVirtualStep={handleSimulateVirtualStep}
             onPutAtom={(input) => updateDisk((prev) => putAtom6nf(prev, input))}
             onRetractAtom={(atomId) => updateDisk((prev) => retractAtom6nf(prev, atomId))}
-            onQuickSeedTemplate={(templateId) => {
-              const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
-              if (!tmpl) return;
-              const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
-              handleAcceptBlueprint(bp, 'hwa');
-            }}
-            onResetEmptyApp={handleResetEmptyApp}
             onOpenTab={(tab) => setIdeTab(tab)}
             onDownloadFlashZip={handleDownloadZip}
           />
@@ -3048,7 +3271,6 @@ export function Esp32IdeView({
             theme={theme}
             epocPlanet={epocPlanet}
             onOpenStage={(stage) => setIdeTab(stage)}
-            onQuickSeedTemplate={handleQuickSeedTemplate}
             onDownloadFlashZip={handleDownloadZip}
           />
         </Suspense>
@@ -3058,6 +3280,8 @@ export function Esp32IdeView({
       {ideTab === 'idea' && (
         <BeBrainstormPanel
           profile={config.profile}
+          initialTitle={wysiwygAppName}
+          initialPrompt={ideaPrompt}
           onChangeProfile={handleProfileChange}
           onAcceptBlueprint={handleAcceptBlueprint}
         />
@@ -3278,7 +3502,7 @@ export function Esp32IdeView({
             hasUnappliedChanges={hasUnappliedWysiwyg}
             focusWidgetId={focusWysiwygWidgetId}
             specDoc={specDoc}
-            umlModel={umlModel}
+            umlModel={effectiveUmlModel}
             onChangeWidgets={handleLiveWidgetsMirror}
             onChangeAppName={(next) => {
               setWysiwygAppName(next);
@@ -3393,22 +3617,6 @@ export function Esp32IdeView({
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0F141F]">
             <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="ui-preset-select" className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                UI Preset
-              </label>
-              <select
-                id="ui-preset-select"
-                value={uiSpec.id}
-                onChange={(e) => handleSelectUiPreset(e.target.value)}
-                className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-              >
-                {UI_HWA_PRESETS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-
               <div className="flex items-center gap-0.5 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800">
                 <button
                   type="button"
@@ -3584,12 +3792,6 @@ export function Esp32IdeView({
               }}
               theme={theme}
               onOpenStage={(stage) => setIdeTab(stage)}
-              onQuickSeedTemplate={(templateId) => {
-                const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
-                if (!tmpl) return;
-                const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
-                handleAcceptBlueprint(bp, 'narrative');
-              }}
             />
           </Suspense>
         </ScopePanelFrame>
@@ -3625,6 +3827,7 @@ export function Esp32IdeView({
           onAddWidget={(widget) => {
             const next = [...wysiwygWidgets, widget];
             const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            widgetsRef.current = next;
             setWysiwygWidgets(next);
             setAppliedWidgets(next.map((w) => ({ ...w })));
             setLispCode(code.lisp);
@@ -3636,6 +3839,7 @@ export function Esp32IdeView({
           onUpdateWidget={(widget) => {
             const next = wysiwygWidgets.map((w) => (w.id === widget.id ? widget : w));
             const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            widgetsRef.current = next;
             setWysiwygWidgets(next);
             setAppliedWidgets(next.map((w) => ({ ...w })));
             setLispCode(code.lisp);
@@ -3647,9 +3851,14 @@ export function Esp32IdeView({
           onDeleteWidget={(widgetId) => {
             const next = wysiwygWidgets.filter((w) => w.id !== widgetId);
             const code = generateWysiwygCode(next, wysiwygAppName, config.profile);
+            widgetsRef.current = next;
             setWysiwygWidgets(next);
             setAppliedWidgets(next.map((w) => ({ ...w })));
-            setHandlers((prev) => prev.filter((h) => h.widgetId !== widgetId));
+            setHandlers((prev) => {
+              const reconciled = reconcileHandlersWithWidgets(prev, next);
+              handlersRef.current = reconciled;
+              return reconciled;
+            });
             setLispCode(code.lisp);
             setAsmCode(code.asm);
             setQtLayoutCpp(code.cpp);
@@ -3720,7 +3929,7 @@ export function Esp32IdeView({
           <Suspense fallback={<LensFallback label="UML→Scheme Studio" />}>
             <UmlSchemeStudio
               config={config}
-              model={umlModel}
+              model={effectiveUmlModel}
               onChangeModel={handleChangeUmlModel}
               specDoc={specDoc}
               onChangeSpecDoc={setSpecDoc}
@@ -3894,29 +4103,6 @@ export function Esp32IdeView({
                   <span>Add C/C++ or Source File</span>
                 </button>
               )}
-
-              <div className="flex flex-col gap-1 pt-1">
-                <span className="font-mono text-[9.5px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Reverse-Engineer Legacy C/C++
-                </span>
-                <div className="flex flex-wrap gap-1">
-                  {LEGACY_CPP_SAMPLES.map((sample) => (
-                    <button
-                      key={sample.id}
-                      type="button"
-                      onClick={() => handleLoadLegacySample(sample)}
-                      title={sample.description}
-                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:border-emerald-500/60 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-200"
-                    >
-                      {sample.id === 'arduino_thermostat'
-                        ? 'Arduino .ino'
-                        : sample.id === 'freertos_dual_core'
-                          ? 'FreeRTOS SMP'
-                          : 'Classic Qt'}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
             <div className="flex max-h-[420px] flex-col gap-0.5 overflow-y-auto">
               {flashFiles.map((file) => {
@@ -4235,6 +4421,7 @@ export function Esp32IdeView({
         onDismiss={handleDismissToast}
         onJumpToTab={(t) => setIdeTab(t)}
       />
+      {workspaceConfirmModalNode}
       </div>
     </div>
   );

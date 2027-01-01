@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -28,7 +28,6 @@ import type { SpecialistHandoff } from '../engine/specialist_bus';
 import { normalizeAiAppBundle } from '../engine/mc5d_block_modal';
 import {
   compileUmlToScheme,
-  createUmlPreset,
   exportUmlToTextDsl,
   materializeUmlToStudio5d,
   parseUmlTextDsl,
@@ -37,7 +36,6 @@ import {
   type UmlClassNode,
   type UmlModel,
   type UmlOperation,
-  type UmlPresetId,
   type UmlRelationKind,
   type UmlStereotype,
 } from '../engine/uml_to_scheme';
@@ -208,7 +206,25 @@ export function UmlSchemeStudio({
   const selectedClass = model.classes.find((c) => c.id === selectedClassId) ?? model.classes[0] ?? null;
   const selectedRel = model.relations.find((r) => r.id === selectedRelId) ?? null;
 
+  const lastLocalModelRef = useRef<UmlModel | null>(null);
+
+  useEffect(() => {
+    setSelectedClassId((prev) => {
+      if (prev && model.classes.some((c) => c.id === prev)) return prev;
+      return model.classes[0]?.id ?? null;
+    });
+    setSelectedRelId((prev) => {
+      if (prev && model.relations.some((r) => r.id === prev)) return prev;
+      return null;
+    });
+    if (lastLocalModelRef.current !== model) {
+      setDslDraft(exportUmlToTextDsl(model));
+      setDslErrors([]);
+    }
+  }, [model]);
+
   const commitModel = (next: UmlModel) => {
+    lastLocalModelRef.current = next;
     onChangeModel(next);
     setDslDraft(exportUmlToTextDsl(next));
     setDslErrors([]);
@@ -245,13 +261,6 @@ export function UmlSchemeStudio({
       ...model,
       userStories: userStories.filter((s) => s.id !== storyId),
     });
-  };
-
-  const handleLoadPreset = (preset: UmlPresetId) => {
-    const next = createUmlPreset(preset);
-    commitModel(next);
-    setSelectedClassId(next.classes[0]?.id ?? null);
-    setMaterializedNotice(null);
   };
 
   const handleAddClass = () => {
@@ -751,29 +760,13 @@ export function UmlSchemeStudio({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
-            {(
-              [
-                { id: 'empty', label: 'Empty ()' },
-                { id: 'sat_net', label: 'Quorum Mesh Link' },
-                { id: 'eclipse_scheme', label: 'Scheme AST Model' },
-                { id: 'reactor_fsm', label: 'Thermal FSM' },
-              ] as const
-            ).map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => handleLoadPreset(p.id)}
-                className={`rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
-                  model.preset === p.id
-                    ? 'border-sky-500 bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
+          <span className="inline-flex items-center gap-1.5 rounded border border-emerald-300/80 bg-emerald-50/80 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200">
+            <span>Live Project</span>
+            <span className="text-emerald-600/80 dark:text-emerald-300/80">·</span>
+            <span className="tabular-nums">
+              {model.classes.length}C / {model.relations.length}R
+            </span>
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1042,7 +1035,7 @@ export function UmlSchemeStudio({
                     () Empty UML Model
                   </div>
                   <p className="max-w-sm text-xs text-slate-500 dark:text-slate-400">
-                    Start clean with zero preloaded classes or relations. Add a class or load an example preset above.
+                    No classes are defined in this live project yet. Add a class, edit UML DSL, or describe your architecture in the Spec Loop above.
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
@@ -1052,13 +1045,6 @@ export function UmlSchemeStudio({
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>Add Class</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleLoadPreset('sat_net')}
-                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0F141F] dark:text-slate-200 dark:hover:bg-slate-800"
-                    >
-                      Load Quorum Mesh Link
                     </button>
                   </div>
                 </div>

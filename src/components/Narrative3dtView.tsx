@@ -13,7 +13,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Sparkles,
 } from 'lucide-react';
 import {
   buildNarrative3dtTimeline,
@@ -35,7 +34,6 @@ export interface Narrative3dtViewProps {
   input: Narrative3dtInput;
   theme: 'light' | 'dark';
   onOpenStage: (tab: Exclude<GuideIdeTab, 'narrative'>) => void;
-  onQuickSeedTemplate: (templateId: 'thermostat' | 'calculator' | 'sensor_hud') => void;
 }
 
 function downloadMarkdown(text: string, filename: string): void {
@@ -61,7 +59,6 @@ export function Narrative3dtView({
   input,
   theme,
   onOpenStage,
-  onQuickSeedTemplate,
 }: Narrative3dtViewProps) {
   const [tVal, setTVal] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -184,29 +181,6 @@ export function Narrative3dtView({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {timeline.isEmptyApp && (
-            <div className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-[#0B0F17]">
-              <Sparkles className="ml-1 h-3 w-3 text-sky-600 dark:text-sky-400" />
-              <span className="px-0.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                Seed:
-              </span>
-              {(
-                [
-                  { id: 'thermostat', label: 'Thermostat' },
-                  { id: 'sensor_hud', label: 'Sensor HUD' },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => onQuickSeedTemplate(t.id)}
-                  className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-slate-700 hover:bg-white dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          )}
 
           <div className="flex items-center gap-0.5 rounded bg-slate-100 p-0.5 dark:bg-slate-800">
             {(

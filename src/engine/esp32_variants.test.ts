@@ -7,19 +7,28 @@ import {
 } from './cqnl_native';
 import {
   DEFAULT_ESP32_CONFIG,
+  ESP32_BOARD_MODULES,
   ESP32_CHIP_VARIANTS,
+  applyBoardModule,
   applyChipDefaultPins,
   applyMaxCapabilityConfig,
   computeTargetMaxCapability,
   estimateEsp32Budget,
   generateEsp32Bundle,
+  getBoardMemoryType,
+  getEffectiveFlashMb,
+  getEffectivePsramMb,
+  getEffectiveVddSpiMv,
   getEsp32Chip,
   getEsp32Profile,
+  isFullQtUnlocked,
   runEsp32SerialCommand,
   validateEsp32Pins,
   type Esp32BoardConfig,
   type Esp32ChipVariantId,
 } from './esp32s3';
+import { buildFlashPackageFiles } from './esp32_ide';
+import { clonePreset } from './ui_hwa';
 import {
   clampWidgetToCircle,
   defaultWysiwygWidgets,
@@ -294,4 +303,92 @@ test('ESP32-P4 unlocks 32MB PSRAM/Flash, MIPI-DSI, Full Qt<T>, PPA 2D-DMA, and o
   const s3Issues = validateEsp32Pins(s3BadDsi);
   assert.ok(s3Issues.some((i) => i.severity === 'error' && i.pinName === 'DSI'));
 });
+
+test('ESP32-S3 N16R8, N32R16V (1.8V VDD_SPI), and ESP32-P4 N16R16/N32R32 board modules validate and emit accurate PlatformIO & partitions', () => {
+  assert.equal(ESP32_BOARD_MODULES.length, 4);
+
+  // 1) ESP32-S3-WROOM-1-N16R8 (16MB QIO Flash, 8MB OPI PSRAM, 3.3V VDD_SPI)
+  const n16r8 = applyBoardModule(DEFAULT_ESP32_CONFIG, 's3_n16r8');
+  assert.equal(n16r8.chip, 'esp32_s3');
+  assert.equal(n16r8.boardModule, 's3_n16r8');
+  assert.equal(getEffectiveFlashMb(n16r8), 16);
+  assert.equal(getEffectivePsramMb(n16r8), 8);
+  assert.equal(getEffectiveVddSpiMv(n16r8), 3300);
+  assert.equal(getBoardMemoryType(n16r8), 'qio_opi');
+  assert.equal(isFullQtUnlocked(n16r8), false);
+  assert.deepEqual(
+    validateEsp32Pins(n16r8).filter((i) => i.severity === 'error'),
+    []
+  );
+  const n16Bundle = generateEsp32Bundle(n16r8);
+  assert.ok(n16Bundle.platformioIni.includes('board_build.arduino.memory_type = qio_opi'));
+  assert.ok(n16Bundle.platformioIni.includes('board_build.flash_size = 16MB'));
+  assert.ok(n16Bundle.platformioIni.includes('board_build.partitions = default_16MB.csv'));
+  assert.ok(n16Bundle.platformioIni.includes('-DBOARD_HAS_PSRAM'));
+  assert.ok(n16Bundle.platformioIni.includes('-DCQNL_EPOC_SLOTS=6'));
+  assert.ok(n16Bundle.platformioIni.includes('-DCQNL_VDD_SPI_MV=3300'));
+
+  // 2) ESP32-S3-WROOM-2-N32R16V (32MB OPI Flash, 16MB OPI PSRAM, 1.8V VDD_SPI, Full Qt<T>)
+  const n32r16v = applyBoardModule(DEFAULT_ESP32_CONFIG, 's3_n32r16v');
+  assert.equal(n32r16v.chip, 'esp32_s3');
+  assert.equal(n32r16v.boardModule, 's3_n32r16v');
+  assert.equal(getEffectiveFlashMb(n32r16v), 32);
+  assert.equal(getEffectivePsramMb(n32r16v), 16);
+  assert.equal(getEffectiveVddSpiMv(n32r16v), 1800);
+  assert.equal(getBoardMemoryType(n32r16v), 'opi_opi');
+  assert.equal(isFullQtUnlocked(n32r16v), true);
+  assert.deepEqual(
+    validateEsp32Pins(n32r16v).filter((i) => i.severity === 'error'),
+    []
+  );
+  const n32Budget = estimateEsp32Budget(n32r16v);
+  assert.equal(n32Budget.vddSpiMv, 1800);
+  assert.equal(n32Budget.memoryType, 'opi_opi');
+  assert.equal(n32Budget.doubleBufferedPsram, true);
+  assert.equal(n32Budget.fullQtUnlocked, true);
+
+  const n32Bundle = generateEsp32Bundle(n32r16v);
+  assert.ok(n32Bundle.platformioIni.includes('board_build.arduino.memory_type = opi_opi'));
+  assert.ok(n32Bundle.platformioIni.includes('board_build.flash_mode = opi'));
+  assert.ok(n32Bundle.platformioIni.includes('board_build.flash_size = 32MB'));
+  assert.ok(n32Bundle.platformioIni.includes('board_build.partitions = default_32MB.csv'));
+  assert.ok(n32Bundle.platformioIni.includes('-DCQNL_VDD_SPI_MV=1800'));
+  assert.ok(n32Bundle.platformioIni.includes('-DCQNL_FULL_QT_T=1'));
+  assert.ok(n32Bundle.platformioIni.includes('-DCQNL_EPOC_SLOTS=8'));
+
+  // N32R16V must flag GPIO45 as a 1.8V VDD_SPI strapping error if assigned to a peripheral pin
+  const n32BadGpio45: Esp32BoardConfig = {
+    ...n32r16v,
+    pins: { ...n32r16v.pins, bl: 45 },
+  };
+  const n32Gpio45Issues = validateEsp32Pins(n32BadGpio45);
+  assert.ok(
+    n32Gpio45Issues.some((i) => i.severity === 'error' && i.gpio === 45 && i.message.includes('1.8V')),
+    'Expected N32R16V to flag GPIO45 1.8V VDD_SPI strapping conflict'
+  );
+
+  // 3) ESP32-P4 N16R16 and N32R32 modules
+  const p4N16 = applyBoardModule(DEFAULT_ESP32_CONFIG, 'p4_n16r16');
+  assert.equal(p4N16.chip, 'esp32_p4');
+  assert.equal(getEffectiveFlashMb(p4N16), 16);
+  assert.equal(getEffectivePsramMb(p4N16), 16);
+  assert.equal(getBoardMemoryType(p4N16), 'qio_hex');
+  assert.equal(isFullQtUnlocked(p4N16), true);
+
+  const p4N32 = applyBoardModule(DEFAULT_ESP32_CONFIG, 'p4_n32r32');
+  assert.equal(p4N32.chip, 'esp32_p4');
+  assert.equal(getEffectiveFlashMb(p4N32), 32);
+  assert.equal(getEffectivePsramMb(p4N32), 32);
+  assert.equal(getBoardMemoryType(p4N32), 'qio_hex');
+
+  // Flash package scales partitions.csv and README.md accurately for 32MB N32R16V
+  const pkg = buildFlashPackageFiles(n32r16v, '(print 32)', 'HALT', clonePreset('calculator'));
+  const partitions = pkg.find((f) => f.path === 'partitions.csv')?.content ?? '';
+  const readme = pkg.find((f) => f.path === 'README.md')?.content ?? '';
+  assert.ok(partitions.includes('32MB Flash'));
+  assert.ok(readme.includes('N32R16V'));
+  assert.ok(readme.includes('opi_opi'));
+  assert.ok(readme.includes('VDD_SPI 1.8V'));
+});
+
 

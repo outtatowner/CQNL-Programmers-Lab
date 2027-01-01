@@ -16,8 +16,11 @@
  */
 
 import {
+  getBoardMemoryType,
   getEffectiveFlashMb,
   getEffectivePsramMb,
+  getEffectiveVddSpiMv,
+  getEsp32BoardModule,
   getEsp32Chip,
   isFullQtUnlocked,
   type Esp32BoardConfig,
@@ -479,11 +482,18 @@ function summarizeArtifactForPeer(
 
 function buildTargetCapabilityLine(config: Esp32BoardConfig): string {
   const chip = getEsp32Chip(config.chip);
-  const parts: string[] = [chip.short.toUpperCase(), config.profile];
+  const mod = getEsp32BoardModule(config.boardModule);
+  const parts: string[] = [
+    mod ? `${chip.short.toUpperCase()} (${mod.short})` : chip.short.toUpperCase(),
+    config.profile,
+  ];
   const psramMb = getEffectivePsramMb(config);
   const flashMb = getEffectiveFlashMb(config);
-  if (psramMb > 0) parts.push(`${psramMb}MB PSRAM`);
+  const memType = getBoardMemoryType(config);
+  const vddMv = getEffectiveVddSpiMv(config);
+  if (psramMb > 0) parts.push(`${psramMb}MB PSRAM (${memType})`);
   parts.push(`${flashMb}MB Flash`);
+  if (vddMv === 1800) parts.push('1.8V VDD_SPI');
   if (chip.hasMipiDsi) parts.push('MIPI-DSI');
   if (chip.hasMipiCsi) parts.push('MIPI-CSI');
   if (chip.hasIsp) parts.push('ISP');
@@ -491,7 +501,11 @@ function buildTargetCapabilityLine(config: Esp32BoardConfig): string {
   if (chip.hasH264Codec || chip.hasJpegCodec) parts.push('H.264/JPEG');
   if (chip.hasPieSimd) parts.push(`PIE SIMD×${chip.simdLanes}`);
   if (isFullQtUnlocked(config)) parts.push('Full Qt<T>');
-  if (chip.id === 'esp32_p4') parts.push('8-slot EPOC Planet');
+  if (mod && mod.epocMaxSlots > 4) {
+    parts.push(`${mod.epocMaxSlots}-slot EPOC Planet`);
+  } else if (chip.id === 'esp32_p4') {
+    parts.push('8-slot EPOC Planet');
+  }
   if (config.companionC6 && !chip.hasWifi) parts.push('C6 companion SDIO');
   return parts.join(' · ');
 }

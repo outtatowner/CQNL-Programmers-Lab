@@ -50,9 +50,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ESP32_BOARD_MODULES,
   ESP32_CHIP_VARIANTS,
   ESP32_PROFILES,
   type Esp32BoardConfig,
+  type Esp32BoardModuleId,
   type Esp32ChipVariantId,
   type Esp32DisplayProfile,
 } from '../engine/esp32s3';
@@ -261,6 +263,7 @@ export interface Mc5dFlowStudioProps {
   onToggleTheme: () => void;
   onChangeAppName: (next: string) => void;
   onChangeChip: (chip: Esp32ChipVariantId) => void;
+  onChangeBoardModule?: (mod: Esp32BoardModuleId | '') => void;
   onChangeProfile: (profile: Esp32DisplayProfile) => void;
   onChangeWorld: (next: VoxelWorld) => void;
   onChangePlanet?: (next: EpocPlanet) => void;
@@ -343,6 +346,7 @@ export function Mc5dFlowStudio({
   onToggleTheme,
   onChangeAppName,
   onChangeChip,
+  onChangeBoardModule,
   onChangeProfile,
   onChangeWorld,
   onChangePlanet,
@@ -1474,7 +1478,12 @@ export function Mc5dFlowStudio({
         idea: prompt,
         config,
         epocPlanet,
-        existingModel: umlModel && umlModel.classes.length > 0 ? umlModel : undefined,
+        existingModel:
+          umlModel &&
+          umlModel.classes.length > 0 &&
+          (Boolean(specDoc) || !/^untitled\b/i.test((umlModel.name || '').trim()))
+            ? umlModel
+            : undefined,
         existingSpec: specDoc,
         stageSteps: steps,
         pipelineSteps: roster,
@@ -1581,13 +1590,6 @@ export function Mc5dFlowStudio({
   );
 
   const handleResetClean = () => {
-    setFlowPath([]);
-    setSelectedBlock(null);
-    setIdeaInput('');
-    setAiNotice(null);
-    setStudioMode('idea');
-    setDockTab('code');
-    setCodeSubTab('lisp');
     onResetCleanProject();
   };
 
@@ -1636,6 +1638,24 @@ export function Mc5dFlowStudio({
                 </option>
               ))}
             </select>
+            {onChangeBoardModule && (
+              <select
+                aria-label="Board memory module"
+                value={config.boardModule ?? ''}
+                onChange={(e) =>
+                  onChangeBoardModule(e.target.value as Esp32BoardModuleId | '')
+                }
+                title="Select ESP32-S3 N16R8, N32R16V (1.8V), or ESP32-P4 board module"
+                className="hidden rounded border border-indigo-200 bg-indigo-50/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 focus:border-indigo-500 focus:outline-none md:block dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200"
+              >
+                <option value="">Default Mem</option>
+                {ESP32_BOARD_MODULES.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.short} ({m.flashMb}M/{m.psramMb}M{m.vddSpiMv === 1800 ? ' 1.8V' : ''})
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               aria-label="Display profile"
               value={config.profile}
@@ -1790,6 +1810,8 @@ export function Mc5dFlowStudio({
             </button>
 
             <HeaderFileMenu
+              onNewProject={handleResetClean}
+              onOpenExamples={() => onNavigateSuite('examples')}
               onDownloadZip={onDownloadZip}
               onDownloadPrintableSpec={onDownloadPrintableSpec ?? (() => onOpenSpecPanel?.())}
               onSaveProjectToDisk={onSaveProjectToDisk ?? (() => onOpenProjectsModal())}

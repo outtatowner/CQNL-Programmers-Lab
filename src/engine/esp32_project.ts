@@ -9,9 +9,14 @@
 import type { Datastore6nfDiskState } from './datastore_6nf';
 import type { EpocPlanet, EpocPlanetScope } from './epoc_planet';
 import type { Esp32BoardConfig } from './esp32s3';
+import type { HwaConsStore } from './hwa_cons';
 import type { QtLispHandler } from './lisp_handlers';
 import type { NapkinSketchDoc } from './napkin_sketch';
+import type { QuadbitLattice5D } from './quadbit_5d';
 import type { QtCanvasWidget } from './qt_wysiwyg';
+import type { SpecificationDocument } from './uml_spec_doc';
+import type { UmlModel } from './uml_to_scheme';
+import type { VoxelWorld } from './voxel_world';
 
 export const ESP32_PROJECTS_STORAGE_KEY = 'cqnl-esp32-projects-v1';
 export const ESP32_PROJECT_SCHEMA = 'cqnl-esp32-project-v1' as const;
@@ -35,6 +40,12 @@ export interface Esp32ProjectSnapshot {
   activeKitProjectId: string | null;
   epocPlanet?: EpocPlanet;
   projectScope?: EpocPlanetScope;
+  umlModel?: UmlModel;
+  specDoc?: SpecificationDocument | null;
+  fsmStateId?: string;
+  voxelWorld?: VoxelWorld;
+  quadbitLattice?: QuadbitLattice5D;
+  hwaStore?: HwaConsStore;
   fileOverrides?: Record<string, string>;
   customFiles?: Array<{ path: string; content: string }>;
 }

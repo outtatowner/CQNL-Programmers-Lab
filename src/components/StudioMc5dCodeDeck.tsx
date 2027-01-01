@@ -12,7 +12,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  LEGACY_CPP_SAMPLES,
   reverseEngineerCppToStudio5d,
   type ReverseEngineeredResult,
 } from '../engine/cpp_reverse_engineer';
@@ -97,7 +96,6 @@ export function StudioMc5dCodeDeck({
   const [parseFeedback, setParseFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [selfCycles, setSelfCycles] = useState(0);
   const [cppKind, setCppKind] = useState<'self' | 'voxel4d' | 'legacy'>('self');
-  const [selectedLegacyId, setSelectedLegacyId] = useState<string>(LEGACY_CPP_SAMPLES[0].id);
   const [cppDrafts, setCppDrafts] = useState<Partial<Record<'self' | 'voxel4d' | 'legacy', string>>>({});
   const [cppSyncResult, setCppSyncResult] = useState<ReverseEngineeredResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -108,23 +106,19 @@ export function StudioMc5dCodeDeck({
   const hwaSlots = useMemo(() => buildHwaMc5dArray(world, config, hwaStore), [world, config, hwaStore]);
   const selfCppHeader = useMemo(() => emitMc5dSelfHeader(world, config, hwaStore), [world, config, hwaStore]);
   const voxelCppHeader = useMemo(() => emitVoxelWorldHeader(world, config), [world, config]);
-  const activeLegacySample = useMemo(
-    () => LEGACY_CPP_SAMPLES.find((s) => s.id === selectedLegacyId) ?? LEGACY_CPP_SAMPLES[0],
-    [selectedLegacyId]
-  );
 
   const baseCppSource =
     cppKind === 'self'
       ? selfCppHeader
       : cppKind === 'voxel4d'
         ? voxelCppHeader
-        : activeLegacySample.code;
+        : '// Paste C/C++ or Arduino source here, then click Sync -> Studio 5D\n';
   const activeCppPath =
     cppKind === 'self'
       ? 'include/mc5d_self.hpp'
       : cppKind === 'voxel4d'
         ? 'include/esp32_cqnl_voxel4d.hpp'
-        : activeLegacySample.filename;
+        : 'src/custom_legacy.cpp';
   const activeCppSource = cppDrafts[cppKind] ?? baseCppSource;
   const isCppDirty = cppDrafts[cppKind] !== undefined;
 
@@ -352,7 +346,7 @@ export function StudioMc5dCodeDeck({
                 [
                   { id: 'self', label: 'self.hpp' },
                   { id: 'voxel4d', label: 'voxel4d.hpp' },
-                  { id: 'legacy', label: 'Legacy C++' },
+                  { id: 'legacy', label: 'Import C++' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -404,32 +398,6 @@ export function StudioMc5dCodeDeck({
               </button>
             </div>
           </div>
-
-          {cppKind === 'legacy' && (
-            <div className="flex items-center gap-1">
-              <select
-                aria-label="Choose legacy C/C++ sample"
-                value={selectedLegacyId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setSelectedLegacyId(id);
-                  setCppDrafts((prev) => {
-                    const next = { ...prev };
-                    delete next.legacy;
-                    return next;
-                  });
-                  setCppSyncResult(null);
-                }}
-                className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-[10px] text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-              >
-                {LEGACY_CPP_SAMPLES.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label} ({s.filename})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
 
           <div className="min-h-[190px] flex-1 overflow-hidden rounded-md border border-slate-200 dark:border-slate-800">
             <CodeEditor

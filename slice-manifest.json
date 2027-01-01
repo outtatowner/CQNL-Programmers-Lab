@@ -47,7 +47,7 @@
       "path": "cqnl_vm_esp32_shim/platformio.ini",
       "role": "Embedded shim PlatformIO target config (deduplicated)",
       "testRef": "src/engine/boundary_gate.test.ts",
-      "sha256": "308814bcd6d3fd4f96965d4a08d51c7eabb8441fcd73b688acf91598ae98a121"
+      "sha256": "759d356dd40675097eca15813212e1eb5f7ab8b93087cb0c8cc0e35cba2e2b70"
     },
     {
       "id": "shim_main_cpp",

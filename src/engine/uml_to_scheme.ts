@@ -32,6 +32,8 @@ import {
 } from './uml_user_stories';
 import { assemble, createInitialVMState, runVM } from './vm';
 
+import type { Datastore6nfDiskState } from './datastore_6nf';
+
 export type UmlStereotype =
   | 'specialist'
   | 'actor'
@@ -47,7 +49,7 @@ export type UmlRelationKind =
   | 'message'
   | 'dependency';
 
-export type UmlPresetId = 'empty' | 'sat_net' | 'eclipse_scheme' | 'reactor_fsm';
+export type UmlPresetId = 'empty' | 'sat_net' | 'eclipse_scheme' | 'reactor_fsm' | 'live';
 
 export interface UmlAttribute {
   visibility: '+' | '-' | '#';
@@ -1692,3 +1694,441 @@ export function buildMultiPageUiFromModel(
 
   return widgets;
 }
+
+export interface LiveProjectUmlInput {
+  appName: string;
+  ideaPrompt?: string;
+  widgets: ReadonlyArray<QtCanvasWidget>;
+  handlers: ReadonlyArray<QtLispHandler>;
+  lispCode: string;
+  disk6nf?: Datastore6nfDiskState | null;
+  epocPlanet?: EpocPlanet | null;
+  config: Esp32BoardConfig;
+  existingModel?: UmlModel | null;
+}
+
+function toPascalIdent(raw: string, fallback: string): string {
+  const parts = raw
+    .replace(/[^A-Za-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return fallback;
+  const joined = parts
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join('')
+    .replace(/^[^A-Za-z_]+/, '');
+  return joined.slice(0, 28) || fallback;
+}
+
+function extractNumericLispDefines(lispCode: string): Array<{ name: string; value: string }> {
+  const results: Array<{ name: string; value: string }> = [];
+  const seen = new Set<string>();
+  const re = /\(\s*define\s+([A-Za-z_][A-Za-z0-9_\-]*)\s+(-?\d+)\s*\)/g;
+  let match: RegExpExecArray | null = re.exec(lispCode);
+  while (match && results.length < 6) {
+    const name = safeSym(match[1]);
+    if (!seen.has(name) && name !== 'uml_classes' && name !== 'bus_frame_bytes') {
+      seen.add(name);
+      results.push({ name, value: match[2] });
+    }
+    match = re.exec(lispCode);
+  }
+  return results;
+}
+
+/**
+ * Deterministically derives a live synchronized `UmlModel` from the active
+ * project's widgets, FSM handlers, Lisp definitions, 6NF entities, and EPOC
+ * specialists whenever an explicit UML model has not yet been authored.
+ * Never injects hardcoded demo fixtures.
+ */
+export function deriveUmlModelFromLiveProject(input: LiveProjectUmlInput): UmlModel {
+  const existing = input.existingModel;
+  if (existing && existing.classes.length > 0) {
+    return existing;
+  }
+
+  const chip = getEsp32Chip(input.config.chip);
+  const cleanName = (input.appName || '').trim() || 'Untitled ()';
+  const cleanDesc =
+    (input.ideaPrompt || '').trim() ||
+    `Live UML 2.x projection of "${cleanName}" (${input.widgets.length} Qt<T>, ${input.handlers.length} handlers, ${input.disk6nf?.atoms.length ?? 0} 6NF atoms).`;
+
+  const enabledSpecialists = (input.epocPlanet?.specialists ?? []).filter((s) => s.enabled);
+  const meaningfulSpecialists = enabledSpecialists.filter(
+    (s) =>
+      !(
+        input.epocPlanet?.preset === 'empty' &&
+        s.id === 'spec_root' &&
+        s.entrySymbol === 'ebbe_entry_root' &&
+        (s.lispCode || '').trim() === ';; () minimal concurrent entry point\n(print 0)'
+      )
+  );
+  const activeAtoms = (input.disk6nf?.atoms ?? []).filter((a) => a.validToEpoch === null);
+  const lispDefines = extractNumericLispDefines(input.lispCode || '');
+
+  const hasLiveArtifacts =
+    input.widgets.length > 0 ||
+    input.handlers.length > 0 ||
+    activeAtoms.length > 0 ||
+    meaningfulSpecialists.length > 0 ||
+    lispDefines.length > 0;
+
+  if (!hasLiveArtifacts) {
+    return {
+      id: existing?.id || `uml_live_${safeSym(cleanName).toLowerCase()}`,
+      preset: 'empty',
+      name: cleanName,
+      description: (input.ideaPrompt || '').trim() || 'Empty () live project model — add a class, widget, or handler.',
+      classes: [],
+      relations: [],
+      ...(existing?.userStories?.length ? { userStories: existing.userStories } : {}),
+    };
+  }
+
+  const classes: UmlClassNode[] = [];
+  const relations: UmlRelation[] = [];
+  const usedNames = new Set<string>();
+  const allocName = (candidate: string, fallback: string): string => {
+    const base = toPascalIdent(candidate, fallback);
+    if (!usedNames.has(base)) {
+      usedNames.add(base);
+      return base;
+    }
+    let suffix = 2;
+    while (usedNames.has(`${base}${suffix}`)) suffix += 1;
+    const unique = `${base}${suffix}`;
+    usedNames.add(unique);
+    return unique;
+  };
+  const nextPos = (idx: number) => ({
+    x: 24 + (idx % 2) * 292,
+    y: 26 + Math.floor(idx / 2) * 204,
+  });
+
+  // 1. Boundary class from live Qt<T> widgets & hardware sensors
+  let boundaryId: string | null = null;
+  if (input.widgets.length > 0) {
+    const idx = classes.length;
+    const pos = nextPos(idx);
+    const clsName = allocName(`${cleanName}Ui`, 'AppUiBoundary');
+    const leafWidgets = input.widgets.filter(
+      (w) =>
+        w.qtClass !== 'QVBoxLayout' &&
+        w.qtClass !== 'QHBoxLayout' &&
+        w.qtClass !== 'QGridLayout' &&
+        w.qtClass !== 'QTabWidget' &&
+        w.qtClass !== 'QGroupBox'
+    );
+    const picked = (leafWidgets.length > 0 ? leafWidgets : input.widgets).slice(0, 4);
+    const attrs: UmlAttribute[] = picked.map((w, i) => ({
+      visibility: '+',
+      name: safeSym(w.id || `widget_${i + 1}`),
+      type: w.partId ? 'int16' : 'int32',
+      initialValue: String(parseNumericInit(String(w.value ?? '0'), i + 1)),
+    }));
+    const firstAttr = attrs[0]?.name ?? 'widgetCount';
+    if (attrs.length === 0) {
+      attrs.push({
+        visibility: '+',
+        name: 'widgetCount',
+        type: 'uint16',
+        initialValue: String(input.widgets.length),
+      });
+    }
+    const boundaryNode: UmlClassNode = {
+      id: 'cls_live_ui',
+      name: clsName,
+      stereotype: 'boundary',
+      core: 0,
+      threadSlot: (idx % 4) as 0 | 1 | 2 | 3,
+      x: pos.x,
+      y: pos.y,
+      attributes: attrs,
+      operations: [
+        {
+          visibility: '+',
+          name: 'renderFb1',
+          params: '',
+          returnType: 'int32',
+          schemeExpr: `(+ ${firstAttr} ${input.widgets.length})`,
+        },
+      ],
+      invariants: [`(>= ${firstAttr} 0)`],
+    };
+    classes.push(boundaryNode);
+    boundaryId = boundaryNode.id;
+  }
+
+  // 2. State-machine class from live FSM handlers
+  let fsmId: string | null = null;
+  if (input.handlers.length > 0) {
+    const idx = classes.length;
+    const pos = nextPos(idx);
+    const clsName = allocName(`${cleanName}Fsm`, 'LogicFsm');
+    const transitions = input.handlers.slice(0, 6).map((h) => ({
+      from: safeSym(h.fromState || 'BOOT') || 'BOOT',
+      event: safeSym(`${h.widgetId}_${h.event}`),
+      guard: '(>= handlerCount 1)',
+      to: safeSym(h.targetState || 'READY') || 'READY',
+      action: `(emit 1)`,
+    }));
+    const fsmNode: UmlClassNode = {
+      id: 'cls_live_fsm',
+      name: clsName,
+      stereotype: 'state-machine',
+      core: (chip.cores > 1 ? 1 : 0) as 0 | 1,
+      threadSlot: (idx % 4) as 0 | 1 | 2 | 3,
+      x: pos.x,
+      y: pos.y,
+      attributes: [
+        {
+          visibility: '+',
+          name: 'handlerCount',
+          type: 'uint16',
+          initialValue: String(input.handlers.length),
+        },
+        ...lispDefines.slice(0, 2).map((d) => ({
+          visibility: '+' as const,
+          name: d.name,
+          type: 'int32',
+          initialValue: d.value,
+        })),
+      ],
+      operations: [
+        {
+          visibility: '+',
+          name: 'dispatchEvent',
+          params: '',
+          returnType: 'int32',
+          schemeExpr: '(+ handlerCount 1)',
+        },
+      ],
+      invariants: ['(>= handlerCount 1)'],
+      states: transitions,
+    };
+    classes.push(fsmNode);
+    fsmId = fsmNode.id;
+  }
+
+  // 3. Entity class from live 6NF datastore atoms
+  let entityId: string | null = null;
+  if (activeAtoms.length > 0) {
+    const idx = classes.length;
+    const pos = nextPos(idx);
+    const firstEntity = activeAtoms[0].entityType || 'Store6nf';
+    const clsName = allocName(`${firstEntity}Store`, 'Datastore6nf');
+    const seenAttr = new Set<string>();
+    const attrs: UmlAttribute[] = [];
+    for (const atom of activeAtoms) {
+      const aName = safeSym(atom.attr);
+      if (seenAttr.has(aName)) continue;
+      seenAttr.add(aName);
+      attrs.push({
+        visibility: '+',
+        name: aName,
+        type: atom.valueType === 'bool' ? 'bool' : 'int32',
+        initialValue: String(
+          atom.valueType === 'bool'
+            ? atom.value === 'true' || atom.value === '1'
+              ? 1
+              : 0
+            : parseNumericInit(atom.value, 1)
+        ),
+      });
+      if (attrs.length >= 4) break;
+    }
+    const primaryAttr = attrs[0]?.name ?? 'atomCount';
+    const entityNode: UmlClassNode = {
+      id: 'cls_live_6nf',
+      name: clsName,
+      stereotype: 'entity',
+      core: 0,
+      threadSlot: (idx % 4) as 0 | 1 | 2 | 3,
+      x: pos.x,
+      y: pos.y,
+      attributes:
+        attrs.length > 0
+          ? attrs
+          : [{ visibility: '+', name: 'atomCount', type: 'uint16', initialValue: String(activeAtoms.length) }],
+      operations: [
+        {
+          visibility: '+',
+          name: 'commit6nf',
+          params: '',
+          returnType: 'int32',
+          schemeExpr: `(+ ${primaryAttr} 1)`,
+        },
+      ],
+      invariants: [`(>= ${primaryAttr} -32768)`],
+    };
+    classes.push(entityNode);
+    entityId = entityNode.id;
+  }
+
+  // 4. Active EPOC specialists (fill remaining slots up to 4 classes so diagram stays clean)
+  const specialistIds: string[] = [];
+  for (const spec of meaningfulSpecialists) {
+    if (classes.length >= 4) break;
+    const idx = classes.length;
+    const pos = nextPos(idx);
+    const clsName = allocName(spec.name, `Specialist${idx + 1}`);
+    const specDefs = extractNumericLispDefines(spec.lispCode || '');
+    const attrs: UmlAttribute[] =
+      specDefs.length > 0
+        ? specDefs.slice(0, 3).map((d) => ({
+            visibility: '+',
+            name: d.name,
+            type: 'int32',
+            initialValue: d.value,
+          }))
+        : [{ visibility: '+', name: 'epochTick', type: 'uint16', initialValue: String(Math.max(1, input.epocPlanet?.epoch ?? 1)) }];
+    const firstAttr = attrs[0].name;
+    const node: UmlClassNode = {
+      id: `cls_live_epoc_${safeSym(spec.id).toLowerCase()}`,
+      name: clsName,
+      stereotype: 'specialist',
+      core: (chip.cores > 1 && spec.core > 0 ? 1 : 0) as 0 | 1,
+      threadSlot: (spec.threadSlot % 4) as 0 | 1 | 2 | 3,
+      x: pos.x,
+      y: pos.y,
+      attributes: attrs,
+      operations: [
+        {
+          visibility: '+',
+          name: safeSym(spec.entrySymbol || 'step'),
+          params: '',
+          returnType: 'int32',
+          schemeExpr: `(+ ${firstAttr} 1)`,
+        },
+      ],
+      invariants: [`(>= ${firstAttr} -32768)`],
+    };
+    classes.push(node);
+    specialistIds.push(node.id);
+  }
+
+  // Fallback class if only Lisp defines existed
+  if (classes.length === 0 && lispDefines.length > 0) {
+    const firstAttr = lispDefines[0].name;
+    classes.push({
+      id: 'cls_live_logic',
+      name: allocName(`${cleanName}Core`, 'CoreLogic'),
+      stereotype: 'specialist',
+      core: 0,
+      threadSlot: 0,
+      x: 24,
+      y: 26,
+      attributes: lispDefines.slice(0, 4).map((d) => ({
+        visibility: '+',
+        name: d.name,
+        type: 'int32',
+        initialValue: d.value,
+      })),
+      operations: [
+        {
+          visibility: '+',
+          name: 'evaluate',
+          params: '',
+          returnType: 'int32',
+          schemeExpr: `(+ ${firstAttr} 1)`,
+        },
+      ],
+      invariants: [`(>= ${firstAttr} -32768)`],
+    });
+  }
+
+  // Derive live structural relations
+  if (boundaryId && fsmId) {
+    relations.push({
+      id: 'rel_live_ui_fsm',
+      fromId: boundaryId,
+      toId: fsmId,
+      kind: 'message',
+      label: '<<Qt<T>>> widgetEvent()',
+    });
+  }
+  if (fsmId && entityId) {
+    relations.push({
+      id: 'rel_live_fsm_6nf',
+      fromId: fsmId,
+      toId: entityId,
+      kind: 'association',
+      label: '<<6NF>> commitAtom()',
+    });
+  } else if (boundaryId && entityId) {
+    relations.push({
+      id: 'rel_live_ui_6nf',
+      fromId: boundaryId,
+      toId: entityId,
+      kind: 'association',
+      label: '<<6NF>> stateSync',
+    });
+  }
+  for (let i = 0; i < specialistIds.length; i += 1) {
+    const targetId = specialistIds[i];
+    const sourceId = fsmId ?? boundaryId ?? (i > 0 ? specialistIds[i - 1] : null);
+    if (sourceId && sourceId !== targetId) {
+      relations.push({
+        id: `rel_live_epoc_${i + 1}`,
+        fromId: sourceId,
+        toId: targetId,
+        kind: 'message',
+        label: '<<44:16:4>> busFrame',
+      });
+    }
+  }
+
+  return {
+    id: `uml_live_${safeSym(cleanName).toLowerCase()}`,
+    preset: 'live',
+    name: cleanName,
+    description: cleanDesc,
+    classes,
+    relations,
+    ...(existing?.userStories?.length ? { userStories: existing.userStories } : {}),
+  };
+}
+
+/**
+ * Non-destructively merges newly materialized UML widgets onto existing live
+ * widgets so user-tuned geometry (x/y/w/h/color/fontSize) and custom hardware
+ * sensor widgets are preserved across round-trips.
+ */
+export function mergeMaterializedWidgetsPreservingGeometry(
+  existing: ReadonlyArray<QtCanvasWidget>,
+  incoming: ReadonlyArray<QtCanvasWidget>
+): QtCanvasWidget[] {
+  if (existing.length === 0) return incoming.map((w) => ({ ...w }));
+  const existingById = new Map(existing.map((w) => [w.id, w]));
+  const incomingIds = new Set(incoming.map((w) => w.id));
+
+  const merged = incoming.map((w) => {
+    const prev = existingById.get(w.id);
+    if (!prev) return { ...w };
+    return {
+      ...w,
+      x: prev.x,
+      y: prev.y,
+      w: prev.w,
+      h: prev.h,
+      color: prev.color,
+      ...(prev.fontSize !== undefined ? { fontSize: prev.fontSize } : {}),
+      ...(prev.fontBold !== undefined ? { fontBold: prev.fontBold } : {}),
+      ...(prev.fontItalic !== undefined ? { fontItalic: prev.fontItalic } : {}),
+      ...(prev.pins ? { pins: [...prev.pins] } : {}),
+      ...(prev.partId ? { partId: prev.partId } : {}),
+    };
+  });
+
+  // Retain user-placed hardware/custom widgets that do not collide with materialized IDs
+  for (const prev of existing) {
+    if (!incomingIds.has(prev.id) && (prev.partId || !prev.id.startsWith('uml_'))) {
+      merged.push({ ...prev });
+    }
+  }
+
+  return merged;
+}
+

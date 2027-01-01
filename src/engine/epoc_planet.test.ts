@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_ESP32_CONFIG } from './esp32s3';
+import { DEFAULT_ESP32_CONFIG, applyBoardModule } from './esp32s3';
 import { buildFlashPackageFiles } from './esp32_ide';
 import { clonePreset } from './ui_hwa';
 import {
@@ -9,6 +9,7 @@ import {
   BUS_SELF_STATE_BYTES,
   BUS_WORKSPACE_BYTES,
   MAX_EPOC_SPECIALISTS,
+  MAX_EPOC_SPECIALISTS_N16R8,
   MAX_EPOC_SPECIALISTS_P4,
   SELF_OFF_OUT_I32,
   SELF_OFF_STATUS,
@@ -23,12 +24,15 @@ import {
   emitEpocPlanetHeader,
   encodeBusFrame64,
   evaluateEpocQuorum,
+  getEpocHardwareProfile,
+  getMaxEpocSpecialists,
   healEpocPlanet,
   injectSpecialistFault,
   removeEpocSpecialist,
   runEpocPlanetTick,
   runEpocSpecialistStep,
   updateEpocSpecialist,
+  upgradeEpocPlanetForBoard,
   verifyWorkspaceIsolation,
   type EpocPlanet,
 } from './epoc_planet';
@@ -305,4 +309,114 @@ test('ESP32-P4 expands EPOC Planet to 8 slots, 3 cores (HP0/HP1/LP0), bindMask8,
   ];
   assert.equal(verifyWorkspaceIsolation(aliasedArena), false);
 });
+
+test('EPOC hardware tiers scale across N16R8 (6 slots / 6MB), N32R16V (8 slots / 12MB 1.8V), and ESP32-P4 (8 slots / up to 24MB)', () => {
+  const classicHw = getEpocHardwareProfile(DEFAULT_ESP32_CONFIG);
+  assert.equal(classicHw.tierId, 'classic_sram');
+  assert.equal(classicHw.maxSpecialists, 4);
+  assert.equal(classicHw.psramArenaBudgetKb, 0);
+
+  const n16Cfg = applyBoardModule(DEFAULT_ESP32_CONFIG, 's3_n16r8');
+  const n16Hw = getEpocHardwareProfile(n16Cfg);
+  assert.equal(n16Hw.tierId, 's3_n16r8');
+  assert.equal(n16Hw.maxSpecialists, MAX_EPOC_SPECIALISTS_N16R8);
+  assert.equal(getMaxEpocSpecialists(n16Cfg), 6);
+  assert.equal(n16Hw.psramArenaBudgetKb, 6 * 1024);
+  assert.equal(n16Hw.memoryType, 'qio_opi');
+  assert.equal(n16Hw.vddSpiMv, 3300);
+
+  const n32Cfg = applyBoardModule(DEFAULT_ESP32_CONFIG, 's3_n32r16v');
+  const n32Hw = getEpocHardwareProfile(n32Cfg);
+  assert.equal(n32Hw.tierId, 's3_n32r16v');
+  assert.equal(n32Hw.maxSpecialists, 8);
+  assert.equal(getMaxEpocSpecialists(n32Cfg), 8);
+  assert.equal(n32Hw.psramArenaBudgetKb, 12 * 1024);
+  assert.equal(n32Hw.memoryType, 'opi_opi');
+  assert.equal(n32Hw.vddSpiMv, 1800);
+
+  const p4N16Cfg = applyBoardModule(DEFAULT_ESP32_CONFIG, 'p4_n16r16');
+  const p4N16Hw = getEpocHardwareProfile(p4N16Cfg);
+  assert.equal(p4N16Hw.tierId, 'p4_n16r16');
+  assert.equal(p4N16Hw.maxSpecialists, 8);
+  assert.equal(p4N16Hw.psramArenaBudgetKb, 12 * 1024);
+
+  const p4N32Cfg = applyBoardModule(DEFAULT_ESP32_CONFIG, 'p4_n32r32');
+  const p4N32Hw = getEpocHardwareProfile(p4N32Cfg);
+  assert.equal(p4N32Hw.tierId, 'p4_n32r32');
+  assert.equal(p4N32Hw.maxSpecialists, 8);
+  assert.equal(p4N32Hw.psramArenaBudgetKb, 24 * 1024);
+
+  // N16R8 6-slot planet runs cleanly to QUORUM_MET with bindMask8 = 0b00111111
+  const n16Planet = runEpocPlanetTick(createEpocPlanet('s3_n16r8_planet', 'S3N16'), n16Cfg);
+  assert.equal(n16Planet.specialists.length, 6);
+  const n16Quorum = evaluateEpocQuorum(n16Planet);
+  assert.equal(n16Quorum.status, 'QUORUM_MET');
+  assert.equal(n16Quorum.bindMask8, 0b00111111);
+  assert.ok(n16Quorum.totalPsramArenaKb <= n16Hw.psramArenaBudgetKb);
+
+  // N32R16V 8-slot planet runs cleanly to QUORUM_MET with bindMask8 = 0xff and 1800mV header metadata
+  const n32Planet = runEpocPlanetTick(createEpocPlanet('s3_n32r16v_planet', 'S3N32V'), n32Cfg);
+  assert.equal(n32Planet.specialists.length, 8);
+  const n32Quorum = evaluateEpocQuorum(n32Planet);
+  assert.equal(n32Quorum.status, 'QUORUM_MET');
+  assert.equal(n32Quorum.bindMask8, 0xff);
+  assert.ok(n32Quorum.totalPsramArenaKb <= n32Hw.psramArenaBudgetKb);
+
+  const n32Header = emitEpocPlanetHeader(n32Planet, n32Cfg);
+  assert.match(n32Header, /kBoardModule\s+=\s+"s3_n32r16v"/);
+  assert.match(n32Header, /kVddSpiMv\s+=\s+1800u/);
+  assert.match(n32Header, /kMaxSpecialists\s+=\s+8u/);
+  assert.match(n32Header, /heap_caps_malloc/);
+
+  const n32Manifest = JSON.parse(emitEpocManifestJson(n32Planet, n32Cfg));
+  assert.equal(n32Manifest.boardModule, 's3_n32r16v');
+  assert.equal(n32Manifest.hardwareTier, 's3_n32r16v');
+  assert.equal(n32Manifest.vddSpiMv, 1800);
+  assert.equal(n32Manifest.memoryType, 'opi_opi');
+  assert.equal(n32Manifest.bus.maxSpecialists, 8);
+  assert.equal(n32Manifest.bus.psramArenaBudgetKb, 12 * 1024);
+});
+
+test('upgradeEpocPlanetForBoard non-destructively upgrades live user specialists for N16R8, N32R16V, and ESP32-P4', () => {
+  // Start with a custom user-authored 1-specialist planet
+  let userPlanet = createEpocPlanet('empty', 'Greenhouse');
+  userPlanet = updateEpocSpecialist(userPlanet, userPlanet.specialists[0].id, {
+    name: 'user_climate_ctrl',
+    lispCode: '(print (+ 21 3))',
+  });
+  const originalId = userPlanet.specialists[0].id;
+
+  // Upgrade for N16R8 -> preserves user specialist, adds complementary specialists up to <= 6, allocates PSRAM arenas within 6MB
+  const n16Cfg = applyBoardModule(DEFAULT_ESP32_CONFIG, 's3_n16r8');
+  const upN16 = upgradeEpocPlanetForBoard(userPlanet, n16Cfg);
+  assert.equal(upN16.tier.tierId, 's3_n16r8');
+  assert.ok(upN16.planet.specialists.some((s) => s.id === originalId && s.name === 'user_climate_ctrl' && s.lispCode === '(print (+ 21 3))'));
+  assert.ok(upN16.planet.specialists.length > 1 && upN16.planet.specialists.length <= 6);
+  assert.ok(upN16.allocatedArenaKb > 0 && upN16.allocatedArenaKb <= 6 * 1024);
+  const tickedN16 = runEpocPlanetTick(upN16.planet, n16Cfg);
+  assert.equal(evaluateEpocQuorum(tickedN16).status, 'QUORUM_MET');
+
+  // Further upgrade the same live planet for N32R16V -> preserves user specialist, expands up to <= 8, allocates within 12MB
+  const n32Cfg = applyBoardModule(DEFAULT_ESP32_CONFIG, 's3_n32r16v');
+  const upN32 = upgradeEpocPlanetForBoard(tickedN16, n32Cfg);
+  assert.equal(upN32.tier.tierId, 's3_n32r16v');
+  assert.ok(upN32.planet.specialists.some((s) => s.id === originalId && s.name === 'user_climate_ctrl'));
+  assert.ok(upN32.planet.specialists.length <= 8);
+  assert.ok(upN32.allocatedArenaKb <= 12 * 1024);
+  assert.ok(upN32.planet.specialists.some((s) => s.capabilities.includes('psram.opi_16mb') && s.capabilities.includes('vdd_spi.1v8')));
+  const tickedN32 = runEpocPlanetTick(upN32.planet, n32Cfg);
+  assert.equal(evaluateEpocQuorum(tickedN32).status, 'QUORUM_MET');
+
+  // Upgrade for ESP32-P4 N32R32 -> preserves user specialist, adds LP0 core 2 / PPA / PIE capabilities within 24MB
+  const p4Cfg = applyBoardModule(DEFAULT_ESP32_CONFIG, 'p4_n32r32');
+  const upP4 = upgradeEpocPlanetForBoard(tickedN32, p4Cfg);
+  assert.equal(upP4.tier.tierId, 'p4_n32r32');
+  assert.ok(upP4.planet.specialists.some((s) => s.id === originalId && s.name === 'user_climate_ctrl'));
+  assert.ok(upP4.planet.specialists.length <= 8);
+  assert.ok(upP4.allocatedArenaKb <= 24 * 1024);
+  const tickedP4 = runEpocPlanetTick(upP4.planet, p4Cfg);
+  assert.equal(evaluateEpocQuorum(tickedP4).status, 'QUORUM_MET');
+  assert.equal(verifyWorkspaceIsolation(tickedP4.specialists), true);
+});
+
 

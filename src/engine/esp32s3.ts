@@ -141,8 +141,125 @@ export interface TargetMaxCapability {
   peripherals: string[];
 }
 
+export type Esp32BoardModuleId =
+  | 's3_n16r8'
+  | 's3_n32r16v'
+  | 'p4_n16r16'
+  | 'p4_n32r32';
+
+export interface Esp32BoardModuleSpec {
+  id: Esp32BoardModuleId;
+  label: string;
+  short: string;
+  chip: Esp32ChipVariantId;
+  flashMb: 16 | 32;
+  psramMb: 8 | 16 | 32;
+  flashMode: 'qio' | 'opi';
+  psramMode: 'opi' | 'hex';
+  memoryType: 'qio_opi' | 'opi_opi' | 'qio_hex';
+  vddSpiMv: 1800 | 3300;
+  partitions: string;
+  platformioBoard: string;
+  platformioEnv: string;
+  epocMaxSlots: 6 | 8;
+  epocPsramArenaBudgetMb: 6 | 12 | 24;
+  unlocksFullQt: boolean;
+  strappingGuardPins: number[];
+  summary: string;
+  hardwareNotes: string;
+}
+
+export const ESP32_BOARD_MODULES: ReadonlyArray<Esp32BoardModuleSpec> = [
+  {
+    id: 's3_n16r8',
+    label: 'ESP32-S3-WROOM-1-N16R8 (16MB Flash · 8MB PSRAM)',
+    short: 'S3 N16R8',
+    chip: 'esp32_s3',
+    flashMb: 16,
+    psramMb: 8,
+    flashMode: 'qio',
+    psramMode: 'opi',
+    memoryType: 'qio_opi',
+    vddSpiMv: 3300,
+    partitions: 'default_16MB.csv',
+    platformioBoard: 'esp32-s3-devkitc-1',
+    platformioEnv: 'esp32_s3_n16r8_cqnl',
+    epocMaxSlots: 6,
+    epocPsramArenaBudgetMb: 6,
+    unlocksFullQt: false,
+    strappingGuardPins: [],
+    summary: '16 MB Quad SPI Flash + 8 MB Octal PSRAM (qio_opi @ 3.3V VDD_SPI) with 6-slot EPOC & 6 MB PSRAM arenas.',
+    hardwareNotes: 'GPIO26–32 wired to 16 MB QIO Flash; GPIO33–37 reserved for 8 MB Octal PSRAM.',
+  },
+  {
+    id: 's3_n32r16v',
+    label: 'ESP32-S3-WROOM-2-N32R16V (32MB Flash · 16MB PSRAM · 1.8V)',
+    short: 'S3 N32R16V',
+    chip: 'esp32_s3',
+    flashMb: 32,
+    psramMb: 16,
+    flashMode: 'opi',
+    psramMode: 'opi',
+    memoryType: 'opi_opi',
+    vddSpiMv: 1800,
+    partitions: 'default_32MB.csv',
+    platformioBoard: 'esp32-s3-devkitc-1',
+    platformioEnv: 'esp32_s3_n32r16v_cqnl',
+    epocMaxSlots: 8,
+    epocPsramArenaBudgetMb: 12,
+    unlocksFullQt: true,
+    strappingGuardPins: [45],
+    summary: '32 MB Octal Flash + 16 MB Octal PSRAM (opi_opi @ 1.8V VDD_SPI) with 8-slot EPOC, 12 MB arenas & Full Qt<T>.',
+    hardwareNotes: '1.8V VDD_SPI rail (V suffix): GPIO45 strapping/eFuse locks 1.8V; GPIO26–37 strictly reserved for OPI Flash/PSRAM.',
+  },
+  {
+    id: 'p4_n16r16',
+    label: 'ESP32-P4 N16R16 (16MB Flash · 16MB PSRAM · 400MHz)',
+    short: 'P4 N16R16',
+    chip: 'esp32_p4',
+    flashMb: 16,
+    psramMb: 16,
+    flashMode: 'qio',
+    psramMode: 'hex',
+    memoryType: 'qio_hex',
+    vddSpiMv: 3300,
+    partitions: 'default_16MB.csv',
+    platformioBoard: 'esp32-p4-function-ev',
+    platformioEnv: 'esp32_p4_n16r16_cqnl',
+    epocMaxSlots: 8,
+    epocPsramArenaBudgetMb: 12,
+    unlocksFullQt: true,
+    strappingGuardPins: [],
+    summary: 'Dual 400 MHz RISC-V HP + LP0 core, 16 MB Flash + 16 MB Hex PSRAM, 8-slot EPOC, Full Qt<T>, MIPI-DSI & PPA 2D-DMA.',
+    hardwareNotes: 'No onboard Wi-Fi/BLE radio; enable optional ESP32-C6 hosted SDIO companion for wireless.',
+  },
+  {
+    id: 'p4_n32r32',
+    label: 'ESP32-P4 Function EV N32R32 (32MB Flash · 32MB PSRAM)',
+    short: 'P4 N32R32',
+    chip: 'esp32_p4',
+    flashMb: 32,
+    psramMb: 32,
+    flashMode: 'qio',
+    psramMode: 'hex',
+    memoryType: 'qio_hex',
+    vddSpiMv: 3300,
+    partitions: 'default_32MB.csv',
+    platformioBoard: 'esp32-p4-function-ev',
+    platformioEnv: 'esp32_p4_cqnl',
+    epocMaxSlots: 8,
+    epocPsramArenaBudgetMb: 24,
+    unlocksFullQt: true,
+    strappingGuardPins: [],
+    summary: 'Flagship ESP32-P4 (32 MB Flash + 32 MB Hex PSRAM), 8-slot EPOC (HP0/HP1/LP0), 24 MB PSRAM arenas & Full Qt<T>.',
+    hardwareNotes: 'Full MIPI-DSI/CSI + ISP + H.264/JPEG + PIE SIMD + 24 MB isolated EPOC PSRAM arenas.',
+  },
+];
+
 export interface Esp32BoardConfig {
   chip?: Esp32ChipVariantId;
+  /** Optional explicit module/SKU profile (N16R8, N32R16V, P4 N16R16, P4 N32R32). */
+  boardModule?: Esp32BoardModuleId;
   profile: Esp32DisplayProfile;
   psramOctal: boolean;
   stripDma: boolean;
@@ -155,7 +272,7 @@ export interface Esp32BoardConfig {
   flashMb?: 4 | 8 | 16 | 32;
   /** Optional ESP32-C6 hosted wireless companion link via SDIO/SPI (used on ESP32-P4). */
   companionC6?: boolean;
-  /** Explicitly toggle Full Qt<T> multi-pane / high-res desktop-class widget mode (auto-unlocked on P4). */
+  /** Explicitly toggle Full Qt<T> multi-pane / high-res desktop-class widget mode (auto-unlocked on P4 & N32R16V). */
   fullQtMode?: boolean;
 }
 
@@ -858,11 +975,46 @@ export function isEsp32P4(config?: Pick<Esp32BoardConfig, 'chip'> | null): boole
   return (config?.chip ?? 'esp32_s3') === 'esp32_p4';
 }
 
+export function getEsp32BoardModule(
+  moduleId?: Esp32BoardModuleId | null
+): Esp32BoardModuleSpec | null {
+  if (!moduleId) return null;
+  return ESP32_BOARD_MODULES.find((m) => m.id === moduleId) ?? null;
+}
+
+export function getBoardModulesForChip(
+  chipId?: Esp32ChipVariantId
+): ReadonlyArray<Esp32BoardModuleSpec> {
+  const id = chipId ?? 'esp32_s3';
+  return ESP32_BOARD_MODULES.filter((m) => m.chip === id);
+}
+
+export function getEffectiveVddSpiMv(config: Esp32BoardConfig): 1800 | 3300 {
+  const mod = getEsp32BoardModule(config.boardModule);
+  return mod?.vddSpiMv ?? 3300;
+}
+
+export function getBoardMemoryType(config: Esp32BoardConfig): string {
+  const chip = getEsp32Chip(config.chip);
+  const mod = getEsp32BoardModule(config.boardModule);
+  if (mod && mod.chip === chip.id) return mod.memoryType;
+  if (chip.id === 'esp32_p4') return getEffectivePsramMb(config) > 0 ? 'qio_hex' : 'qio';
+  if (chip.id === 'esp32_s3') {
+    if (getEffectiveFlashMb(config) >= 32 && config.psramOctal) return 'opi_opi';
+    return config.psramOctal ? 'qio_opi' : 'qio_qspi';
+  }
+  return config.psramOctal ? 'qio_opi' : 'qio';
+}
+
 export function getEffectivePsramMb(config: Esp32BoardConfig): number {
   const chip = getEsp32Chip(config.chip);
   if (chip.psramMaxMb <= 0) return 0;
   if (config.psramMb !== undefined) {
     return Math.min(chip.psramMaxMb, Math.max(0, config.psramMb));
+  }
+  const mod = getEsp32BoardModule(config.boardModule);
+  if (mod && mod.chip === chip.id) {
+    return Math.min(chip.psramMaxMb, mod.psramMb);
   }
   return config.psramOctal ? chip.psramMaxMb : Math.min(chip.psramMaxMb, 8);
 }
@@ -872,18 +1024,49 @@ export function getEffectiveFlashMb(config: Esp32BoardConfig): number {
   if (config.flashMb !== undefined) {
     return Math.min(chip.flashMaxMb, Math.max(4, config.flashMb));
   }
+  const mod = getEsp32BoardModule(config.boardModule);
+  if (mod && mod.chip === chip.id) {
+    return Math.min(chip.flashMaxMb, mod.flashMb);
+  }
   return chip.id === 'esp32_p4' ? 32 : Math.min(chip.flashMaxMb, 16);
 }
 
 /**
  * Full Qt<T> (multi-pane containers, data views, graphics scene, PSRAM double-buffered
- * /dev/fb1 with PPA 2D-DMA) unlocks automatically on ESP32-P4 with >=16 MB PSRAM, or
- * when explicitly enabled on a capable board.
+ * /dev/fb1 with PPA 2D-DMA) unlocks automatically on ESP32-P4 with >=16 MB PSRAM,
+ * on ESP32-S3 N32R16V (32 MB Flash / 16 MB Octal PSRAM), or when explicitly enabled.
  */
 export function isFullQtUnlocked(config?: Esp32BoardConfig | null): boolean {
   if (!config) return false;
   if (config.fullQtMode !== undefined) return config.fullQtMode;
+  if (config.boardModule === 's3_n32r16v' && getEffectivePsramMb(config) >= 16) {
+    return true;
+  }
   return isEsp32P4(config) && getEffectivePsramMb(config) >= 16;
+}
+
+export function applyBoardModule(
+  config: Esp32BoardConfig,
+  moduleId: Esp32BoardModuleId
+): Esp32BoardConfig {
+  const mod = getEsp32BoardModule(moduleId);
+  if (!mod) return config;
+  const chipChanged = (config.chip ?? 'esp32_s3') !== mod.chip;
+  const base = chipChanged ? applyChipDefaultPins(config, mod.chip) : config;
+  const chip = getEsp32Chip(mod.chip);
+  const isP4 = mod.chip === 'esp32_p4';
+  return {
+    ...base,
+    chip: mod.chip,
+    boardModule: mod.id,
+    flashMb: mod.flashMb,
+    psramMb: mod.psramMb,
+    psramOctal: true,
+    fullQtMode: mod.unlocksFullQt,
+    stripDma: mod.psramMb >= 16 ? false : base.stripDma,
+    companionC6: isP4 ? (base.companionC6 ?? false) : false,
+    spiMhz: base.spiMhz > chip.maxSpiMhz ? chip.maxSpiMhz : base.spiMhz,
+  };
 }
 
 export function applyChipDefaultPins(
@@ -896,9 +1079,16 @@ export function applyChipDefaultPins(
     chip.psramMaxMb >= 32 ? 32 : chip.psramMaxMb >= 16 ? 16 : chip.psramMaxMb >= 8 ? 8 : 0;
   const nextFlashMb: Esp32BoardConfig['flashMb'] =
     chip.flashMaxMb >= 32 ? 32 : chip.flashMaxMb >= 16 ? 16 : chip.flashMaxMb >= 8 ? 8 : 4;
+  const preservedMod =
+    config.boardModule && getEsp32BoardModule(config.boardModule)?.chip === chip.id
+      ? config.boardModule
+      : isP4
+        ? 'p4_n32r32'
+        : undefined;
   return {
     ...config,
     chip: chip.id,
+    boardModule: preservedMod,
     psramOctal: chip.psramMaxMb > 0 && chip.octalPsramPins.length > 0 ? (isP4 ? true : config.psramOctal) : false,
     psramMb: nextPsramMb,
     flashMb: nextFlashMb,
@@ -1101,11 +1291,25 @@ export function validateEsp32Pins(config: Esp32BoardConfig): PinIssue[] {
         message: `${name} uses GPIO${gpio}, which is wired to internal SPI Flash on ${chip.short}.`,
       });
     } else if (config.psramOctal && chip.octalPsramPins.includes(gpio)) {
+      const mod = getEsp32BoardModule(config.boardModule);
+      const memTag = mod
+        ? `${mod.short} ${mod.psramMode.toUpperCase()} PSRAM (${mod.memoryType}${mod.vddSpiMv === 1800 ? ' @ 1.8V' : ''})`
+        : `PSRAM on ${chip.short}`;
       issues.push({
         severity: 'error',
         pinName: name,
         gpio,
-        message: `${name} uses GPIO${gpio}, which is reserved for PSRAM on ${chip.short} (disable PSRAM or remap).`,
+        message: `${name} uses GPIO${gpio}, which is reserved for ${memTag} (disable PSRAM or remap).`,
+      });
+    } else if (
+      getEsp32BoardModule(config.boardModule)?.strappingGuardPins.includes(gpio)
+    ) {
+      const mod = getEsp32BoardModule(config.boardModule)!;
+      issues.push({
+        severity: 'error',
+        pinName: name,
+        gpio,
+        message: `${name} uses GPIO${gpio}, which controls ${mod.vddSpiMv === 1800 ? '1.8V VDD_SPI' : 'VDD_SPI'} strapping on ${mod.short} — overriding breaks Octal Flash/PSRAM boot.`,
       });
     } else if (chip.strappingPins.includes(gpio)) {
       issues.push({
@@ -1129,7 +1333,7 @@ export interface Esp32MemoryBudget {
   sramPercent: number;
   usesStripDma: boolean;
   fitsComfortable: boolean;
-  /** External PSRAM & Flash telemetry (especially relevant for ESP32-P4 32MB/32MB). */
+  /** External PSRAM & Flash telemetry (N16R8, N32R16V, and ESP32-P4). */
   psramUsedBytes: number;
   psramTotalBytes: number;
   psramPercent: number;
@@ -1139,11 +1343,15 @@ export interface Esp32MemoryBudget {
   doubleBufferedPsram: boolean;
   ppa2dDma: boolean;
   fullQtUnlocked: boolean;
+  boardModuleLabel: string | null;
+  vddSpiMv: 1800 | 3300;
+  memoryType: string;
 }
 
 export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget {
   const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
+  const mod = getEsp32BoardModule(config.boardModule);
   const fullFrameBytes = meta.hasScreen
     ? Math.ceil((meta.width * meta.height * meta.bpp) / 8)
     : 0;
@@ -1151,11 +1359,12 @@ export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget
   const psramTotalBytes = getEffectivePsramMb(config) * 1024 * 1024;
   const flashTotalBytes = getEffectiveFlashMb(config) * 1024 * 1024;
   const fullQtUnlocked = isFullQtUnlocked(config);
+  const isHighMemS3 = chip.id === 'esp32_s3' && config.boardModule === 's3_n32r16v' && psramTotalBytes >= 16 * 1024 * 1024;
   const doubleBufferedPsram =
     meta.hasScreen &&
     meta.bpp > 1 &&
     psramTotalBytes >= 8 * 1024 * 1024 &&
-    (isMipiDsi || (!config.stripDma && chip.id === 'esp32_p4'));
+    (isMipiDsi || (!config.stripDma && (chip.id === 'esp32_p4' || isHighMemS3)));
   const ppa2dDma = Boolean(chip.hasPpa2dDma && doubleBufferedPsram);
 
   let displayBufferBytes = 0;
@@ -1177,12 +1386,16 @@ export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget
     }
   }
 
-  // Reserve deterministic PSRAM arenas for P4 multimedia/edge-AI when unlocked
+  // Reserve deterministic PSRAM arenas for P4 & high-memory S3 modules (N16R8 / N32R16V)
   if (chip.id === 'esp32_p4' && psramTotalBytes > 0) {
     psramUsedBytes += fullQtUnlocked ? 1024 * 1024 : 256 * 1024; // Qt<T> surface & font cache
     if (chip.hasMipiCsi && fullFrameBytes >= 800 * 480 * 2) {
       psramUsedBytes += 2 * 1024 * 1024; // CSI/ISP + H.264/JPEG ring buffer
     }
+  } else if (config.boardModule === 's3_n32r16v' && psramTotalBytes > 0) {
+    psramUsedBytes += 512 * 1024; // Full Qt<T> surface & 32MB OPI flash XIP cache
+  } else if (config.boardModule === 's3_n16r8' && psramTotalBytes > 0) {
+    psramUsedBytes += 256 * 1024; // N16R8 Octal PSRAM widget & 6NF ring cache
   }
 
   const totalSramBytes = ESP32_CQNL_CORE_BYTES + displayBufferBytes;
@@ -1214,6 +1427,9 @@ export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget
     doubleBufferedPsram,
     ppa2dDma,
     fullQtUnlocked,
+    boardModuleLabel: mod?.short ?? null,
+    vddSpiMv: getEffectiveVddSpiMv(config),
+    memoryType: getBoardMemoryType(config),
   };
 }
 
@@ -1429,43 +1645,72 @@ void loop() {
 
   const effectivePsramMb = getEffectivePsramMb(config);
   const effectiveFlashMb = getEffectiveFlashMb(config);
+  const effectiveVddSpiMv = getEffectiveVddSpiMv(config);
+  const boardMod = getEsp32BoardModule(config.boardModule);
+  const memoryType = getBoardMemoryType(config);
   const fullQtUnlocked = isFullQtUnlocked(config);
   const isMipiDsi = meta.interface === 'mipi_dsi';
+  const epocSlotCap =
+    boardMod?.epocMaxSlots ?? (chip.id === 'esp32_p4' ? 8 : 4);
 
   const memLine =
     chip.id === 'esp32_p4'
-      ? `board_build.f_cpu = ${chip.maxMhz}000000L\nboard_build.flash_size = ${effectiveFlashMb}MB\nboard_upload.flash_size = ${effectiveFlashMb}MB\nboard_build.psram_type = ${effectivePsramMb > 0 ? 'hex' : 'none'}`
+      ? [
+          `board_build.f_cpu = ${chip.maxMhz}000000L`,
+          `board_build.flash_size = ${effectiveFlashMb}MB`,
+          `board_upload.flash_size = ${effectiveFlashMb}MB`,
+          `board_build.partitions = ${boardMod?.partitions ?? (effectiveFlashMb >= 32 ? 'default_32MB.csv' : 'default_16MB.csv')}`,
+          `board_build.psram_type = ${effectivePsramMb > 0 ? 'hex' : 'none'}`,
+        ].join('\n')
       : chip.id === 'esp32_s3'
-        ? config.psramOctal
-          ? 'board_build.arduino.memory_type = qio_opi\nboard_upload.flash_size = 16MB'
+        ? config.psramOctal || boardMod
+          ? [
+              `board_build.arduino.memory_type = ${memoryType}`,
+              `board_build.flash_mode = ${boardMod?.flashMode ?? (effectiveFlashMb >= 32 ? 'opi' : 'qio')}`,
+              `board_build.flash_size = ${effectiveFlashMb}MB`,
+              `board_upload.flash_size = ${effectiveFlashMb}MB`,
+              `board_build.partitions = ${boardMod?.partitions ?? (effectiveFlashMb >= 32 ? 'default_32MB.csv' : 'default_16MB.csv')}`,
+            ].join('\n')
           : 'board_build.arduino.memory_type = qio_qspi'
         : `board_build.f_cpu = ${chip.maxMhz}000000L`;
 
   const usbFlag = chip.usbPins.length > 0 && chip.id !== 'esp32' ? '  -DARDUINO_USB_CDC_ON_BOOT=1\n' : '';
-  const p4Flags =
-    chip.id === 'esp32_p4'
+  const moduleFlags =
+    boardMod || chip.id === 'esp32_p4'
       ? [
-          '  -DCQNL_TARGET_ESP32_P4=1',
+          ...(boardMod ? [`  -DCQNL_BOARD_MODULE=\\"${boardMod.id}\\"`] : []),
+          ...(effectivePsramMb > 0 && chip.id === 'esp32_s3' ? ['  -DBOARD_HAS_PSRAM'] : []),
+          ...(chip.id === 'esp32_p4' ? ['  -DCQNL_TARGET_ESP32_P4=1'] : []),
           `  -DCQNL_PSRAM_MB=${effectivePsramMb}`,
           `  -DCQNL_FLASH_MB=${effectiveFlashMb}`,
+          `  -DCQNL_VDD_SPI_MV=${effectiveVddSpiMv}`,
           `  -DCQNL_FULL_QT_T=${fullQtUnlocked ? 1 : 0}`,
-          '  -DCQNL_EPOC_SLOTS=8',
-          `  -DCQNL_P4_PPA_2D_DMA=${chip.hasPpa2dDma ? 1 : 0}`,
-          `  -DCQNL_P4_MIPI_DSI=${isMipiDsi ? 1 : 0}`,
-          `  -DCQNL_P4_MIPI_CSI=${chip.hasMipiCsi ? 1 : 0}`,
-          `  -DCQNL_COMPANION_C6_SDIO=${config.companionC6 ? 1 : 0}`,
+          `  -DCQNL_EPOC_SLOTS=${epocSlotCap}`,
+          ...(chip.id === 'esp32_p4'
+            ? [
+                `  -DCQNL_P4_PPA_2D_DMA=${chip.hasPpa2dDma ? 1 : 0}`,
+                `  -DCQNL_P4_MIPI_DSI=${isMipiDsi ? 1 : 0}`,
+                `  -DCQNL_P4_MIPI_CSI=${chip.hasMipiCsi ? 1 : 0}`,
+                `  -DCQNL_COMPANION_C6_SDIO=${config.companionC6 ? 1 : 0}`,
+              ]
+            : []),
         ].join('\n') + '\n'
       : '';
 
-  const platformioIni = `; PlatformIO project configuration for CQNL 1.0 on ${chip.label}
-[env:${chip.id}_cqnl]
+  const pioEnvName =
+    chip.id === 'esp32_p4' && (!boardMod || boardMod.id === 'p4_n32r32')
+      ? 'esp32_p4_cqnl'
+      : boardMod?.platformioEnv ?? `${chip.id}_cqnl`;
+
+  const platformioIni = `; PlatformIO project configuration for CQNL 1.0 on ${boardMod ? boardMod.label : chip.label}
+[env:${pioEnvName}]
 platform = espressif32
-board = ${chip.platformioBoard}
+board = ${boardMod?.platformioBoard ?? chip.platformioBoard}
 framework = arduino
 monitor_speed = ${config.serialBaud}
 ${memLine}
 build_flags =
-${usbFlag}${p4Flags}  -DCQNL_CHIP_VARIANT=\\"${chip.id}\\"
+${usbFlag}${moduleFlags}  -DCQNL_CHIP_VARIANT=\\"${chip.id}\\"
   -DCQNL_HAS_SPI_DISPLAY=${hasScreenFlag && !isMipiDsi ? 1 : 0}
   -DCQNL_DISP_DRIVER=\\"${meta.driver}\\"
   -DCQNL_DISP_ROUND=${isRoundFlag}

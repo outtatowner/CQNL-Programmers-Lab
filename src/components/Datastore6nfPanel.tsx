@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Database, HardDrive, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Check, Copy, Database, HardDrive, Plus, Trash2 } from 'lucide-react';
 import {
-  PRE_GENERATED_6NF_DATASETS,
   build6nfSnapshotHex,
   computeDiskChecksum,
   estimate6nfDiskBytes,
@@ -18,7 +17,7 @@ import { CodeHighlight } from './CodeHighlight';
 interface Datastore6nfPanelProps {
   disk: Datastore6nfDiskState;
   appName: string;
-  onLoadDataset: (datasetId: string) => void;
+  onLoadDataset?: (datasetId: string) => void;
   onPutAtom: (input: {
     entityType: string;
     entityId: string;
@@ -34,7 +33,6 @@ type DiskViewTab = 'table' | 'db_tables' | 'db_query' | 'snapshot' | 'header' | 
 export function Datastore6nfPanel({
   disk,
   appName,
-  onLoadDataset,
   onPutAtom,
   onRetractAtom,
 }: Datastore6nfPanelProps) {
@@ -119,34 +117,9 @@ export function Datastore6nfPanel({
             <span>6NF Datastore · /spiffs</span>
           </div>
 
-          <select
-            aria-label="Pre-generated 6NF dataset"
-            value={disk.activeDatasetId}
-            onChange={(e) => {
-              onLoadDataset(e.target.value);
-              setSelectedTableKey('all');
-              setEpochFilter(null);
-            }}
-            className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-          >
-            {PRE_GENERATED_6NF_DATASETS.map((ds) => (
-              <option key={ds.id} value={ds.id}>
-                {ds.filename} — {ds.title}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => {
-              onLoadDataset(disk.activeDatasetId);
-              setEpochFilter(null);
-            }}
-            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>Reset Seed</span>
-          </button>
+          <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300">
+            {disk.activeDatasetId ? `/spiffs/${disk.activeDatasetId}.6nf` : '/spiffs/live.6nf'}
+          </span>
         </div>
 
         <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">

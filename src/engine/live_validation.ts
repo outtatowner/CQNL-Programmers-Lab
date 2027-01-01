@@ -12,7 +12,12 @@
  */
 
 import { checkNetworkRadioCompat, validateWidgetPins } from './cqnl_native';
-import { evaluateEpocQuorum, type EpocPlanet } from './epoc_planet';
+import {
+  evaluateEpocQuorum,
+  getEpocHardwareProfile,
+  getMaxEpocCore,
+  type EpocPlanet,
+} from './epoc_planet';
 import { getEsp32Chip, getEsp32Profile, validateEsp32Pins, type Esp32BoardConfig } from './esp32s3';
 import { resolveStaticLayout } from './qt_nested_layout';
 import type { QtCanvasWidget } from './qt_wysiwyg';
@@ -220,6 +225,8 @@ export function validateLiveProject(input: {
       message: 'EPOC :44 workspace isolation check failed across specialists.',
     });
   }
+  const maxEpocCore = getMaxEpocCore(config);
+  const epocHw = getEpocHardwareProfile(config);
   const seenSyms = new Set<string>();
   for (const sp of epocPlanet.specialists) {
     if (seenSyms.has(sp.entrySymbol)) {
@@ -232,13 +239,13 @@ export function validateLiveProject(input: {
       });
     }
     seenSyms.add(sp.entrySymbol);
-    if (sp.enabled && sp.core >= chip.cores) {
+    if (sp.enabled && sp.core > maxEpocCore) {
       issues.push({
         id: `epoc-core-${sp.id}`,
         severity: 'error',
         source: 'EPOC',
         targetTab: 'epoc',
-        message: `${sp.name} is pinned to Core ${sp.core}, exceeding ${chip.short} (${chip.cores}C).`,
+        message: `${sp.name} is pinned to Core ${sp.core}, exceeding ${chip.short} (max core ${maxEpocCore}).`,
       });
     }
     if (sp.enabled && sp.lastError) {
@@ -250,6 +257,15 @@ export function validateLiveProject(input: {
         message: `${sp.name}: ${sp.lastError}`,
       });
     }
+  }
+  if (epocHw.supportsPsramArenas && quorum.totalPsramArenaKb > epocHw.psramArenaBudgetKb) {
+    issues.push({
+      id: 'epoc-psram-over-budget',
+      severity: 'warning',
+      source: 'EPOC',
+      targetTab: 'epoc',
+      message: `EPOC PSRAM arenas (${(quorum.totalPsramArenaKb / 1024).toFixed(1)} MB) exceed ${epocHw.label} budget (${(epocHw.psramArenaBudgetKb / 1024).toFixed(0)} MB).`,
+    });
   }
   if (quorum.status === 'SPLIT_BRAIN') {
     issues.push({

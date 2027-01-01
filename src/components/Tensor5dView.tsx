@@ -14,7 +14,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Sparkles,
   ArrowRight,
 } from 'lucide-react';
 import {
@@ -38,7 +37,6 @@ export interface Tensor5dViewProps {
   theme: 'light' | 'dark';
   epocPlanet?: EpocPlanet;
   onOpenStage: (tab: 'idea' | 'wysiwyg' | 'handlers' | 'logic' | 'datastore' | 'package') => void;
-  onQuickSeedTemplate: (templateId: 'thermostat' | 'calculator' | 'sensor_hud') => void;
   onDownloadFlashZip: () => void;
 }
 
@@ -258,7 +256,6 @@ export function Tensor5dView({
   theme,
   epocPlanet,
   onOpenStage,
-  onQuickSeedTemplate,
   onDownloadFlashZip,
 }: Tensor5dViewProps) {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -1590,23 +1587,8 @@ export function Tensor5dView({
               {graph.isEmptyApp ? (
                 <>
                   <span className="mr-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    Empty () app — seed to expand:
+                    Empty () workspace — author live components to populate the 5D graph:
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onQuickSeedTemplate('thermostat')}
-                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    <span>Load Thermostat</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onQuickSeedTemplate('calculator')}
-                    className="whitespace-nowrap rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    Load Calculator
-                  </button>
                   <button
                     type="button"
                     onClick={() => onOpenStage('wysiwyg')}

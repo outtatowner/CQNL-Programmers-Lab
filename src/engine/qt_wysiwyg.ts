@@ -660,7 +660,10 @@ ${lispRows.join('\n') || "  '(empty label root \"Empty\")"}
       const fontPx = Math.round(effFont.fontSize);
       const fontFlags = formatFontFlagsCpp({ fontBold: effFont.fontBold, fontItalic: effFont.fontItalic });
       const activeIdx = Math.max(0, Math.round(item.activeChildIdx ?? 0));
-      return `  { "${item.id}", "${item.qtClass}", "${item.label.replace(/"/g, '\\"')}", ${entry.absX}, ${entry.absY}, ${entry.absW}, ${entry.absH}, "${item.value.replace(/"/g, '\\"')}", "${item.action.replace(/"/g, '\\"')}", "${item.color}", "${partAttr}", "${pinsAttr}", "${parentAttr}", ${entry.depth}, ${visFlag}, ${fontPx}, ${fontFlags}, ${activeIdx} },`;
+      const safeLabel = (item.label ?? '').replace(/"/g, '\\"');
+      const safeValue = (item.value ?? '').replace(/"/g, '\\"');
+      const safeAction = (item.action ?? '').replace(/"/g, '\\"');
+      return `  { "${item.id}", "${item.qtClass}", "${safeLabel}", ${entry.absX}, ${entry.absY}, ${entry.absW}, ${entry.absH}, "${safeValue}", "${safeAction}", "${item.color}", "${partAttr}", "${pinsAttr}", "${parentAttr}", ${entry.depth}, ${visFlag}, ${fontPx}, ${fontFlags}, ${activeIdx} },`;
     })
     .join('\n');
 
