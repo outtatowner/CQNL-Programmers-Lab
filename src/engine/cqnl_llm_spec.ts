@@ -22,6 +22,8 @@ export type CqnlAiMode =
   | 'ux_post_tidy'
   | 'data_synthesize'
   | 'visual_verify'
+  | 'multimedia_architect'
+  | 'edge_compute_architect'
   | 'spec_review';
 
 export type CqnlSpecMode = 'selected' | 'stage_specific' | 'none';
@@ -81,6 +83,8 @@ export const CQNL_AI_MODE_ORDER: ReadonlyArray<CqnlAiMode> = [
   'ux_post_tidy',
   'data_synthesize',
   'visual_verify',
+  'multimedia_architect',
+  'edge_compute_architect',
   'spec_review',
 ];
 
@@ -132,6 +136,14 @@ export const CQNL_STAGE_META: Record<CqnlAiMode, { label: string; summary: strin
   visual_verify: {
     label: 'Visual Verify',
     summary: '/dev/fb1 framebuffer bounds, bezel safe-circle, font & overlap check',
+  },
+  multimedia_architect: {
+    label: 'Multimedia Architect (P4)',
+    summary: 'ESP32-P4 MIPI-DSI/CSI, ISP, PPA 2D-DMA double-buffered /dev/fb1, H.264/JPEG & I2S audio plan',
+  },
+  edge_compute_architect: {
+    label: 'Edge-Compute & EPOC (P4)',
+    summary: 'ESP32-P4 HP0/HP1/LP0 core split, 8-slot EPOC 44:16:4 bus, PIE SIMD & C6 SDIO companion plan',
   },
   spec_review: {
     label: 'Spec Review & CQNL Rewrite',
@@ -253,6 +265,8 @@ export const CQNL_STAGE_SECTIONS: Record<CqnlAiMode, ReadonlyArray<CqnlSpecSecti
   ux_post_tidy: ['CORE', 'QT_UI', 'UX_DESIGN', 'REACT_FSM', 'DUAL_FB', 'COMPONENTS_KB'],
   data_synthesize: ['CORE', 'DATA_6NF'],
   visual_verify: ['CORE', 'QT_UI', 'DUAL_FB', 'COMPONENTS_KB'],
+  multimedia_architect: ['CORE', 'QT_UI', 'HW_PINS', 'DUAL_FB', 'COMPONENTS_KB'],
+  edge_compute_architect: ['CORE', 'VM_LISP', 'HW_PINS', 'QUORUM', 'DATA_6NF'],
   spec_review: ['CORE', 'UML_R5RS', 'QT_UI', 'VM_LISP', 'DATA_6NF', 'QUORUM', 'COMPONENTS_KB'],
 };
 

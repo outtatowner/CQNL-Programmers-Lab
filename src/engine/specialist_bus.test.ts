@@ -20,12 +20,12 @@ import {
   validateFullSpecialistMesh,
 } from './specialist_bus';
 
-test('specialist mesh defines a dedicated interface for every 8x7 peer pair', () => {
+test('specialist mesh defines a dedicated interface for every 10x9 peer pair', () => {
   const validation = validateFullSpecialistMesh();
   assert.equal(validation.ok, true, `Missing interfaces: ${validation.missing.join(', ')}`);
 
   const ids = getAllSpecialistIds();
-  assert.equal(ids.length, 8);
+  assert.equal(ids.length, 10);
   let channelCount = 0;
   for (const from of ids) {
     for (const to of ids) {
@@ -40,7 +40,7 @@ test('specialist mesh defines a dedicated interface for every 8x7 peer pair', ()
       channelCount += 1;
     }
   }
-  assert.equal(channelCount, 56);
+  assert.equal(channelCount, 90);
 });
 
 test('composePeerContext passes right peer artifacts in arbitrary looping order', () => {
@@ -204,3 +204,31 @@ test('runRecursiveAppPipeline records handoffs and gates debug log on debugLog f
   assert.equal(resOff.debugLogEntries.length, 0);
   assert.equal(resOff.handoffs.length, customSteps.length + 1);
 });
+
+test('composePeerContext injects ESP32-P4 capabilities and multimedia/edge-compute artifacts', () => {
+  const board = createSpecialistBlackboard('1080p camera dash with PIE SIMD detection', {
+    ...DEFAULT_ESP32_CONFIG,
+    chip: 'esp32_p4',
+    profile: 'mipi_dsi_1024x600',
+    psramMb: 32,
+    flashMb: 32,
+    fullQtMode: true,
+    companionC6: true,
+    stripDma: false,
+  });
+  board.mediaPipelineSummary = 'MIPI-CSI -> ISP -> H.264 + double-buffered PSRAM /dev/fb1';
+  board.edgeComputeSummary = 'HP0=CSI/H.264, HP1=Full Qt<T>/PIE, LP0=C6 SDIO bridge';
+  markArtifactsProduced(board, 'multimedia_architect', ['media_pipeline']);
+  markArtifactsProduced(board, 'edge_compute_architect', ['edge_compute_plan']);
+
+  const ctx = composePeerContext('ui_synthesize', board);
+  assert.ok(ctx.promptBlock.includes('32MB PSRAM'));
+  assert.ok(ctx.promptBlock.includes('MIPI-DSI'));
+  assert.ok(ctx.promptBlock.includes('PPA 2D-DMA'));
+  assert.ok(ctx.promptBlock.includes('Full Qt<T>'));
+  assert.ok(ctx.promptBlock.includes('8-slot EPOC Planet'));
+  assert.ok(ctx.promptBlock.includes('C6 companion SDIO'));
+  assert.ok(ctx.promptBlock.includes('from multimedia_architect'));
+  assert.ok(ctx.promptBlock.includes('from edge_compute_architect'));
+});
+

@@ -9,12 +9,14 @@ import {
   BUS_SELF_STATE_BYTES,
   BUS_WORKSPACE_BYTES,
   MAX_EPOC_SPECIALISTS,
+  MAX_EPOC_SPECIALISTS_P4,
   SELF_OFF_OUT_I32,
   SELF_OFF_STATUS,
   SELF_OFF_VOTE,
   addEpocSpecialist,
   auditBusFrame64,
   clampPlanetCoresForChip,
+  computeSpecialistMessages,
   createEpocPlanet,
   decodeBusFrame64,
   emitEpocManifestJson,
@@ -243,3 +245,64 @@ test('buildFlashPackageFiles preserves 18-file default and includes EPOC files w
   assert.match(readme, /epoc_planet\.h/);
   assert.match(readme, /epoc_planet_manifest\.json/);
 });
+
+test('ESP32-P4 expands EPOC Planet to 8 slots, 3 cores (HP0/HP1/LP0), bindMask8, and isolated PSRAM arenas', () => {
+  const p4Cfg = { ...DEFAULT_ESP32_CONFIG, chip: 'esp32_p4' as const, psramMb: 32 as const, flashMb: 32 as const };
+  const s3Cfg = { ...DEFAULT_ESP32_CONFIG, chip: 'esp32_s3' as const };
+  const c3Cfg = { ...DEFAULT_ESP32_CONFIG, chip: 'esp32_c3' as const };
+
+  for (const preset of ['p4_multimedia_planet', 'p4_edge_compute_planet'] as const) {
+    const initial = createEpocPlanet(preset, 'P4Verify');
+    assert.equal(initial.specialists.length, 6);
+    assert.ok(initial.specialists.some((s) => s.core === 2), `${preset} should pin a worker on LP0 (core 2)`);
+
+    const ticked = runEpocPlanetTick(initial, p4Cfg);
+    const quorum = evaluateEpocQuorum(ticked);
+    assert.equal(quorum.status, 'QUORUM_MET');
+    assert.equal(quorum.votesFor, 6);
+    assert.equal(quorum.bindMask8, 0b00111111);
+    assert.equal(quorum.bindMask8Bin, '0b00111111');
+    assert.equal(quorum.workspaceIsolationOk, true);
+    assert.ok(quorum.totalPsramArenaKb > 10000);
+
+    const edges = computeSpecialistMessages(ticked);
+    assert.equal(edges.length, 9); // 6 ring + 3 opposite chords
+
+    const header = emitEpocPlanetHeader(ticked, p4Cfg);
+    assert.match(header, /kMaxSpecialists = 8u/);
+    assert.match(header, /kThreadMask8   = 63u/);
+    assert.match(header, /static_assert\(sizeof\(BusFrame44_16_4\) == kBusFrameBytes/);
+    assert.doesNotMatch(header.replace(/\/\/.*$/gm, ''), /\bQ_OBJECT\b/);
+    assert.doesNotMatch(header.replace(/\/\/.*$/gm, ''), /\bslots\s*:/);
+
+    const manifest = JSON.parse(emitEpocManifestJson(ticked, p4Cfg));
+    assert.equal(manifest.bus.bindMask8, '0b00111111');
+    assert.equal(manifest.specialists.length, 6);
+    assert.ok(manifest.bus.totalPsramArenaKb > 10000);
+  }
+
+  // Can expand up to 8 slots on P4, capped at 8
+  let planet = createEpocPlanet('p4_multimedia_planet', 'Cap8');
+  planet = addEpocSpecialist(planet, p4Cfg, { name: 'extra_a', psramArenaKb: 1024 });
+  planet = addEpocSpecialist(planet, p4Cfg, { name: 'extra_b', psramArenaKb: 1024 });
+  planet = addEpocSpecialist(planet, p4Cfg, { name: 'overflow_ignored' });
+  assert.equal(planet.specialists.length, MAX_EPOC_SPECIALISTS_P4);
+
+  const ticked8 = runEpocPlanetTick(planet, p4Cfg);
+  assert.equal(evaluateEpocQuorum(ticked8).bindMask8, 0xff);
+  assert.equal(decodeBusFrame64(encodeBusFrame64(ticked8.specialists[7]).raw).threadMask8, 0xff);
+
+  // Clamping core assignments from P4 (0..2) -> S3 (0..1) -> C3 (0)
+  const clampedS3 = clampPlanetCoresForChip(ticked8, s3Cfg);
+  assert.equal(clampedS3.specialists.every((s) => s.core <= 1), true);
+  const clampedC3 = clampPlanetCoresForChip(clampedS3, c3Cfg);
+  assert.equal(clampedC3.specialists.every((s) => s.core === 0), true);
+
+  // Aliasing PSRAM arena slots fails workspace isolation audit
+  const aliasedArena = [
+    ticked8.specialists[0],
+    { ...ticked8.specialists[1], threadSlot: ticked8.specialists[0].threadSlot },
+  ];
+  assert.equal(verifyWorkspaceIsolation(aliasedArena), false);
+});
+

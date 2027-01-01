@@ -22,7 +22,11 @@ export const BUS_WORKSPACE_BYTES = 44;
 export const BUS_SELF_STATE_BYTES = 16;
 export const BUS_BIND_BYTES = 4;
 export const BUS_FRAME_BYTES = BUS_WORKSPACE_BYTES + BUS_SELF_STATE_BYTES + BUS_BIND_BYTES; // 64
-export const MAX_EPOC_SPECIALISTS = 4; // 4-bit thread binding mask (0b0001..0b1111)
+export const MAX_EPOC_SPECIALISTS = 4; // Classic 4-bit thread binding mask (0b0001..0b1111)
+export const MAX_EPOC_SPECIALISTS_P4 = 8; // ESP32-P4 8-bit thread binding mask (0x00..0xFF)
+
+export type EpocCoreId = 0 | 1 | 2; // 0 = HP0, 1 = HP1, 2 = LP0 (RISC-V low-power core on P4)
+export type EpocThreadSlot = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export type EpocQuorumPolicy = 'majority' | 'supermajority' | 'unanimous';
 
@@ -30,17 +34,35 @@ export type EpocThreadStatus = 'IDLE' | 'READY' | 'CONVERGED' | 'FAULT';
 
 export type EpocQuorumStatus = 'IDLE' | 'QUORUM_MET' | 'DEGRADED' | 'SPLIT_BRAIN';
 
-export type EpocPresetId = 'empty' | 'quad_planet' | 'quorum_reactor';
+export type EpocPresetId =
+  | 'empty'
+  | 'quad_planet'
+  | 'quorum_reactor'
+  | 'p4_multimedia_planet'
+  | 'p4_edge_compute_planet';
+
+export function getMaxEpocSpecialists(config?: Esp32BoardConfig): 4 | 8 {
+  return config?.chip === 'esp32_p4' ? MAX_EPOC_SPECIALISTS_P4 : MAX_EPOC_SPECIALISTS;
+}
+
+export function getMaxEpocCore(config?: Esp32BoardConfig): EpocCoreId {
+  if (!config) return 1;
+  const chip = getEsp32Chip(config.chip);
+  if (chip.id === 'esp32_p4' || (chip.logicalCores ?? chip.cores) >= 3) return 2;
+  return chip.cores > 1 ? 1 : 0;
+}
 
 export interface EpocSpecialist {
   id: string;
   name: string;
   role: string;
   entrySymbol: string;
-  core: 0 | 1;
-  threadSlot: 0 | 1 | 2 | 3;
+  core: EpocCoreId;
+  threadSlot: EpocThreadSlot;
   enabled: boolean;
   capabilities: string[];
+  /** Optional strictly isolated per-specialist PSRAM DMA arena size (KB) for ESP32-P4 workloads. */
+  psramArenaKb?: number;
   lispCode: string;
   /** Independent 44-byte private workspace (zero cross-thread sharing). */
   workspace44: number[];
@@ -77,6 +99,10 @@ export interface EpocQuorumReport {
   bindMask4: number;
   bindMaskBin: string;
   quorumVoteMask4: number;
+  bindMask8: number;
+  bindMask8Bin: string;
+  quorumVoteMask8: number;
+  totalPsramArenaKb: number;
   workspaceIsolationOk: boolean;
   planetSealHex: string;
   summary: string;
@@ -96,6 +122,7 @@ export interface EpocBusAudit {
   selfStateBytes: number;
   bindBytes: number;
   threadMask4: number;
+  threadMask8: number;
   coreId: number;
   epochByte: number;
   voteByte: number;
@@ -239,7 +266,7 @@ function refreshBindAndSelfState(
   writeU16LE(selfState16, SELF_OFF_SEAL_CRC16, sealTag);
 
   const bind4 = [
-    threadMask4 & 0x0f,
+    threadMask4 & 0xff,
     ((spec.threadSlot & 0x0f) << 4) | (spec.core & 0x0f),
     epoch & 0xff,
     (spec.enabled ? 0x01 : 0x00) |
@@ -259,9 +286,17 @@ function refreshBindAndSelfState(
 export function computePlanetThreadMask4(specialists: ReadonlyArray<EpocSpecialist>): number {
   let mask = 0;
   for (const s of specialists) {
-    if (s.enabled) mask |= 1 << (s.threadSlot & 3);
+    if (s.enabled && s.threadSlot < 4) mask |= 1 << (s.threadSlot & 3);
   }
   return mask & 0x0f;
+}
+
+export function computePlanetThreadMask8(specialists: ReadonlyArray<EpocSpecialist>): number {
+  let mask = 0;
+  for (const s of specialists) {
+    if (s.enabled) mask |= 1 << (s.threadSlot & 7);
+  }
+  return mask & 0xff;
 }
 
 export function requiredQuorumVotes(enabledCount: number, policy: EpocQuorumPolicy): number {
@@ -273,14 +308,20 @@ export function requiredQuorumVotes(enabledCount: number, policy: EpocQuorumPoli
 
 /**
  * Checks that no two specialists share the same `workspace44` array reference
- * (strict memory isolation guarantee on the :44 lane).
+ * (strict memory isolation guarantee on the :44 lane) and that PSRAM DMA arenas
+ * occupy distinct thread slots (zero cross-slot aliasing on ESP32-P4).
  */
 export function verifyWorkspaceIsolation(specialists: ReadonlyArray<EpocSpecialist>): boolean {
   const seen = new Set<object>();
+  const seenArenaSlots = new Set<number>();
   for (const s of specialists) {
     if (s.workspace44.length !== BUS_WORKSPACE_BYTES) return false;
     if (seen.has(s.workspace44)) return false;
     seen.add(s.workspace44);
+    if ((s.psramArenaKb ?? 0) > 0) {
+      if (seenArenaSlots.has(s.threadSlot)) return false;
+      seenArenaSlots.add(s.threadSlot);
+    }
   }
   return true;
 }
@@ -291,13 +332,18 @@ export function evaluateEpocQuorum(planet: EpocPlanet): EpocQuorumReport {
   const requiredVotes = requiredQuorumVotes(enabledCount, planet.quorumPolicy);
   const bindMask4 = computePlanetThreadMask4(planet.specialists);
   const bindMaskBin = `0b${bindMask4.toString(2).padStart(4, '0')}`;
+  const bindMask8 = computePlanetThreadMask8(planet.specialists);
+  const bindMask8Bin = `0b${bindMask8.toString(2).padStart(8, '0')}`;
 
   let votesFor = 0;
   let votesFault = 0;
   let votesIdle = 0;
   let quorumVoteMask4 = 0;
+  let quorumVoteMask8 = 0;
+  let totalPsramArenaKb = 0;
 
   for (const s of enabled) {
+    totalPsramArenaKb += Math.max(0, s.psramArenaKb ?? 0);
     // Quorum MUST be derived strictly from the :16 self-state lane
     const statusCode = s.selfState16[SELF_OFF_STATUS] ?? 0;
     const voteByte = s.selfState16[SELF_OFF_VOTE] ?? 0;
@@ -305,7 +351,8 @@ export function evaluateEpocQuorum(planet: EpocPlanet): EpocQuorumReport {
       votesFault += 1;
     } else if (voteByte === 1 && (statusCode === 1 || statusCode === 2)) {
       votesFor += 1;
-      quorumVoteMask4 |= 1 << (s.threadSlot & 3);
+      if (s.threadSlot < 4) quorumVoteMask4 |= 1 << (s.threadSlot & 3);
+      quorumVoteMask8 |= 1 << (s.threadSlot & 7);
     } else {
       votesIdle += 1;
     }
@@ -313,7 +360,7 @@ export function evaluateEpocQuorum(planet: EpocPlanet): EpocQuorumReport {
 
   const workspaceIsolationOk = verifyWorkspaceIsolation(planet.specialists);
   const planetSealHex = fnv1a64Hex(
-    `PLANET|${planet.name}|e=${planet.epoch}|m=${bindMask4}|q=${quorumVoteMask4}|${planet.specialists
+    `PLANET|${planet.name}|e=${planet.epoch}|m=${bindMask8}|q=${quorumVoteMask8}|${planet.specialists
       .map((s) => `${s.threadSlot}:${s.sealHex}`)
       .join(',')}`
   );
@@ -329,9 +376,11 @@ export function evaluateEpocQuorum(planet: EpocPlanet): EpocQuorumReport {
     status = 'SPLIT_BRAIN';
   }
 
+  const hasExtendedSlots = planet.specialists.some((s) => s.threadSlot >= 4);
+  const maskLabel = hasExtendedSlots ? `8b bind ${bindMask8Bin}` : `4b bind ${bindMaskBin}`;
   const summary =
     status === 'QUORUM_MET'
-      ? `Quorum ${votesFor}/${enabledCount} (need ${requiredVotes}) · 4b bind ${bindMaskBin} · 44B workspaces isolated`
+      ? `Quorum ${votesFor}/${enabledCount} (need ${requiredVotes}) · ${maskLabel} · 44B workspaces isolated`
       : status === 'DEGRADED'
         ? `Degraded quorum ${votesFor}/${enabledCount} (${votesFault} fault) — need ${requiredVotes}`
         : status === 'SPLIT_BRAIN'
@@ -348,6 +397,10 @@ export function evaluateEpocQuorum(planet: EpocPlanet): EpocQuorumReport {
     bindMask4,
     bindMaskBin,
     quorumVoteMask4,
+    bindMask8,
+    bindMask8Bin,
+    quorumVoteMask8,
+    totalPsramArenaKb,
     workspaceIsolationOk,
     planetSealHex,
     summary,
@@ -355,11 +408,11 @@ export function evaluateEpocQuorum(planet: EpocPlanet): EpocQuorumReport {
 }
 
 export function normalizePlanetBusState(planet: EpocPlanet): EpocPlanet {
-  const mask4 = computePlanetThreadMask4(planet.specialists);
-  const interim = planet.specialists.map((s) => refreshBindAndSelfState(s, mask4, planet.epoch, false));
+  const mask8 = computePlanetThreadMask8(planet.specialists);
+  const interim = planet.specialists.map((s) => refreshBindAndSelfState(s, mask8, planet.epoch, false));
   const report = evaluateEpocQuorum({ ...planet, specialists: interim });
   const quorumMet = report.status === 'QUORUM_MET';
-  const specialists = interim.map((s) => refreshBindAndSelfState(s, mask4, planet.epoch, quorumMet));
+  const specialists = interim.map((s) => refreshBindAndSelfState(s, mask8, planet.epoch, quorumMet));
   return { ...planet, specialists };
 }
 
@@ -368,10 +421,11 @@ function makeSpecialist(input: {
   name: string;
   role: string;
   entrySymbol: string;
-  core: 0 | 1;
-  threadSlot: 0 | 1 | 2 | 3;
+  core: EpocCoreId;
+  threadSlot: EpocThreadSlot;
   capabilities: string[];
   lispCode: string;
+  psramArenaKb?: number;
   enabled?: boolean;
 }): EpocSpecialist {
   return {
@@ -383,6 +437,7 @@ function makeSpecialist(input: {
     threadSlot: input.threadSlot,
     enabled: input.enabled ?? true,
     capabilities: [...input.capabilities],
+    ...(input.psramArenaKb !== undefined ? { psramArenaKb: input.psramArenaKb } : {}),
     lispCode: input.lispCode,
     workspace44: zeroBytes(BUS_WORKSPACE_BYTES),
     selfState16: zeroBytes(BUS_SELF_STATE_BYTES),
@@ -503,6 +558,160 @@ export function createEpocPlanet(
     });
   }
 
+  if (preset === 'p4_multimedia_planet') {
+    return normalizePlanetBusState({
+      name: 'ESP32-P4 Multimedia Planet',
+      preset,
+      epoch: 0,
+      quorumPolicy: 'majority',
+      specialists: [
+        makeSpecialist({
+          id: 'spec_p4_csi',
+          name: 'csi_capture',
+          role: 'MIPI-CSI + hardware ISP ingest',
+          entrySymbol: 'ebbe_entry_csi',
+          core: 0,
+          threadSlot: 0,
+          psramArenaKb: 4096,
+          capabilities: ['mipi.csi', 'isp.pipe', 'dma.psram'],
+          lispCode: `;; P4 HP0: MIPI-CSI capture\n(print (+ 1280 800))`,
+        }),
+        makeSpecialist({
+          id: 'spec_p4_codec',
+          name: 'codec_core',
+          role: 'Hardware H.264 / JPEG encode-decode',
+          entrySymbol: 'ebbe_entry_codec',
+          core: 0,
+          threadSlot: 1,
+          psramArenaKb: 6144,
+          capabilities: ['codec.h264', 'codec.jpeg', 'dma.psram'],
+          lispCode: `;; P4 HP0: H.264/JPEG pipeline\n(print (* 30 60))`,
+        }),
+        makeSpecialist({
+          id: 'spec_p4_qt',
+          name: 'qt_compositor',
+          role: 'Full Qt<T> /dev/fb1 PPA 2D-DMA',
+          entrySymbol: 'ebbe_entry_qt_p4',
+          core: 1,
+          threadSlot: 2,
+          psramArenaKb: 4096,
+          capabilities: ['ui.qt_full', 'mipi.dsi', 'ppa.2d_dma'],
+          lispCode: `;; P4 HP1: Full Qt<T> double-buffered fb1\n(print (+ 1024 600))`,
+        }),
+        makeSpecialist({
+          id: 'spec_p4_audio',
+          name: 'audio_dsp',
+          role: 'I2S duplex audio + Q16.16 DSP',
+          entrySymbol: 'ebbe_entry_audio',
+          core: 1,
+          threadSlot: 3,
+          psramArenaKb: 1024,
+          capabilities: ['audio.i2s', 'dsp.q16', 'pie.simd'],
+          lispCode: `;; P4 HP1: I2S DSP frame\n(print (* 48 16))`,
+        }),
+        makeSpecialist({
+          id: 'spec_p4_store',
+          name: 'store_6nf',
+          role: '6NF temporal store & SDMMC archive',
+          entrySymbol: 'ebbe_entry_store_p4',
+          core: 0,
+          threadSlot: 4,
+          psramArenaKb: 2048,
+          capabilities: ['store.6nf', 'storage.sdmmc', 'quorum.seal'],
+          lispCode: `;; P4 HP0: 6NF + SDMMC journal\n(print (+ 512 256))`,
+        }),
+        makeSpecialist({
+          id: 'spec_p4_lp',
+          name: 'lp_watchdog',
+          role: 'LP0 RISC-V low-power heartbeat',
+          entrySymbol: 'ebbe_entry_lp_wd',
+          core: 2,
+          threadSlot: 5,
+          psramArenaKb: 64,
+          capabilities: ['core.lp0', 'safety.watchdog', 'quorum.vote'],
+          lispCode: `;; P4 LP0: watchdog tick\n(print (+ 1 0))`,
+        }),
+      ],
+    });
+  }
+
+  if (preset === 'p4_edge_compute_planet') {
+    return normalizePlanetBusState({
+      name: 'ESP32-P4 Edge-Compute Planet',
+      preset,
+      epoch: 0,
+      quorumPolicy: 'supermajority',
+      specialists: [
+        makeSpecialist({
+          id: 'spec_ec_pie',
+          name: 'pie_infer',
+          role: 'PIE SIMD ×8 Q16.16 tensor inference',
+          entrySymbol: 'ebbe_entry_pie',
+          core: 0,
+          threadSlot: 0,
+          psramArenaKb: 8192,
+          capabilities: ['ai.pie_simd', 'q16.tensor', 'dma.psram'],
+          lispCode: `;; P4 HP0: PIE SIMD inference slab\n(print (* 8 256))`,
+        }),
+        makeSpecialist({
+          id: 'spec_ec_sensor',
+          name: 'sensor_dma',
+          role: 'High-rate ADC/SPI/I2C sensor DMA',
+          entrySymbol: 'ebbe_entry_sensor_dma',
+          core: 0,
+          threadSlot: 1,
+          psramArenaKb: 2048,
+          capabilities: ['sensor.dma', 'bus.44w', 'i2c.spi'],
+          lispCode: `;; P4 HP0: sensor DMA ring\n(print (+ 100 28))`,
+        }),
+        makeSpecialist({
+          id: 'spec_ec_ban3',
+          name: 'ban3_guard',
+          role: 'BAN3 invariant & safety rail verifier',
+          entrySymbol: 'ebbe_entry_ban3',
+          core: 1,
+          threadSlot: 2,
+          psramArenaKb: 512,
+          capabilities: ['verify.ban3', 'safety.seal', 'quorum.vote'],
+          lispCode: `;; P4 HP1: BAN3 rail check\n(print (- 28672 672))`,
+        }),
+        makeSpecialist({
+          id: 'spec_ec_qt',
+          name: 'qt_telemetry',
+          role: 'Full Qt<T> multi-pane telemetry UI',
+          entrySymbol: 'ebbe_entry_qt_tel',
+          core: 1,
+          threadSlot: 3,
+          psramArenaKb: 4096,
+          capabilities: ['ui.qt_full', 'mipi.dsi', 'ppa.2d_dma'],
+          lispCode: `;; P4 HP1: telemetry compositor\n(print (+ 800 480))`,
+        }),
+        makeSpecialist({
+          id: 'spec_ec_store',
+          name: 'store_6nf',
+          role: '6NF immutable audit ledger',
+          entrySymbol: 'ebbe_entry_store_ec',
+          core: 0,
+          threadSlot: 4,
+          psramArenaKb: 2048,
+          capabilities: ['store.6nf', 'storage.sdmmc', 'quorum.seal'],
+          lispCode: `;; P4 HP0: 6NF audit ledger\n(print (+ 64 32))`,
+        }),
+        makeSpecialist({
+          id: 'spec_ec_c6',
+          name: 'c6_net_bridge',
+          role: 'LP0 ESP32-C6 hosted SDIO radio bridge',
+          entrySymbol: 'ebbe_entry_c6_bridge',
+          core: 2,
+          threadSlot: 5,
+          psramArenaKb: 512,
+          capabilities: ['core.lp0', 'companion.c6_sdio', 'net.hosted'],
+          lispCode: `;; P4 LP0: C6 hosted SDIO bridge\n(print (+ 15 4))`,
+        }),
+      ],
+    });
+  }
+
   // Default: minimal clean empty planet (1 root specialist slot preserving empty-app start)
   return normalizePlanetBusState({
     name: appName || '()',
@@ -527,13 +736,21 @@ export function createEpocPlanet(
 export function addEpocSpecialist(
   planet: EpocPlanet,
   config: Esp32BoardConfig,
-  opts?: { name?: string; role?: string; capabilities?: string[]; lispCode?: string }
+  opts?: { name?: string; role?: string; capabilities?: string[]; lispCode?: string; psramArenaKb?: number }
 ): EpocPlanet {
-  if (planet.specialists.length >= MAX_EPOC_SPECIALISTS) return planet;
+  const maxSlots = getMaxEpocSpecialists(config);
+  if (planet.specialists.length >= maxSlots) return planet;
   const usedSlots = new Set(planet.specialists.map((s) => s.threadSlot));
-  const freeSlot = ([0, 1, 2, 3] as const).find((sl) => !usedSlots.has(sl)) ?? 0;
-  const chip = getEsp32Chip(config.chip);
-  const core: 0 | 1 = chip.cores > 1 && freeSlot % 2 === 1 ? 1 : 0;
+  const candidateSlots: ReadonlyArray<EpocThreadSlot> =
+    maxSlots === 8 ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3];
+  const freeSlot = candidateSlots.find((sl) => !usedSlots.has(sl)) ?? 0;
+  const maxCore = getMaxEpocCore(config);
+  const core: EpocCoreId =
+    maxCore === 2
+      ? ((freeSlot % 3) as EpocCoreId)
+      : maxCore === 1 && freeSlot % 2 === 1
+        ? 1
+        : 0;
   const name = sanitizeIdent(opts?.name ?? `specialist_${freeSlot}`);
   const next = makeSpecialist({
     id: `spec_${freeSlot}_${Date.now().toString(36)}`,
@@ -542,6 +759,11 @@ export function addEpocSpecialist(
     entrySymbol: `ebbe_entry_${name}`,
     core,
     threadSlot: freeSlot,
+    ...(opts?.psramArenaKb !== undefined
+      ? { psramArenaKb: opts.psramArenaKb }
+      : maxSlots === 8
+        ? { psramArenaKb: 512 }
+        : {}),
     capabilities: opts?.capabilities ?? ['worker.thread', 'bus.44w'],
     lispCode: opts?.lispCode ?? `;; ${name} (slot ${freeSlot})\n(print (+ ${freeSlot + 1} 10))`,
   });
@@ -562,13 +784,20 @@ export function removeEpocSpecialist(planet: EpocPlanet, specialistId: string): 
 export function updateEpocSpecialist(
   planet: EpocPlanet,
   specialistId: string,
-  patch: Partial<Pick<EpocSpecialist, 'name' | 'role' | 'entrySymbol' | 'core' | 'enabled' | 'capabilities' | 'lispCode'>>,
+  patch: Partial<
+    Pick<
+      EpocSpecialist,
+      'name' | 'role' | 'entrySymbol' | 'core' | 'enabled' | 'capabilities' | 'lispCode' | 'psramArenaKb'
+    >
+  >,
   config?: Esp32BoardConfig
 ): EpocPlanet {
-  const maxCore = config ? (getEsp32Chip(config.chip).cores > 1 ? 1 : 0) : 1;
+  const maxCore: EpocCoreId = config ? getMaxEpocCore(config) : 2;
   const nextSpecialists = planet.specialists.map((s) => {
     if (s.id !== specialistId) return s;
-    const clampedCore = (patch.core !== undefined ? Math.min(maxCore, Math.max(0, patch.core)) : s.core) as 0 | 1;
+    const clampedCore = (
+      patch.core !== undefined ? Math.min(maxCore, Math.max(0, patch.core)) : s.core
+    ) as EpocCoreId;
     return {
       ...s,
       ...patch,
@@ -582,13 +811,15 @@ export function updateEpocSpecialist(
 }
 
 export function clampPlanetCoresForChip(planet: EpocPlanet, config: Esp32BoardConfig): EpocPlanet {
-  const chip = getEsp32Chip(config.chip);
-  if (chip.cores > 1) return planet;
-  const changed = planet.specialists.some((s) => s.core !== 0);
+  const maxCore = getMaxEpocCore(config);
+  const changed = planet.specialists.some((s) => s.core > maxCore);
   if (!changed) return planet;
   return normalizePlanetBusState({
     ...planet,
-    specialists: planet.specialists.map((s) => ({ ...s, core: 0 })),
+    specialists: planet.specialists.map((s) => ({
+      ...s,
+      core: (s.core > maxCore ? maxCore : s.core) as EpocCoreId,
+    })),
   });
 }
 
@@ -640,8 +871,8 @@ function executeOneSpecialist(
   config: Esp32BoardConfig
 ): EpocSpecialist {
   if (!spec.enabled) return { ...spec, workspace44: spec.workspace44.slice() };
-  const chip = getEsp32Chip(config.chip);
-  const effectiveCore: 0 | 1 = chip.cores > 1 ? spec.core : 0;
+  const maxCore = getMaxEpocCore(config);
+  const effectiveCore: EpocCoreId = (spec.core > maxCore ? maxCore : spec.core) as EpocCoreId;
   const run = executeLabCode(spec.lispCode, 'lisp');
   const asmOps = run.asm
     .split('\n')
@@ -773,6 +1004,7 @@ export function decodeBusFrame64(raw: Uint8Array): {
   epoch: number;
   sealTag16: number;
   threadMask4: number;
+  threadMask8: number;
 } {
   if (raw.length !== BUS_FRAME_BYTES) {
     throw new Error(`Expected ${BUS_FRAME_BYTES}-byte 44:16:4 bus frame, got ${raw.length}`);
@@ -795,6 +1027,7 @@ export function decodeBusFrame64(raw: Uint8Array): {
     epoch: readU16LE(selfState16, SELF_OFF_EPOCH),
     sealTag16: readU16LE(selfState16, SELF_OFF_SEAL_CRC16),
     threadMask4: bind4[BIND_OFF_THREAD_MASK] & 0x0f,
+    threadMask8: bind4[BIND_OFF_THREAD_MASK] & 0xff,
   };
 }
 
@@ -811,6 +1044,7 @@ export function auditBusFrame64(spec: EpocSpecialist): EpocBusAudit {
     selfStateBytes: frame.selfState16.length,
     bindBytes: frame.bind4.length,
     threadMask4: dec.threadMask4,
+    threadMask8: dec.threadMask8,
     coreId: dec.core,
     epochByte: dec.bind4[BIND_OFF_EPOCH_LO] ?? 0,
     voteByte: dec.selfState16[SELF_OFF_VOTE] ?? 0,
@@ -843,10 +1077,13 @@ function escapeCpp(raw: string): string {
 export function emitEpocPlanetHeader(planet: EpocPlanet, config: Esp32BoardConfig): string {
   const chip = getEsp32Chip(config.chip);
   const quorum = evaluateEpocQuorum(planet);
+  const useExtended8 = chip.id === 'esp32_p4' || planet.specialists.some((s) => s.threadSlot >= 4);
+  const maxSlots = useExtended8 ? MAX_EPOC_SPECIALISTS_P4 : MAX_EPOC_SPECIALISTS;
   const specRows = planet.specialists.map((s) => {
     const caps = s.capabilities.join(', ');
     const sealLo = s.sealHex.slice(0, 10);
-    return `  { "${escapeCpp(s.id)}", "${escapeCpp(s.name)}", "${escapeCpp(s.entrySymbol)}", ${s.core}u, ${s.threadSlot}u, ${s.enabled ? 'true' : 'false'}, ${sealLo}u, "${escapeCpp(caps)}" },`;
+    const arenaKb = Math.max(0, Math.round(s.psramArenaKb ?? 0));
+    return `  { "${escapeCpp(s.id)}", "${escapeCpp(s.name)}", "${escapeCpp(s.entrySymbol)}", ${s.core}u, ${s.threadSlot}u, ${s.enabled ? 'true' : 'false'}, ${sealLo}u, ${arenaKb}u, "${escapeCpp(caps)}" },`;
   });
 
   const entryDecl = planet.specialists
@@ -862,8 +1099,8 @@ export function emitEpocPlanetHeader(planet: EpocPlanet, config: Esp32BoardConfi
 
   return `// ============================================================================
 // epoc_planet.h — EPOC (EBBE Planet On a Chip) Concurrent Runtime Header
-// Planet: ${escapeCpp(planet.name)} | Target: ${chip.label} (${chip.cores}C)
-// Bus: 44:16:4 (64B exact) | Specialists: ${planet.specialists.length}/${MAX_EPOC_SPECIALISTS} | Bind4: ${quorum.bindMaskBin}
+// Planet: ${escapeCpp(planet.name)} | Target: ${chip.label} (${chip.logicalCores ?? chip.cores}C)
+// Bus: 44:16:4 (64B exact) | Specialists: ${planet.specialists.length}/${maxSlots} | Bind: ${useExtended8 ? quorum.bindMask8Bin : quorum.bindMaskBin}
 // Quorum: ${planet.quorumPolicy.toUpperCase()} (${quorum.votesFor}/${quorum.enabledCount}, need ${quorum.requiredVotes}) | Seal: ${quorum.planetSealHex}
 // Zero Q_OBJECT / zero moc / strict per-thread 44B workspace isolation.
 // ============================================================================
@@ -882,8 +1119,10 @@ inline constexpr size_t kWorkspaceBytes = 44u;
 inline constexpr size_t kSelfStateBytes = 16u;
 inline constexpr size_t kBindBytes      = 4u;
 inline constexpr size_t kBusFrameBytes  = 64u;
-inline constexpr size_t kMaxSpecialists = 4u;
+inline constexpr size_t kMaxSpecialists = ${maxSlots}u;
 inline constexpr uint8_t kThreadMask4   = ${quorum.bindMask4}u;
+inline constexpr uint8_t kThreadMask8   = ${quorum.bindMask8}u;
+inline constexpr uint32_t kTotalPsramArenaKb = ${quorum.totalPsramArenaKb}u;
 inline constexpr uint16_t kEpochSeed    = ${planet.epoch}u;
 
 enum class QuorumPolicy : uint8_t { Majority = 0, Supermajority = 1, Unanimous = 2 };
@@ -901,10 +1140,11 @@ struct SpecialistDescriptor {
   const char* id;
   const char* name;
   const char* entry_symbol;
-  uint8_t core_id;
-  uint8_t thread_slot;
+  uint8_t core_id;       // 0=HP0, 1=HP1, 2=LP0 (RISC-V low-power core on ESP32-P4)
+  uint8_t thread_slot;   // 0..3 classic, 0..7 on ESP32-P4
   bool enabled;
   uint32_t seal_lo32;
+  uint32_t psram_arena_kb;
   const char* capabilities;
 };
 
@@ -922,11 +1162,11 @@ inline BusFrame44_16_4 g_bus_frames[kMaxSpecialists] = {};
 ${entryDecl}
 
 // Evaluate planet quorum strictly over the :16 self-state lane bound by :4 mask
-inline bool evaluate_quorum(uint8_t bind_mask4, QuorumPolicy policy, uint8_t* out_votes_for = nullptr) noexcept {
+inline bool evaluate_quorum(uint8_t bind_mask, QuorumPolicy policy, uint8_t* out_votes_for = nullptr) noexcept {
   uint8_t enabled = 0u;
   uint8_t votes_for = 0u;
   for (uint8_t slot = 0u; slot < kMaxSpecialists; ++slot) {
-    if ((bind_mask4 & (1u << slot)) == 0u) continue;
+    if ((bind_mask & (1u << slot)) == 0u) continue;
     ++enabled;
     const uint8_t status = g_bus_frames[slot].self_state[0];
     const uint8_t vote   = g_bus_frames[slot].self_state[1];
@@ -947,10 +1187,10 @@ inline bool evaluate_quorum(uint8_t bind_mask4, QuorumPolicy policy, uint8_t* ou
 inline void epoc_bind_all_threads(uint16_t epoch) noexcept {
   for (size_t i = 0u; i < kSpecialistCount; ++i) {
     const auto& sp = EPOC_SPECIALISTS[i];
-    auto& f = g_bus_frames[sp.thread_slot & 3u];
+    auto& f = g_bus_frames[sp.thread_slot & (kMaxSpecialists - 1u)];
     f.self_state[2] = sp.core_id;
     f.self_state[3] = sp.thread_slot;
-    f.bind[0] = static_cast<uint8_t>(kThreadMask4 & 0x0Fu);
+    f.bind[0] = static_cast<uint8_t>(${useExtended8 ? 'kThreadMask8' : 'kThreadMask4'} & 0xFFu);
     f.bind[1] = static_cast<uint8_t>(((sp.thread_slot & 0x0Fu) << 4u) | (sp.core_id & 0x0Fu));
     f.bind[2] = static_cast<uint8_t>(epoch & 0xFFu);
     f.bind[3] = sp.enabled ? 0x01u : 0x00u;
@@ -965,7 +1205,7 @@ inline void epoc_launch_planet() noexcept {
     const auto& sp = EPOC_SPECIALISTS[i];
     if (!sp.enabled) continue;
     const BaseType_t target_core = (${chip.cores} > 1) ? static_cast<BaseType_t>(sp.core_id & 1u) : 0;
-    (void)target_core; // Wire task body to sp.entry_symbol via xTaskCreatePinnedToCore
+    (void)target_core; // Wire HP0/HP1 via xTaskCreatePinnedToCore; LP0 runs via ulp_riscv coprocessor on P4
   }
 #endif
 }
@@ -979,14 +1219,18 @@ export const EPOC_SPECIALIST_COLORS: ReadonlyArray<string> = [
   '#A78BFA', // slot 1 — violet
   '#F59E0B', // slot 2 — amber
   '#10B981', // slot 3 — emerald
+  '#F43F5E', // slot 4 — rose
+  '#22D3EE', // slot 5 — cyan
+  '#EAB308', // slot 6 — yellow
+  '#84CC16', // slot 7 — lime
 ];
 
 export type EpocPlanetScope = 'single' | 'planet';
 
 export interface EpocSpecialistMessageEdge {
   id: string;
-  fromSlot: 0 | 1 | 2 | 3;
-  toSlot: 0 | 1 | 2 | 3;
+  fromSlot: EpocThreadSlot;
+  toSlot: EpocThreadSlot;
   fromName: string;
   toName: string;
   lane: '16_quorum' | '4_bind' | 'fault_alert';
@@ -1013,7 +1257,7 @@ export interface EpocPlanetSpec {
 }
 
 export function getSpecialistColor(slot: number): string {
-  return EPOC_SPECIALIST_COLORS[slot & 3] ?? '#38BDF8';
+  return EPOC_SPECIALIST_COLORS[slot & 7] ?? '#38BDF8';
 }
 
 /**
@@ -1045,31 +1289,24 @@ export function computeSpecialistMessages(planet: EpocPlanet): EpocSpecialistMes
     });
   }
 
-  // Diagonal cross-bus chord for 4-specialist full mesh quorum visibility
-  if (active.length === 4) {
-    const [s0, s1, s2, s3] = active;
-    const d1Fault = s0.status === 'FAULT' || s2.status === 'FAULT';
-    edges.push({
-      id: `epoc-diag-${s0.threadSlot}-${s2.threadSlot}`,
-      fromSlot: s0.threadSlot,
-      toSlot: s2.threadSlot,
-      fromName: s0.name,
-      toName: s2.name,
-      lane: d1Fault ? 'fault_alert' : '4_bind',
-      label: d1Fault ? 'FAULT :16' : 'SYNC :4',
-      colorHex: d1Fault ? '#FB7185' : '#38BDF8',
-    });
-    const d2Fault = s1.status === 'FAULT' || s3.status === 'FAULT';
-    edges.push({
-      id: `epoc-diag-${s1.threadSlot}-${s3.threadSlot}`,
-      fromSlot: s1.threadSlot,
-      toSlot: s3.threadSlot,
-      fromName: s1.name,
-      toName: s3.name,
-      lane: d2Fault ? 'fault_alert' : '4_bind',
-      label: d2Fault ? 'FAULT :16' : 'SYNC :4',
-      colorHex: d2Fault ? '#FB7185' : '#38BDF8',
-    });
+  // Opposite cross-bus chords for 4-, 6-, or 8-specialist quorum visibility
+  if (active.length >= 4 && active.length % 2 === 0) {
+    const half = active.length / 2;
+    for (let i = 0; i < half; i += 1) {
+      const a = active[i];
+      const b = active[i + half];
+      const chordFault = a.status === 'FAULT' || b.status === 'FAULT';
+      edges.push({
+        id: `epoc-diag-${a.threadSlot}-${b.threadSlot}`,
+        fromSlot: a.threadSlot,
+        toSlot: b.threadSlot,
+        fromName: a.name,
+        toName: b.name,
+        lane: chordFault ? 'fault_alert' : '4_bind',
+        label: chordFault ? 'FAULT :16' : 'SYNC :4',
+        colorHex: chordFault ? '#FB7185' : '#38BDF8',
+      });
+    }
   }
 
   return edges;
@@ -1329,6 +1566,8 @@ export function emitEpocManifestJson(planet: EpocPlanet, config: Esp32BoardConfi
         bindBytes: BUS_BIND_BYTES,
         totalFrameBytes: BUS_FRAME_BYTES,
         bindMask4: quorum.bindMaskBin,
+        bindMask8: quorum.bindMask8Bin,
+        totalPsramArenaKb: quorum.totalPsramArenaKb,
       },
       quorum: {
         policy: planet.quorumPolicy,
@@ -1348,6 +1587,7 @@ export function emitEpocManifestJson(planet: EpocPlanet, config: Esp32BoardConfi
         core: s.core,
         threadSlot: s.threadSlot,
         enabled: s.enabled,
+        ...(s.psramArenaKb !== undefined ? { psramArenaKb: s.psramArenaKb } : {}),
         sealHex: s.sealHex,
         capabilities: s.capabilities,
         status: s.status,

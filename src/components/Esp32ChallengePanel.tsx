@@ -312,27 +312,50 @@ export function Esp32ChallengePanel({ onLoadInWorkbench }: Esp32ChallengePanelPr
           })}
         </div>
 
-        {/* SRAM Budget Bar */}
-        <div className="mt-3.5 flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
-          <span className="text-slate-600 dark:text-slate-300">
-            Internal SRAM: <strong>{formatKb(budget.totalSramBytes)}</strong> /{' '}
-            {formatKb(ESP32_INTERNAL_SRAM_BYTES)} ({budget.sramPercent}%)
-          </span>
-          <div className="h-2 min-w-[140px] flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-            <div
-              className={`h-full rounded-full transition-[width] duration-200 ${
-                budget.sramPercent <= 20
-                  ? 'bg-emerald-500'
-                  : budget.sramPercent <= 45
-                    ? 'bg-sky-500'
-                    : 'bg-amber-500'
-              }`}
-              style={{ width: `${Math.min(100, budget.sramPercent)}%` }}
-            />
+        {/* SRAM / PSRAM / Flash Budget Bars */}
+        <div className="mt-3.5 flex flex-col gap-2 font-mono text-[11px] tabular-nums">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-slate-600 dark:text-slate-300">
+              Internal SRAM: <strong>{formatKb(budget.totalSramBytes)}</strong> /{' '}
+              {formatKb(budget.chipSramBytes)} ({budget.sramPercent}%)
+            </span>
+            <div className="h-2 min-w-[140px] flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+              <div
+                className={`h-full rounded-full transition-[width] duration-200 ${
+                  budget.sramPercent <= 20
+                    ? 'bg-emerald-500'
+                    : budget.sramPercent <= 45
+                      ? 'bg-sky-500'
+                      : 'bg-amber-500'
+                }`}
+                style={{ width: `${Math.min(100, budget.sramPercent)}%` }}
+              />
+            </div>
+            <span className="text-slate-500 dark:text-slate-400">
+              Core {formatKb(budget.coreBytes)} · Display {formatKb(budget.displayBufferBytes)}
+              {budget.ppa2dDma ? ' (PPA 2D-DMA)' : ''}
+            </span>
           </div>
-          <span className="text-slate-500 dark:text-slate-400">
-            Core {formatKb(budget.coreBytes)} · Display {formatKb(budget.displayBufferBytes)}
-          </span>
+
+          {budget.psramTotalBytes > 0 && (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-slate-600 dark:text-slate-300">
+                PSRAM: <strong>{(budget.psramUsedBytes / (1024 * 1024)).toFixed(2)} MB</strong> /{' '}
+                {(budget.psramTotalBytes / (1024 * 1024)).toFixed(0)} MB ({budget.psramPercent}%)
+              </span>
+              <div className="h-2 min-w-[140px] flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div
+                  className="h-full rounded-full bg-violet-500 transition-[width] duration-200"
+                  style={{ width: `${Math.min(100, budget.psramPercent)}%` }}
+                />
+              </div>
+              <span className="text-slate-500 dark:text-slate-400">
+                Flash {(budget.flashUsedBytes / (1024 * 1024)).toFixed(2)}/
+                {(budget.flashTotalBytes / (1024 * 1024)).toFixed(0)} MB ({budget.flashPercent}%)
+                {budget.fullQtUnlocked ? ' · Full Qt<T>' : ''}
+              </span>
+            </div>
+          )}
         </div>
       </section>
 

@@ -117,6 +117,8 @@ export type PipelineStageId =
   | 'ux_post_tidy'
   | 'data_synthesize'
   | 'visual_verify'
+  | 'multimedia_architect'
+  | 'edge_compute_architect'
   | 'materialize';
 
 export interface PipelineStageStatus {
@@ -199,6 +201,8 @@ const DEFAULT_STAGE_DISPLAY: Record<ConfigurableStageKey, string> = {
   ux_post_tidy: 'UX Post Tidy',
   data_synthesize: '6NF Data',
   visual_verify: 'Visual Verify (/dev/fb)',
+  multimedia_architect: 'Multimedia (P4)',
+  edge_compute_architect: 'Edge Compute / EPOC',
 };
 
 function makeModelCompactJson(model: UmlModel): string {
@@ -1765,6 +1769,55 @@ export async function runRecursiveAppPipeline(
       }
       syncBoard();
       markArtifactsProduced(board, slot.stage, ['fb_frame', 'visual_report']);
+      lastProducer = slot.stage;
+    }
+
+    if (slot.stage === 'multimedia_architect') {
+      const t0 = Date.now();
+      const summary =
+        config.chip === 'esp32_p4'
+          ? `P4 media plan: ${config.profile} · double-buffered PSRAM /dev/fb1 (PPA 2D-DMA) · MIPI-CSI/ISP -> H.264/JPEG`
+          : `Media plan (${config.chip ?? 'esp32_s3'}): ${config.profile} · software/strip DMA fallback (no P4 MIPI-CSI/H.264)`;
+      board.mediaPipelineSummary = summary;
+      logDebug('out', slot.stage, summary, { slotId: slot.id });
+      emit({
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
+        label,
+        state: 'fallback',
+        step,
+        totalSteps,
+        durationMs: Date.now() - t0,
+        detail: summary,
+      });
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['media_pipeline']);
+      lastProducer = slot.stage;
+    }
+
+    if (slot.stage === 'edge_compute_architect') {
+      const t0 = Date.now();
+      const summary =
+        config.chip === 'esp32_p4'
+          ? `P4 EPOC plan: 8-slot 44:16:4 bus · HP0/HP1/LP0 cores · PIE SIMD ×8 · PSRAM arenas isolated${config.companionC6 ? ' · C6 hosted SDIO' : ''}`
+          : `EPOC plan (${config.chip ?? 'esp32_s3'}): classic 4-slot 44:16:4 bus`;
+      board.edgeComputeSummary = summary;
+      board.epocPlanetSummary = config.chip === 'esp32_p4' ? 'p4_edge_compute_planet (6 slots, bind8)' : 'quad_planet (4 slots, bind4)';
+      logDebug('out', slot.stage, summary, { slotId: slot.id });
+      emit({
+        slotId: slot.id,
+        slotIndex,
+        stage: slot.stage,
+        label,
+        state: 'fallback',
+        step,
+        totalSteps,
+        durationMs: Date.now() - t0,
+        detail: summary,
+      });
+      syncBoard();
+      markArtifactsProduced(board, slot.stage, ['edge_compute_plan', 'epoc_planet_plan']);
       lastProducer = slot.stage;
     }
   }

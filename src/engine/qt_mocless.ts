@@ -511,3 +511,56 @@ inline void dispatch_render(const WidgetBase* items, size_t count, DrawFn&& draw
 } // namespace cqnl::qt_mocless
 `;
 }
+
+/**
+ * Full Qt<T> desktop-class container & data-view widgets unlocked automatically on
+ * ESP32-P4 targets with >=16 MB PSRAM and PPA 2D-DMA double-buffered /dev/fb1.
+ * Every class still obeys the closed CqnlPrimitiveT typemap law (QT_T_MAP).
+ */
+export const FULL_QT_P4_WIDGET_CLASSES: ReadonlyArray<string> = [
+  'QTabWidget',
+  'QStackedWidget',
+  'QSplitter',
+  'QDockWidget',
+  'QMdiArea',
+  'QTableWidget',
+  'QTreeWidget',
+  'QGraphicsView',
+  'QFramebufferView',
+  'QListWidget',
+];
+
+export function generateP4FullQtBlitHeader(width: number, height: number, psramMb = 32): string {
+  const frameBytes = width * height * 2;
+  return `// ESP32-P4 Full Qt<T> PPA 2D-DMA Double-Buffered /dev/fb1 Compositor
+#pragma once
+#include <cstdint>
+#include <cstddef>
+
+namespace cqnl::qt_p4 {
+
+inline constexpr uint16_t kFbWidth = ${width}u;
+inline constexpr uint16_t kFbHeight = ${height}u;
+inline constexpr size_t kFrameBytes = ${frameBytes}u;
+inline constexpr size_t kDoubleBufferBytes = kFrameBytes * 2u;
+inline constexpr uint8_t kPsramMb = ${psramMb}u;
+inline constexpr bool kUsePpa2dDma = true;
+inline constexpr bool kFullQtUnlocked = (kPsramMb >= 16u);
+
+struct DoubleBufferedFb1 {
+  uint16_t* front = nullptr;  // PSRAM buffer A (scanout to MIPI-DSI)
+  uint16_t* back = nullptr;   // PSRAM buffer B (Qt<T> render target)
+  uint8_t active_idx = 0u;
+
+  inline void swap() noexcept {
+    uint16_t* tmp = front;
+    front = back;
+    back = tmp;
+    active_idx ^= 1u;
+  }
+};
+
+} // namespace cqnl::qt_p4
+`;
+}
+

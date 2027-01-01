@@ -15,7 +15,13 @@
  * from every peer that has contributed so far.
  */
 
-import type { Esp32BoardConfig } from './esp32s3';
+import {
+  getEffectiveFlashMb,
+  getEffectivePsramMb,
+  getEsp32Chip,
+  isFullQtUnlocked,
+  type Esp32BoardConfig,
+} from './esp32s3';
 import type { QtLispHandler } from './lisp_handlers';
 import type { NormalizedAtom6nf } from './mc5d_block_modal';
 import type { ConfigurableStageKey } from './ollama_config';
@@ -38,7 +44,10 @@ export type SpecialistArtifactKind =
   | 'ux_tidy'
   | 'atoms_6nf'
   | 'fb_frame'
-  | 'visual_report';
+  | 'visual_report'
+  | 'media_pipeline'
+  | 'edge_compute_plan'
+  | 'epoc_planet_plan';
 
 export interface SpecialistPeerChannel {
   peer: ConfigurableStageKey;
@@ -54,7 +63,7 @@ export interface SpecialistContract {
   goal: string;
   accepts: ReadonlyArray<SpecialistArtifactKind>;
   produces: ReadonlyArray<SpecialistArtifactKind>;
-  /** Dedicated interface contract with every other specialist (all 7 peers). */
+  /** Dedicated interface contract with every other specialist (all 9 peers). */
   interfaces: Record<Exclude<ConfigurableStageKey, never>, SpecialistPeerChannel | undefined>;
 }
 
@@ -67,6 +76,8 @@ const ALL_SPECIALISTS: ReadonlyArray<ConfigurableStageKey> = [
   'ux_post_tidy',
   'data_synthesize',
   'visual_verify',
+  'multimedia_architect',
+  'edge_compute_architect',
 ];
 
 function buildPeerMap(
@@ -92,13 +103,13 @@ function buildPeerMap(
   return map;
 }
 
-/** Complete 8×7 directed specialist interface registry. */
+/** Complete 10×9 directed specialist interface registry. */
 export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContract> = {
   uml_draft: {
     id: 'uml_draft',
     title: 'UML Architect',
     goal: 'Model classes, state machines, invariants, and separated datum/factum/qualia user stories.',
-    accepts: ['idea', 'board_config', 'critique_notes', 'ux_plan', 'widgets', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report'],
+    accepts: ['idea', 'board_config', 'critique_notes', 'ux_plan', 'widgets', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report', 'media_pipeline', 'edge_compute_plan', 'epoc_planet_plan'],
     produces: ['uml_model', 'spec_digest'],
     interfaces: buildPeerMap('uml_draft', {
       uml_critique: { purpose: 'Incorporate open questions, missing invariants, and fail-closed states into revised UML.', artifacts: ['critique_notes', 'spec_digest'] },
@@ -108,13 +119,15 @@ export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContra
       ux_post_tidy: { purpose: 'Capture UX wiring anomalies (unwired or dangling controls) as model gaps.', artifacts: ['ux_tidy'] },
       data_synthesize: { purpose: 'Ensure UML entity attributes match irreducible 6NF atom schemas.', artifacts: ['atoms_6nf'] },
       visual_verify: { purpose: 'Address hardware display/constraint findings surfaced on /dev/fb1.', artifacts: ['visual_report'] },
+      multimedia_architect: { purpose: 'Model camera/ISP/codec/MIPI-DSI streams and PSRAM DMA ownership as UML components.', artifacts: ['media_pipeline'] },
+      edge_compute_architect: { purpose: 'Model HP0/HP1/LP0 core partitioning, PIE SIMD tasks, and EPOC quorum actors.', artifacts: ['edge_compute_plan', 'epoc_planet_plan'] },
     }),
   },
   uml_critique: {
     id: 'uml_critique',
     title: 'Spec Critic & Ratifier',
     goal: 'Audit invariants, split compounded datum+factum stories, add fail-closed states, and score readiness.',
-    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report'],
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report', 'media_pipeline', 'edge_compute_plan', 'epoc_planet_plan'],
     produces: ['uml_model', 'spec_digest', 'critique_notes'],
     interfaces: buildPeerMap('uml_critique', {
       uml_draft: { purpose: 'Inspect drafted classes, relations, invariants, and stories for completeness.', artifacts: ['uml_model', 'spec_digest'] },
@@ -124,13 +137,15 @@ export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContra
       ux_post_tidy: { purpose: 'Flag dangling handlers or unwired interactive controls as ratification blockers.', artifacts: ['ux_tidy'] },
       data_synthesize: { purpose: 'Verify 6NF tuples preserve single-fact irreducibility and datum/factum separation.', artifacts: ['atoms_6nf'] },
       visual_verify: { purpose: 'Factor /dev/fb1 legibility/clipping verdict into spec ratification score.', artifacts: ['visual_report'] },
+      multimedia_architect: { purpose: 'Audit PSRAM buffer bounds, PPA 2D-DMA safety, and codec backpressure invariants.', artifacts: ['media_pipeline'] },
+      edge_compute_architect: { purpose: 'Verify strict 44:16:4 workspace isolation, LP0 watchdog coverage, and C6 radio guards.', artifacts: ['edge_compute_plan', 'epoc_planet_plan'] },
     }),
   },
   ux_pre_layout: {
     id: 'ux_pre_layout',
     title: 'UX Pre-Layout Designer',
     goal: 'Define screen theme, density, safe margins, touch targets, zones, and ordered Qt<T> element plan.',
-    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'widgets', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report'],
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'widgets', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report', 'media_pipeline', 'edge_compute_plan'],
     produces: ['ux_plan'],
     interfaces: buildPeerMap('ux_pre_layout', {
       uml_draft: { purpose: 'Derive screens, controls, and status zones from UML boundary/entity classes.', artifacts: ['uml_model', 'spec_digest'] },
@@ -140,13 +155,15 @@ export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContra
       ux_post_tidy: { purpose: 'Feed back overlap, touch-height, and label-length fixes into the layout blueprint.', artifacts: ['ux_tidy'] },
       data_synthesize: { purpose: 'Expose readouts/status badges for persisted 6NF datum/factum/qualia keys.', artifacts: ['atoms_6nf'] },
       visual_verify: { purpose: 'Re-plan margins, density, and safe bezel insets from /dev/fb1 visual defects.', artifacts: ['visual_report'] },
+      multimedia_architect: { purpose: 'Reserve MIPI-DSI preview, camera viewfinder, and codec status zones on high-res panels.', artifacts: ['media_pipeline'] },
+      edge_compute_architect: { purpose: 'Allocate multi-core EPOC slot, PSRAM arena, and PIE telemetry panes on Full Qt<T>.', artifacts: ['edge_compute_plan', 'epoc_planet_plan'] },
     }),
   },
   ui_synthesize: {
     id: 'ui_synthesize',
     title: 'UI & Sensors Engineer',
-    goal: 'Emit non-overlapping Qt<T> widgets (including full 3×3 grids) with valid CQNL native partIds.',
-    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report'],
+    goal: 'Emit non-overlapping Qt<T> widgets (including Full Qt<T> multi-pane views on P4) with valid CQNL native partIds.',
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report', 'media_pipeline', 'edge_compute_plan'],
     produces: ['widgets'],
     interfaces: buildPeerMap('ui_synthesize', {
       uml_draft: { purpose: 'Bind UI inputs, outputs, and indicators to UML class attributes & stories.', artifacts: ['uml_model', 'spec_digest'] },
@@ -156,13 +173,15 @@ export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContra
       ux_post_tidy: { purpose: 'Apply UX tidy findings (overlap, touch size, labels, unwired IDs) in next UI pass.', artifacts: ['ux_tidy'] },
       data_synthesize: { purpose: 'Provide readout/display widgets for key 6NF entity attributes.', artifacts: ['atoms_6nf'] },
       visual_verify: { purpose: 'Repair clipped, overlapping, or unreadable controls reported on /dev/fb1.', artifacts: ['visual_report', 'fb_frame'] },
+      multimedia_architect: { purpose: 'Instantiate QFramebufferView / camera / codec controls sized for MIPI-DSI resolution.', artifacts: ['media_pipeline'] },
+      edge_compute_architect: { purpose: 'Expose telemetry views for HP0/HP1/LP0 load, PSRAM arenas, and C6 link status.', artifacts: ['edge_compute_plan', 'epoc_planet_plan'] },
     }),
   },
   logic_synthesize: {
     id: 'logic_synthesize',
     title: 'Lisp & Handlers Engineer',
     goal: 'Compile pure-integer CQNL Lisp loop and reactive event handlers matching widgets and invariants.',
-    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report'],
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report', 'media_pipeline', 'edge_compute_plan', 'epoc_planet_plan'],
     produces: ['lisp_loop', 'handlers'],
     interfaces: buildPeerMap('logic_synthesize', {
       uml_draft: { purpose: 'Translate UML operations, guards, and state transitions into Lisp & handlers.', artifacts: ['uml_model', 'spec_digest'] },
@@ -172,13 +191,15 @@ export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContra
       ux_post_tidy: { purpose: 'Wire any unwired interactive widgets and fix dangling handler references.', artifacts: ['ux_tidy'] },
       data_synthesize: { purpose: 'Persist and emit factum/datum transitions matching 6NF tuple keys.', artifacts: ['atoms_6nf'] },
       visual_verify: { purpose: 'Adjust emitted display values/labels when /dev/fb1 flags empty or overflowing text.', artifacts: ['visual_report'] },
+      multimedia_architect: { purpose: 'Wire capture/record/snapshot triggers to ISP/H.264/JPEG pipeline commands.', artifacts: ['media_pipeline'] },
+      edge_compute_architect: { purpose: 'Emit deterministic Q16.16 rules respecting EPOC core affinity and quorum votes.', artifacts: ['edge_compute_plan', 'epoc_planet_plan'] },
     }),
   },
   ux_post_tidy: {
     id: 'ux_post_tidy',
     title: 'UX Post-Tidy Auditor',
     goal: 'Polish bounds, overlaps, grid snapping, touch sizes, labels, accents, and audit handler wiring.',
-    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'atoms_6nf', 'visual_report'],
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'atoms_6nf', 'visual_report', 'media_pipeline', 'edge_compute_plan'],
     produces: ['widgets', 'ux_tidy'],
     interfaces: buildPeerMap('ux_post_tidy', {
       uml_draft: { purpose: 'Keep polished labels faithful to domain terms and humanist qualia intent.', artifacts: ['uml_model', 'spec_digest'] },
@@ -188,13 +209,15 @@ export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContra
       logic_synthesize: { purpose: 'Cross-check handlers against widget IDs to flag dangling or unwired controls.', artifacts: ['handlers', 'lisp_loop'] },
       data_synthesize: { purpose: 'Verify displayed value labels remain concise for stored 6NF fields.', artifacts: ['atoms_6nf'] },
       visual_verify: { purpose: 'Prioritize /dev/fb1 clipping, contrast, and crowding issues during final tidy.', artifacts: ['visual_report', 'fb_frame'] },
+      multimedia_architect: { purpose: 'Keep video/camera viewport aspect ratio intact while snapping overlay controls.', artifacts: ['media_pipeline'] },
+      edge_compute_architect: { purpose: 'Keep multi-pane EPOC / PIE telemetry cards balanced on wide MIPI-DSI screens.', artifacts: ['edge_compute_plan'] },
     }),
   },
   data_synthesize: {
     id: 'data_synthesize',
     title: '6NF Data Architect',
     goal: 'Emit irreducible 6NF atomic tuples capturing datum inputs, factum state/rules, and qualia prefs.',
-    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report'],
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report', 'media_pipeline', 'edge_compute_plan', 'epoc_planet_plan'],
     produces: ['atoms_6nf'],
     interfaces: buildPeerMap('data_synthesize', {
       uml_draft: { purpose: 'Normalize UML class attributes and stories into irreducible 1-fact tuples.', artifacts: ['uml_model', 'spec_digest'] },
@@ -204,13 +227,15 @@ export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContra
       logic_synthesize: { purpose: 'Match db_put entity/attr names written by handlers and Lisp loops.', artifacts: ['handlers', 'lisp_loop'] },
       ux_post_tidy: { purpose: 'Persist UX health metadata and omit dangling widget attributes.', artifacts: ['ux_tidy'] },
       visual_verify: { purpose: 'Record final /dev/fb1 verdict metadata if relevant to app telemetry.', artifacts: ['visual_report'] },
+      multimedia_architect: { purpose: 'Normalize codec settings, resolution, and SDMMC clip metadata as 6NF atoms.', artifacts: ['media_pipeline'] },
+      edge_compute_architect: { purpose: 'Store per-specialist PSRAM arena caps, core pins, and quorum seals in 6NF.', artifacts: ['edge_compute_plan', 'epoc_planet_plan'] },
     }),
   },
   visual_verify: {
     id: 'visual_verify',
     title: 'Visual /dev/fb Verifier',
     goal: 'Inspect rasterized /dev/fb1 framebuffer for clipping, overlap, legibility, missing grid/labels, and fixes.',
-    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'fb_frame'],
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'fb_frame', 'media_pipeline', 'edge_compute_plan'],
     produces: ['fb_frame', 'visual_report'],
     interfaces: buildPeerMap('visual_verify', {
       uml_draft: { purpose: 'Verify required domain elements (e.g. game board, status) appear on screen.', artifacts: ['uml_model', 'spec_digest'] },
@@ -220,6 +245,44 @@ export const SPECIALIST_CONTRACTS: Record<ConfigurableStageKey, SpecialistContra
       logic_synthesize: { purpose: 'Flag interactive handlers whose widgets appear blank, tiny, or clipped.', artifacts: ['handlers', 'lisp_loop'] },
       ux_post_tidy: { purpose: 'Confirm tidy pass resolved overlaps and verify residual visual defects.', artifacts: ['ux_tidy'] },
       data_synthesize: { purpose: 'Check that key telemetry/6NF fields fit without text overflow.', artifacts: ['atoms_6nf'] },
+      multimedia_architect: { purpose: 'Validate double-buffered PSRAM /dev/fb1 PPA 2D-DMA budget on MIPI-DSI panels.', artifacts: ['media_pipeline'] },
+      edge_compute_architect: { purpose: 'Confirm EPOC quorum / multi-core status panels stay crisp at target resolution.', artifacts: ['edge_compute_plan', 'epoc_planet_plan'] },
+    }),
+  },
+  multimedia_architect: {
+    id: 'multimedia_architect',
+    title: 'Multimedia Architect (ESP32-P4)',
+    goal: 'Plan MIPI-DSI/CSI, hardware ISP, PPA 2D-DMA double-buffered /dev/fb1, H.264/JPEG codecs, and I2S audio budgets.',
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report', 'edge_compute_plan', 'epoc_planet_plan'],
+    produces: ['media_pipeline'],
+    interfaces: buildPeerMap('multimedia_architect', {
+      uml_draft: { purpose: 'Translate camera/display/audio actors into deterministic hardware media graphs.', artifacts: ['uml_model', 'spec_digest'] },
+      uml_critique: { purpose: 'Enforce memory ceilings and fail-closed codec/drop-frame states.', artifacts: ['critique_notes'] },
+      ux_pre_layout: { purpose: 'Align MIPI-DSI panel timing, color format, and Full Qt<T> viewport zones.', artifacts: ['ux_plan'] },
+      ui_synthesize: { purpose: 'Size QFramebufferView, media sliders, and transport buttons for target DPI.', artifacts: ['widgets'] },
+      logic_synthesize: { purpose: 'Coordinate start/stop/snapshot Lisp commands with codec DMA state machine.', artifacts: ['lisp_loop', 'handlers'] },
+      ux_post_tidy: { purpose: 'Confirm overlay controls do not obscure live camera or video viewports.', artifacts: ['ux_tidy'] },
+      data_synthesize: { purpose: 'Persist frame rate, bitrate, and SDMMC capture ledger schemas in 6NF.', artifacts: ['atoms_6nf'] },
+      visual_verify: { purpose: 'Consume /dev/fb1 PSRAM double-buffer validation reports to tune layer counts.', artifacts: ['visual_report', 'fb_frame'] },
+      edge_compute_architect: { purpose: 'Share PSRAM arena totals and HP0/HP1 DMA bandwidth budget with compute planner.', artifacts: ['edge_compute_plan', 'epoc_planet_plan'] },
+    }),
+  },
+  edge_compute_architect: {
+    id: 'edge_compute_architect',
+    title: 'Edge-Compute & EPOC Architect',
+    goal: 'Partition ESP32-P4 workloads across HP0/HP1/LP0 cores, up to 8 EPOC slots, PIE SIMD ×8, PSRAM arenas, and C6 SDIO.',
+    accepts: ['idea', 'board_config', 'uml_model', 'spec_digest', 'critique_notes', 'ux_plan', 'widgets', 'lisp_loop', 'handlers', 'ux_tidy', 'atoms_6nf', 'visual_report', 'media_pipeline'],
+    produces: ['edge_compute_plan', 'epoc_planet_plan'],
+    interfaces: buildPeerMap('edge_compute_architect', {
+      uml_draft: { purpose: 'Map concurrent domain actors onto isolated EPOC ebbe_specialist slots.', artifacts: ['uml_model', 'spec_digest'] },
+      uml_critique: { purpose: 'Verify quorum policy, LP0 watchdog supervision, and 44:16:4 isolation.', artifacts: ['critique_notes'] },
+      ux_pre_layout: { purpose: 'Expose slot health, core affinity, and PSRAM arena usage in layout plan.', artifacts: ['ux_plan'] },
+      ui_synthesize: { purpose: 'Bind Full Qt<T> telemetry gauges/tables to live EPOC specialist states.', artifacts: ['widgets'] },
+      logic_synthesize: { purpose: 'Assign deterministic Q16.16 Lisp tasks to HP0, HP1, or LP0 cores.', artifacts: ['lisp_loop', 'handlers'] },
+      ux_post_tidy: { purpose: 'Flag unwired fault/heal/quorum controls during concurrency audit.', artifacts: ['ux_tidy'] },
+      data_synthesize: { purpose: 'Align 6NF persistence specialist with immutable audit & SDMMC flushing.', artifacts: ['atoms_6nf'] },
+      visual_verify: { purpose: 'Keep rendered EPOC status dashboard legible across target display size.', artifacts: ['visual_report'] },
+      multimedia_architect: { purpose: 'Coordinate PSRAM partitioning between CSI/H.264/fb1 and PIE SIMD tensors.', artifacts: ['media_pipeline'] },
     }),
   },
 };
@@ -239,7 +302,7 @@ export function getPeerChannel(
   return SPECIALIST_CONTRACTS[to]?.interfaces[from];
 }
 
-/** Verifies every specialist defines a dedicated interface to all 7 peers. */
+/** Verifies every specialist defines a dedicated interface to all 9 peers. */
 export function validateFullSpecialistMesh(): { ok: boolean; missing: string[] } {
   const missing: string[] = [];
   for (const target of ALL_SPECIALISTS) {
@@ -289,6 +352,9 @@ export interface SpecialistBlackboard {
   atoms6nf: NormalizedAtom6nf[];
   fb1Summary?: string;
   visualReport?: VisualVerificationResult;
+  mediaPipelineSummary?: string;
+  edgeComputeSummary?: string;
+  epocPlanetSummary?: string;
   lastProducerByArtifact: Partial<Record<SpecialistArtifactKind, ConfigurableStageKey>>;
   handoffs: SpecialistHandoff[];
 }
@@ -400,9 +466,34 @@ function summarizeArtifactForPeer(
       return board.visualReport
         ? `Visual /dev/fb ${board.visualReport.verdict.toUpperCase()} (${board.visualReport.score}%): ${board.visualReport.issues.slice(0, 3).map((i) => `${i.severity}:${i.message}`).join(' | ') || 'clean'}${board.visualReport.fixes.length ? ` | fixes=${board.visualReport.fixes.length}` : ''}`
         : '';
+    case 'media_pipeline':
+      return board.mediaPipelineSummary || '';
+    case 'edge_compute_plan':
+      return board.edgeComputeSummary || '';
+    case 'epoc_planet_plan':
+      return board.epocPlanetSummary || '';
     default:
       return '';
   }
+}
+
+function buildTargetCapabilityLine(config: Esp32BoardConfig): string {
+  const chip = getEsp32Chip(config.chip);
+  const parts: string[] = [chip.short.toUpperCase(), config.profile];
+  const psramMb = getEffectivePsramMb(config);
+  const flashMb = getEffectiveFlashMb(config);
+  if (psramMb > 0) parts.push(`${psramMb}MB PSRAM`);
+  parts.push(`${flashMb}MB Flash`);
+  if (chip.hasMipiDsi) parts.push('MIPI-DSI');
+  if (chip.hasMipiCsi) parts.push('MIPI-CSI');
+  if (chip.hasIsp) parts.push('ISP');
+  if (chip.hasPpa2dDma) parts.push('PPA 2D-DMA');
+  if (chip.hasH264Codec || chip.hasJpegCodec) parts.push('H.264/JPEG');
+  if (chip.hasPieSimd) parts.push(`PIE SIMD×${chip.simdLanes}`);
+  if (isFullQtUnlocked(config)) parts.push('Full Qt<T>');
+  if (chip.id === 'esp32_p4') parts.push('8-slot EPOC Planet');
+  if (config.companionC6 && !chip.hasWifi) parts.push('C6 companion SDIO');
+  return parts.join(' · ');
 }
 
 /**
@@ -441,7 +532,7 @@ export function composePeerContext(
   const promptBlockLines = [
     `SPECIALIST ROLE: ${contract.title} (${contract.id})`,
     `GOAL: ${contract.goal}`,
-    `TARGET: ${board.config.chip ?? 'esp32_s3'} · ${board.config.profile}`,
+    `TARGET: ${buildTargetCapabilityLine(board.config)}`,
   ];
   if (activePeers.length > 0) {
     promptBlockLines.push('PEER HANDOFFS:');

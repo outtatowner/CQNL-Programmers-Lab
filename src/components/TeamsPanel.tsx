@@ -63,6 +63,8 @@ const STAGE_STEP_LABELS: Record<keyof StageRecursionConfig, { label: string; hin
   ux_post_tidy: { label: 'UX Post Tidy', hint: 'Reflow & audit' },
   data_synthesize: { label: '6NF Data', hint: 'Atomic tuples' },
   visual_verify: { label: 'Visual Verify', hint: '/dev/fb LLM pass' },
+  multimedia_architect: { label: 'Multimedia (P4)', hint: 'DSI/CSI/ISP/H.264' },
+  edge_compute_architect: { label: 'Edge Compute', hint: 'HP0/HP1/LP0 & EPOC' },
 };
 
 const VISION_SUGGESTIONS = ['qwen2.5vl:7b', 'llava:7b', 'gemma3:12b'];

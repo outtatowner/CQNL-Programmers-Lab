@@ -1,5 +1,14 @@
-import { AlertTriangle, ChevronLeft, ChevronRight, Cpu, Monitor, Terminal } from 'lucide-react';
-import { getEsp32Chip, getEsp32Profile, type Esp32BoardConfig, type PinIssue } from '../engine/esp32s3';
+import { AlertTriangle, ChevronLeft, ChevronRight, Cpu, Monitor, Radio, Terminal } from 'lucide-react';
+import {
+  ESP32_P4_PERIPHERAL_BUSES,
+  getEffectiveFlashMb,
+  getEffectivePsramMb,
+  getEsp32Chip,
+  getEsp32Profile,
+  isFullQtUnlocked,
+  type Esp32BoardConfig,
+  type PinIssue,
+} from '../engine/esp32s3';
 import type { BusPinIssue } from '../engine/esp32_bus_validator';
 import type { ActiveWireId, DataTraceFrame } from '../engine/esp32_ide';
 
@@ -738,6 +747,36 @@ export function Esp32PinoutTracer({
           </table>
         </div>
       </div>
+
+      {chip.id === 'esp32_p4' && (
+        <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-3 text-[11px] dark:border-sky-500/30 dark:bg-sky-950/20">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-sky-900 dark:text-sky-200">
+              <Radio className="h-3.5 w-3.5 shrink-0" />
+              <span>ESP32-P4 High-Bandwidth Bus Map · HP0 + HP1 + LP0</span>
+            </div>
+            <span className="font-mono text-[10px] text-sky-800 tabular-nums dark:text-sky-300">
+              {getEffectivePsramMb(config)} MB PSRAM · {getEffectiveFlashMb(config)} MB Flash ·{' '}
+              {isFullQtUnlocked(config) ? 'Full Qt<T> UNLOCKED' : 'Standard Qt<T>'} ·{' '}
+              {config.companionC6 ? 'C6 Hosted SDIO ON' : 'No onboard Wi-Fi/BLE'}
+            </span>
+          </div>
+          <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+            {ESP32_P4_PERIPHERAL_BUSES.map((row) => (
+              <div
+                key={row.bus}
+                className="rounded border border-sky-200/70 bg-white/80 px-2.5 py-1.5 dark:border-sky-800/60 dark:bg-[#0B0F17]"
+              >
+                <div className="font-mono text-[10.5px] font-bold text-slate-900 dark:text-slate-100">
+                  {row.bus}
+                </div>
+                <div className="font-mono text-[10px] text-sky-700 dark:text-sky-300">{row.pins}</div>
+                <div className="text-[10px] text-slate-600 dark:text-slate-400">{row.notes}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {busIssues.length > 0 && (
         <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-[11px] dark:border-amber-500/30 dark:bg-amber-950/25">

@@ -1,4 +1,11 @@
-import { getEsp32Profile, type Esp32BoardConfig } from './esp32s3';
+import {
+  getEffectivePsramMb,
+  getEsp32Chip,
+  getEsp32Profile,
+  isEsp32P4,
+  isFullQtUnlocked,
+  type Esp32BoardConfig,
+} from './esp32s3';
 import { crc32 } from './esp32_ide';
 import { compileLispToAsm } from './lisp';
 import { assemble, createInitialVMState, runVM } from './vm';
@@ -27,6 +34,10 @@ export interface Fb1FrameData {
   epoch: number;
   packetHexRows: string[];
   quadQ16?: QuadQ16SummaryMeta;
+  /** Framebuffer memory residency (`sram` vs `psram_double` on ESP32-P4 MIPI-DSI). */
+  bufferLocation?: 'sram' | 'psram_double';
+  usesPpa2dDma?: boolean;
+  fullQtMode?: boolean;
 }
 
 export type QtButtonIntent =
@@ -65,17 +76,29 @@ export function buildFb1FrameData(
   epoch: number,
   quadOpts?: { packing?: QuadPixelPackingMode; format?: QuadPixelColorFormat }
 ): Fb1FrameData {
+  const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
   const width = meta.hasScreen ? meta.width : 240;
   const height = meta.hasScreen ? meta.height : 240;
   const bpp = meta.hasScreen ? meta.bpp : 16;
+  const psramMb = getEffectivePsramMb(config);
+  const isMipiDsi = meta.interface === 'mipi_dsi';
+  const usesPsramDouble =
+    meta.hasScreen &&
+    bpp > 1 &&
+    psramMb >= 8 &&
+    (isMipiDsi || (!config.stripDma && isEsp32P4(config)));
+  const usesPpa2dDma = Boolean(chip.hasPpa2dDma && usesPsramDouble);
+  const fullQtMode = isFullQtUnlocked(config);
 
   const bufferBytes = meta.hasScreen
     ? bpp === 1
       ? Math.ceil((width * height) / 8)
-      : config.stripDma
-        ? width * 16 * 2
-        : width * height * 2
+      : usesPsramDouble
+        ? width * height * 2 * 2
+        : config.stripDma
+          ? width * 16 * 2
+          : width * height * 2
     : 0;
 
   const layout = resolveStaticLayout(widgets, width, height);
@@ -160,6 +183,9 @@ export function buildFb1FrameData(
       negativeWordCount,
       quadHexRows: formatQuadPacketHexRows(quadWords, 8),
     },
+    bufferLocation: usesPsramDouble ? 'psram_double' : 'sram',
+    usesPpa2dDma,
+    fullQtMode,
   };
 }
 
@@ -254,12 +280,20 @@ export function validateFramebufferSurface(
   widgets: ReadonlyArray<QtCanvasWidget>,
   fb1Frame: Fb1FrameData
 ): FbValidationReport {
+  const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
   const screenWidth = meta.hasScreen ? meta.width : 240;
   const screenHeight = meta.hasScreen ? meta.height : 240;
   const bpp = meta.hasScreen ? meta.bpp : 16;
   const isCircular = config.profile === 'gc9a01_240' || config.profile === 'sh8601_466';
-  const sramLimitBytes = config.stripDma ? 64 * 1024 : 320 * 1024;
+  const isPsramDouble = fb1Frame.bufferLocation === 'psram_double';
+  const psramBytes = getEffectivePsramMb(config) * 1024 * 1024;
+  const sramLimitBytes = isPsramDouble
+    ? Math.max(8 * 1024 * 1024, Math.floor(psramBytes * 0.5))
+    : config.stripDma
+      ? 64 * 1024
+      : 320 * 1024;
+  const usesPpa = Boolean(chip.hasPpa2dDma && isPsramDouble);
   const layout = resolveStaticLayout(widgets, screenWidth, screenHeight);
   const checks: FbValidationCheck[] = [];
 
@@ -364,15 +398,27 @@ export function validateFramebufferSurface(
     checks.push({
       id: 'sram_budget',
       severity: 'warn',
-      title: 'High framebuffer SRAM footprint',
-      detail: `${(fb1Frame.bufferBytes / 1024).toFixed(1)} KB exceeds ${(sramLimitBytes / 1024).toFixed(0)} KB target budget. Enable strip DMA.`,
+      title: isPsramDouble ? 'High framebuffer PSRAM footprint' : 'High framebuffer SRAM footprint',
+      detail: `${(fb1Frame.bufferBytes / 1024).toFixed(1)} KB exceeds ${(sramLimitBytes / 1024).toFixed(0)} KB target budget.${isPsramDouble ? ' Upgrade PSRAM or lower resolution.' : ' Enable strip DMA.'}`,
     });
   } else {
     checks.push({
       id: 'sram_ok',
       severity: 'ok',
-      title: 'DMA framebuffer fits SRAM budget',
-      detail: `${(fb1Frame.bufferBytes / 1024).toFixed(1)} KB · ${config.stripDma ? '16-row strip DMA' : 'full-frame buffer'} · ${bpp} bpp.`,
+      title: isPsramDouble
+        ? usesPpa
+          ? 'Double-buffered PSRAM framebuffer (PPA 2D-DMA)'
+          : 'Double-buffered PSRAM framebuffer'
+        : 'DMA framebuffer fits SRAM budget',
+      detail: `${(fb1Frame.bufferBytes / 1024).toFixed(1)} KB · ${
+        isPsramDouble
+          ? usesPpa
+            ? 'PPA 2D-DMA (Double-Buffered PSRAM)'
+            : 'Double-Buffered PSRAM'
+          : config.stripDma
+            ? '16-row strip DMA'
+            : 'full-frame buffer'
+      } · ${bpp} bpp.`,
     });
   }
 
@@ -397,7 +443,13 @@ export function validateFramebufferSurface(
     bpp,
     fb1Bytes: fb1Frame.bufferBytes,
     sramLimitBytes,
-    dmaMode: config.stripDma ? 'Strip DMA (16 rows)' : 'Full Frame',
+    dmaMode: isPsramDouble
+      ? usesPpa
+        ? 'PPA 2D-DMA (Double-Buffered PSRAM)'
+        : 'Double-Buffered PSRAM'
+      : config.stripDma
+        ? 'Strip DMA (16 rows)'
+        : 'Full Frame',
     checks,
   };
 }

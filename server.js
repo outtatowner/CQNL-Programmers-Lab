@@ -1504,9 +1504,17 @@ var ESP32_CHIP_VARIANTS = [
     hasBle: false,
     hasThread: false,
     hasEthernet: true,
+    logicalCores: 3,
+    hasMipiCsi: true,
+    hasIsp: true,
+    hasPpa2dDma: true,
+    hasH264Codec: true,
+    hasJpegCodec: true,
+    hasPieSimd: true,
+    hasSdmmc: true,
     platformioBoard: "esp32-p4-function-ev",
     defaultPins: { mosi: 11, sclk: 12, cs: 10, dc: 9, rst: 8, bl: 7, led: 40 },
-    summary: "400 MHz dual-core HP RISC-V HMI MCU with PIE SIMD, MIPI DSI/CSI, USB HS & Ethernet."
+    summary: "400 MHz dual-core HP RISC-V + LP core HMI MCU with 32 MB PSRAM/Flash, PIE SIMD, MIPI DSI/CSI, ISP, PPA 2D-DMA, H.264/JPEG, USB HS & Ethernet (no integrated radio; optional ESP32-C6 SDIO companion)."
   },
   {
     id: "esp32_auto",
@@ -5473,6 +5481,14 @@ var CQNL_STAGE_META = {
     label: "Visual Verify",
     summary: "/dev/fb1 framebuffer bounds, bezel safe-circle, font & overlap check"
   },
+  multimedia_architect: {
+    label: "Multimedia Architect (P4)",
+    summary: "ESP32-P4 MIPI-DSI/CSI, ISP, PPA 2D-DMA double-buffered /dev/fb1, H.264/JPEG & I2S audio plan"
+  },
+  edge_compute_architect: {
+    label: "Edge-Compute & EPOC (P4)",
+    summary: "ESP32-P4 HP0/HP1/LP0 core split, 8-slot EPOC 44:16:4 bus, PIE SIMD & C6 SDIO companion plan"
+  },
   spec_review: {
     label: "Spec Review & CQNL Rewrite",
     summary: "Review existing Specification Document and rewrite human query into a specialist CQNL query"
@@ -5591,6 +5607,8 @@ var CQNL_STAGE_SECTIONS = {
   ux_post_tidy: ["CORE", "QT_UI", "UX_DESIGN", "REACT_FSM", "DUAL_FB", "COMPONENTS_KB"],
   data_synthesize: ["CORE", "DATA_6NF"],
   visual_verify: ["CORE", "QT_UI", "DUAL_FB", "COMPONENTS_KB"],
+  multimedia_architect: ["CORE", "QT_UI", "HW_PINS", "DUAL_FB", "COMPONENTS_KB"],
+  edge_compute_architect: ["CORE", "VM_LISP", "HW_PINS", "QUORUM", "DATA_6NF"],
   spec_review: ["CORE", "UML_R5RS", "QT_UI", "VM_LISP", "DATA_6NF", "QUORUM", "COMPONENTS_KB"]
 };
 function sanitizeCustomContextBlock(raw) {

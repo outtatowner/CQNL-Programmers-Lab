@@ -47,7 +47,11 @@ export type Esp32DisplayProfile =
   | 'sh8601_466'
   | 'epd_213'
   | 'epd_290'
-  | 'epd_420';
+  | 'epd_420'
+  | 'mipi_dsi_800x480'
+  | 'mipi_dsi_1024x600'
+  | 'mipi_dsi_1280x800'
+  | 'mipi_dsi_1080p';
 
 export interface Esp32Pins {
   mosi: number;
@@ -96,6 +100,15 @@ export interface Esp32ChipMeta {
   hasBle: boolean;
   hasThread: boolean;
   hasEthernet: boolean;
+  /** Optional ESP32-P4 / high-bandwidth multimedia & AI flags. */
+  logicalCores?: 1 | 2 | 3;
+  hasMipiCsi?: boolean;
+  hasIsp?: boolean;
+  hasPpa2dDma?: boolean;
+  hasH264Codec?: boolean;
+  hasJpegCodec?: boolean;
+  hasPieSimd?: boolean;
+  hasSdmmc?: boolean;
   platformioBoard: string;
   defaultPins: Esp32Pins;
   summary: string;
@@ -136,6 +149,14 @@ export interface Esp32BoardConfig {
   spiMhz: 20 | 40 | 80;
   serialBaud: 115200 | 921600;
   pins: Esp32Pins;
+  /** Optional configurable external PSRAM size in MB (up to 32 MB on ESP32-P4). */
+  psramMb?: 0 | 8 | 16 | 32;
+  /** Optional configurable Flash size in MB (up to 32 MB on ESP32-P4). */
+  flashMb?: 4 | 8 | 16 | 32;
+  /** Optional ESP32-C6 hosted wireless companion link via SDIO/SPI (used on ESP32-P4). */
+  companionC6?: boolean;
+  /** Explicitly toggle Full Qt<T> multi-pane / high-res desktop-class widget mode (auto-unlocked on P4). */
+  fullQtMode?: boolean;
 }
 
 export interface Esp32ProfileMeta {
@@ -148,8 +169,33 @@ export interface Esp32ProfileMeta {
   driver: string;
   hasScreen: boolean;
   shape: 'rect' | 'round';
+  interface?: 'spi' | 'i2c' | 'mipi_dsi' | 'usb_cdc';
   summary: string;
 }
+
+export const ESP32_P4_COMPANION_C6_SDIO_PINS = {
+  clk: 18,
+  cmd: 19,
+  d0: 14,
+  d1: 15,
+  d2: 16,
+  d3: 17,
+  reset: 54,
+} as const;
+
+export const ESP32_P4_PERIPHERAL_BUSES: ReadonlyArray<{
+  bus: string;
+  pins: string;
+  notes: string;
+}> = [
+  { bus: 'MIPI-DSI (2-lane)', pins: 'Dedicated DSI PHY', notes: '800×480 / 1024×600 / 1280×800 / 1080p + PPA 2D-DMA' },
+  { bus: 'MIPI-CSI (2-lane)', pins: 'Dedicated CSI PHY', notes: 'Camera input → hardware ISP → H.264 / JPEG' },
+  { bus: 'SDMMC (4-bit)', pins: 'GPIO39–44', notes: 'SD card / eMMC high-speed storage' },
+  { bus: 'USB 2.0 HS OTG', pins: 'Dedicated HS PHY / GPIO22–23', notes: '480 Mbps host/device & CDC REPL' },
+  { bus: 'RMII Ethernet', pins: 'GPIO49–53 / MDC / MDIO', notes: '10/100 Mbps wired MAC (no onboard radio)' },
+  { bus: 'I2C0 / I2S Audio', pins: 'GPIO7–8 (I2C) · GPIO9–13 (I2S)', notes: 'Touch controller, sensors & audio DSP' },
+  { bus: 'ESP32-C6 Hosted SDIO', pins: 'CLK18 · CMD19 · D0–D3 14–17 · RST54', notes: 'Optional Wi-Fi 6 / BLE 5.3 / Thread companion' },
+];
 
 export const ESP32_INTERNAL_SRAM_BYTES = 512 * 1024;
 export const ESP32_CQNL_CORE_BYTES = 4096 + 256 * 16 + WAVE_N * 4 * 3 + 24576; // continuum ctx + self[256] + waves + FreeRTOS/stack reserve
@@ -481,9 +527,17 @@ export const ESP32_CHIP_VARIANTS: ReadonlyArray<Esp32ChipMeta> = [
     hasBle: false,
     hasThread: false,
     hasEthernet: true,
+    logicalCores: 3,
+    hasMipiCsi: true,
+    hasIsp: true,
+    hasPpa2dDma: true,
+    hasH264Codec: true,
+    hasJpegCodec: true,
+    hasPieSimd: true,
+    hasSdmmc: true,
     platformioBoard: 'esp32-p4-function-ev',
     defaultPins: { mosi: 11, sclk: 12, cs: 10, dc: 9, rst: 8, bl: 7, led: 40 },
-    summary: '400 MHz dual-core HP RISC-V HMI MCU with PIE SIMD, MIPI DSI/CSI, USB HS & Ethernet.',
+    summary: '400 MHz dual-core HP RISC-V + LP core HMI MCU with 32 MB PSRAM/Flash, PIE SIMD, MIPI DSI/CSI, ISP, PPA 2D-DMA, H.264/JPEG, USB HS & Ethernet (no integrated radio; optional ESP32-C6 SDIO companion).',
   },
   {
     id: 'esp32_auto',
@@ -711,7 +765,60 @@ export const ESP32_PROFILES: ReadonlyArray<Esp32ProfileMeta> = [
     driver: 'GXEPD2_420',
     hasScreen: true,
     shape: 'rect',
+    interface: 'spi',
     summary: 'Large 400×300 e-Ink dashboard panel (15 KB monochrome buffer).',
+  },
+  {
+    id: 'mipi_dsi_800x480',
+    label: 'MIPI-DSI · 800×480 WVGA',
+    short: 'DSI 800',
+    width: 800,
+    height: 480,
+    bpp: 16,
+    driver: 'MIPI_DSI_800x480',
+    hasScreen: true,
+    shape: 'rect',
+    interface: 'mipi_dsi',
+    summary: 'ESP32-P4 2-lane MIPI-DSI 800×480 RGB565 (750 KB/frame · double-buffered in PSRAM via PPA 2D-DMA).',
+  },
+  {
+    id: 'mipi_dsi_1024x600',
+    label: 'MIPI-DSI · 1024×600 WSVGA',
+    short: 'DSI 1024',
+    width: 1024,
+    height: 600,
+    bpp: 16,
+    driver: 'MIPI_DSI_1024x600',
+    hasScreen: true,
+    shape: 'rect',
+    interface: 'mipi_dsi',
+    summary: 'ESP32-P4 2-lane MIPI-DSI 1024×600 HMI panel (1.17 MB/frame · Full Qt<T> multi-pane ready).',
+  },
+  {
+    id: 'mipi_dsi_1280x800',
+    label: 'MIPI-DSI · 1280×800 WXGA',
+    short: 'DSI 1280',
+    width: 1280,
+    height: 800,
+    bpp: 16,
+    driver: 'MIPI_DSI_1280x800',
+    hasScreen: true,
+    shape: 'rect',
+    interface: 'mipi_dsi',
+    summary: 'ESP32-P4 2-lane MIPI-DSI 1280×800 tablet panel (1.95 MB/frame · PSRAM double-buffered).',
+  },
+  {
+    id: 'mipi_dsi_1080p',
+    label: 'MIPI-DSI · 1920×1080 FHD',
+    short: 'DSI 1080p',
+    width: 1920,
+    height: 1080,
+    bpp: 16,
+    driver: 'MIPI_DSI_1080P',
+    hasScreen: true,
+    shape: 'rect',
+    interface: 'mipi_dsi',
+    summary: 'ESP32-P4 1080p MIPI-DSI / H.264 showcase panel (3.96 MB/frame · requires 16–32 MB PSRAM).',
   },
 ];
 
@@ -747,15 +854,57 @@ export function getEsp32Chip(variant?: Esp32ChipVariantId): Esp32ChipMeta {
   );
 }
 
+export function isEsp32P4(config?: Pick<Esp32BoardConfig, 'chip'> | null): boolean {
+  return (config?.chip ?? 'esp32_s3') === 'esp32_p4';
+}
+
+export function getEffectivePsramMb(config: Esp32BoardConfig): number {
+  const chip = getEsp32Chip(config.chip);
+  if (chip.psramMaxMb <= 0) return 0;
+  if (config.psramMb !== undefined) {
+    return Math.min(chip.psramMaxMb, Math.max(0, config.psramMb));
+  }
+  return config.psramOctal ? chip.psramMaxMb : Math.min(chip.psramMaxMb, 8);
+}
+
+export function getEffectiveFlashMb(config: Esp32BoardConfig): number {
+  const chip = getEsp32Chip(config.chip);
+  if (config.flashMb !== undefined) {
+    return Math.min(chip.flashMaxMb, Math.max(4, config.flashMb));
+  }
+  return chip.id === 'esp32_p4' ? 32 : Math.min(chip.flashMaxMb, 16);
+}
+
+/**
+ * Full Qt<T> (multi-pane containers, data views, graphics scene, PSRAM double-buffered
+ * /dev/fb1 with PPA 2D-DMA) unlocks automatically on ESP32-P4 with >=16 MB PSRAM, or
+ * when explicitly enabled on a capable board.
+ */
+export function isFullQtUnlocked(config?: Esp32BoardConfig | null): boolean {
+  if (!config) return false;
+  if (config.fullQtMode !== undefined) return config.fullQtMode;
+  return isEsp32P4(config) && getEffectivePsramMb(config) >= 16;
+}
+
 export function applyChipDefaultPins(
   config: Esp32BoardConfig,
   nextChip: Esp32ChipVariantId
 ): Esp32BoardConfig {
   const chip = getEsp32Chip(nextChip);
+  const isP4 = chip.id === 'esp32_p4';
+  const nextPsramMb: Esp32BoardConfig['psramMb'] =
+    chip.psramMaxMb >= 32 ? 32 : chip.psramMaxMb >= 16 ? 16 : chip.psramMaxMb >= 8 ? 8 : 0;
+  const nextFlashMb: Esp32BoardConfig['flashMb'] =
+    chip.flashMaxMb >= 32 ? 32 : chip.flashMaxMb >= 16 ? 16 : chip.flashMaxMb >= 8 ? 8 : 4;
   return {
     ...config,
     chip: chip.id,
-    psramOctal: chip.psramMaxMb > 0 && chip.octalPsramPins.length > 0 ? config.psramOctal : false,
+    psramOctal: chip.psramMaxMb > 0 && chip.octalPsramPins.length > 0 ? (isP4 ? true : config.psramOctal) : false,
+    psramMb: nextPsramMb,
+    flashMb: nextFlashMb,
+    companionC6: isP4 ? (config.companionC6 ?? false) : false,
+    fullQtMode: isP4 ? true : false,
+    stripDma: isP4 ? false : config.stripDma,
     spiMhz: config.spiMhz > chip.maxSpiMhz ? chip.maxSpiMhz : config.spiMhz,
     pins: { ...chip.defaultPins },
   };
@@ -773,21 +922,25 @@ export function computeTargetMaxCapability(config: Esp32BoardConfig): TargetMaxC
     : 0;
   const usableSramBytes = Math.max(64 * 1024, Math.floor(chip.sramBytes * 0.72));
   const hasBigPsram = chip.psramMaxMb >= 8;
+  const hasMegaPsram = chip.psramMaxMb >= 16;
+  const isMipi = meta.interface === 'mipi_dsi';
   const recommendedBufferMode: TargetMaxCapability['recommendedBufferMode'] = !meta.hasScreen
     ? 'headless_cdc'
     : meta.bpp === 1
       ? 'mono_full'
-      : hasBigPsram && fullFrameBytes <= 512 * 1024
+      : hasMegaPsram && (isMipi || fullFrameBytes <= 4 * 1024 * 1024)
         ? 'full_frame_psram'
-        : 'strip_dma_16';
+        : hasBigPsram && fullFrameBytes <= 512 * 1024
+          ? 'full_frame_psram'
+          : 'strip_dma_16';
 
-  const consCap = chip.sramBytes >= 512 * 1024 ? 128 : chip.sramBytes >= 384 * 1024 ? 96 : 64;
-  const organelleSlots = hasBigPsram ? 64 : chip.sramBytes >= 512 * 1024 ? 32 : 16;
+  const consCap = chip.sramBytes >= 768 * 1024 ? 256 : chip.sramBytes >= 512 * 1024 ? 128 : chip.sramBytes >= 384 * 1024 ? 96 : 64;
+  const organelleSlots = chip.psramMaxMb >= 32 ? 128 : hasBigPsram ? 64 : chip.sramBytes >= 512 * 1024 ? 32 : 16;
   const continuumPages = Math.max(
     4,
-    Math.min(hasBigPsram ? 64 : 16, Math.floor(usableSramBytes / (4096 * 6)))
+    Math.min(chip.psramMaxMb >= 32 ? 128 : hasBigPsram ? 64 : 16, Math.floor(usableSramBytes / (4096 * 4)))
   );
-  const holodbPages = hasBigPsram ? 256 : Math.max(8, Math.floor(chip.flashMaxMb * 8));
+  const holodbPages = chip.psramMaxMb >= 32 ? 512 : hasBigPsram ? 256 : Math.max(8, Math.floor(chip.flashMaxMb * 8));
   const estQ16Mops = Math.round(
     (chip.cores * chip.maxMhz * (chip.simdLanes > 1 ? 1.8 : 0.42)) * 10
   ) / 10;
@@ -797,6 +950,7 @@ export function computeTargetMaxCapability(config: Esp32BoardConfig): TargetMaxC
     chip.hasBle ? 'BLE 5' : null,
     chip.hasThread ? '802.15.4' : null,
     chip.hasEthernet ? 'ETH' : null,
+    !chip.hasWifi && config.companionC6 ? 'C6 Hosted SDIO (Wi-Fi 6/BLE/Thread)' : null,
   ]
     .filter(Boolean)
     .join(' · ') || 'No onboard radio';
@@ -807,11 +961,18 @@ export function computeTargetMaxCapability(config: Esp32BoardConfig): TargetMaxC
     `${chip.pwmChannels} PWM`,
     `SPI ${chip.maxSpiMhz} MHz`,
   ];
+  if (chip.logicalCores && chip.logicalCores > 2) peripherals.push(`${chip.logicalCores} Cores (HP0/HP1/LP0)`);
   if (chip.psramMaxMb > 0) peripherals.push(`PSRAM ≤${chip.psramMaxMb} MB`);
+  if (chip.flashMaxMb >= 32) peripherals.push(`Flash ≤${chip.flashMaxMb} MB`);
   if (chip.simdLanes > 1) peripherals.push(`PIE SIMD ×${chip.simdLanes}`);
-  if (chip.hasUsbOtg) peripherals.push('USB OTG');
+  if (chip.hasUsbOtg) peripherals.push(chip.id === 'esp32_p4' ? 'USB 2.0 HS OTG' : 'USB OTG');
   if (chip.hasLpCore) peripherals.push('LP/ULP Core');
-  if (chip.hasMipiDsi) peripherals.push('MIPI DSI/CSI');
+  if (chip.hasMipiDsi) peripherals.push('MIPI-DSI');
+  if (chip.hasMipiCsi) peripherals.push('MIPI-CSI + ISP');
+  if (chip.hasPpa2dDma) peripherals.push('PPA 2D-DMA');
+  if (chip.hasH264Codec || chip.hasJpegCodec) peripherals.push('H.264/JPEG');
+  if (chip.hasSdmmc) peripherals.push('SDMMC');
+  if (isFullQtUnlocked(config)) peripherals.push('Full Qt<T>');
 
   return {
     chipId: chip.id,
@@ -864,17 +1025,42 @@ export function validateEsp32Pins(config: Esp32BoardConfig): PinIssue[] {
   const meta = getEsp32Profile(config.profile);
   const issues: PinIssue[] = [];
 
-  const activeEntries: Array<[string, number]> = meta.hasScreen
-    ? [
-        ['MOSI', config.pins.mosi],
-        ['SCLK', config.pins.sclk],
-        ['CS', config.pins.cs],
-        ['DC', config.pins.dc],
-        ['RST', config.pins.rst],
-        ...(meta.id === 'ssd1306_128' ? [] : [['BL', config.pins.bl] as [string, number]]),
-        ['LED', config.pins.led],
-      ]
-    : [['LED', config.pins.led]];
+  const isMipiDsi = meta.interface === 'mipi_dsi';
+  if (isMipiDsi && !chip.hasMipiDsi) {
+    issues.push({
+      severity: 'error',
+      pinName: 'DSI',
+      gpio: -1,
+      message: `${meta.label} requires a MIPI-DSI PHY (supported on ESP32-P4).`,
+    });
+  }
+
+  const activeEntries: Array<[string, number]> =
+    meta.hasScreen && !isMipiDsi
+      ? [
+          ['MOSI', config.pins.mosi],
+          ['SCLK', config.pins.sclk],
+          ['CS', config.pins.cs],
+          ['DC', config.pins.dc],
+          ['RST', config.pins.rst],
+          ...(meta.id === 'ssd1306_128' ? [] : [['BL', config.pins.bl] as [string, number]]),
+          ['LED', config.pins.led],
+        ]
+      : [['LED', config.pins.led]];
+
+  if (config.companionC6 && chip.id === 'esp32_p4') {
+    const c6Reserved = new Set<number>(Object.values(ESP32_P4_COMPANION_C6_SDIO_PINS));
+    for (const [name, gpio] of activeEntries) {
+      if (c6Reserved.has(gpio)) {
+        issues.push({
+          severity: 'warning',
+          pinName: name,
+          gpio,
+          message: `${name} uses GPIO${gpio}, which is shared with the optional ESP32-C6 hosted SDIO companion link.`,
+        });
+      }
+    }
+  }
 
   const seen = new Map<number, string>();
 
@@ -943,6 +1129,16 @@ export interface Esp32MemoryBudget {
   sramPercent: number;
   usesStripDma: boolean;
   fitsComfortable: boolean;
+  /** External PSRAM & Flash telemetry (especially relevant for ESP32-P4 32MB/32MB). */
+  psramUsedBytes: number;
+  psramTotalBytes: number;
+  psramPercent: number;
+  flashUsedBytes: number;
+  flashTotalBytes: number;
+  flashPercent: number;
+  doubleBufferedPsram: boolean;
+  ppa2dDma: boolean;
+  fullQtUnlocked: boolean;
 }
 
 export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget {
@@ -951,12 +1147,27 @@ export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget
   const fullFrameBytes = meta.hasScreen
     ? Math.ceil((meta.width * meta.height * meta.bpp) / 8)
     : 0;
+  const isMipiDsi = meta.interface === 'mipi_dsi';
+  const psramTotalBytes = getEffectivePsramMb(config) * 1024 * 1024;
+  const flashTotalBytes = getEffectiveFlashMb(config) * 1024 * 1024;
+  const fullQtUnlocked = isFullQtUnlocked(config);
+  const doubleBufferedPsram =
+    meta.hasScreen &&
+    meta.bpp > 1 &&
+    psramTotalBytes >= 8 * 1024 * 1024 &&
+    (isMipiDsi || (!config.stripDma && chip.id === 'esp32_p4'));
+  const ppa2dDma = Boolean(chip.hasPpa2dDma && doubleBufferedPsram);
 
   let displayBufferBytes = 0;
   let usesStripDma = false;
+  let psramUsedBytes = 0;
 
   if (meta.hasScreen) {
-    if (meta.bpp === 1) {
+    if (doubleBufferedPsram) {
+      // Double-buffered RGB565 framebuffers live in PSRAM; only 16 KB line/command bounce stays in SRAM
+      psramUsedBytes += fullFrameBytes * 2;
+      displayBufferBytes = 16 * 1024;
+    } else if (meta.bpp === 1) {
       displayBufferBytes = fullFrameBytes; // 1 KB for 128x64 OLED
     } else if (config.stripDma) {
       usesStripDma = true;
@@ -966,8 +1177,24 @@ export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget
     }
   }
 
+  // Reserve deterministic PSRAM arenas for P4 multimedia/edge-AI when unlocked
+  if (chip.id === 'esp32_p4' && psramTotalBytes > 0) {
+    psramUsedBytes += fullQtUnlocked ? 1024 * 1024 : 256 * 1024; // Qt<T> surface & font cache
+    if (chip.hasMipiCsi && fullFrameBytes >= 800 * 480 * 2) {
+      psramUsedBytes += 2 * 1024 * 1024; // CSI/ISP + H.264/JPEG ring buffer
+    }
+  }
+
   const totalSramBytes = ESP32_CQNL_CORE_BYTES + displayBufferBytes;
   const sramPercent = Math.round((totalSramBytes / chip.sramBytes) * 100);
+  const psramPercent = psramTotalBytes > 0 ? Math.min(100, Math.round((psramUsedBytes / psramTotalBytes) * 100)) : 0;
+
+  // Deterministic static firmware/asset flash estimate
+  const flashUsedBytes =
+    (chip.id === 'esp32_p4' ? 1680 * 1024 : 920 * 1024) +
+    (fullQtUnlocked ? 420 * 1024 : 110 * 1024) +
+    (config.companionC6 ? 320 * 1024 : 0);
+  const flashPercent = flashTotalBytes > 0 ? Math.min(100, Math.round((flashUsedBytes / flashTotalBytes) * 100)) : 0;
 
   return {
     coreBytes: ESP32_CQNL_CORE_BYTES,
@@ -978,6 +1205,15 @@ export function estimateEsp32Budget(config: Esp32BoardConfig): Esp32MemoryBudget
     sramPercent,
     usesStripDma,
     fitsComfortable: sramPercent <= 45,
+    psramUsedBytes,
+    psramTotalBytes,
+    psramPercent,
+    flashUsedBytes,
+    flashTotalBytes,
+    flashPercent,
+    doubleBufferedPsram,
+    ppa2dDma,
+    fullQtUnlocked,
   };
 }
 
@@ -1191,14 +1427,35 @@ void loop() {
   delay(250);
 }`;
 
+  const effectivePsramMb = getEffectivePsramMb(config);
+  const effectiveFlashMb = getEffectiveFlashMb(config);
+  const fullQtUnlocked = isFullQtUnlocked(config);
+  const isMipiDsi = meta.interface === 'mipi_dsi';
+
   const memLine =
-    chip.id === 'esp32_s3'
-      ? config.psramOctal
-        ? 'board_build.arduino.memory_type = qio_opi\nboard_upload.flash_size = 16MB'
-        : 'board_build.arduino.memory_type = qio_qspi'
-      : `board_build.f_cpu = ${chip.maxMhz}000000L`;
+    chip.id === 'esp32_p4'
+      ? `board_build.f_cpu = ${chip.maxMhz}000000L\nboard_build.flash_size = ${effectiveFlashMb}MB\nboard_upload.flash_size = ${effectiveFlashMb}MB\nboard_build.psram_type = ${effectivePsramMb > 0 ? 'hex' : 'none'}`
+      : chip.id === 'esp32_s3'
+        ? config.psramOctal
+          ? 'board_build.arduino.memory_type = qio_opi\nboard_upload.flash_size = 16MB'
+          : 'board_build.arduino.memory_type = qio_qspi'
+        : `board_build.f_cpu = ${chip.maxMhz}000000L`;
 
   const usbFlag = chip.usbPins.length > 0 && chip.id !== 'esp32' ? '  -DARDUINO_USB_CDC_ON_BOOT=1\n' : '';
+  const p4Flags =
+    chip.id === 'esp32_p4'
+      ? [
+          '  -DCQNL_TARGET_ESP32_P4=1',
+          `  -DCQNL_PSRAM_MB=${effectivePsramMb}`,
+          `  -DCQNL_FLASH_MB=${effectiveFlashMb}`,
+          `  -DCQNL_FULL_QT_T=${fullQtUnlocked ? 1 : 0}`,
+          '  -DCQNL_EPOC_SLOTS=8',
+          `  -DCQNL_P4_PPA_2D_DMA=${chip.hasPpa2dDma ? 1 : 0}`,
+          `  -DCQNL_P4_MIPI_DSI=${isMipiDsi ? 1 : 0}`,
+          `  -DCQNL_P4_MIPI_CSI=${chip.hasMipiCsi ? 1 : 0}`,
+          `  -DCQNL_COMPANION_C6_SDIO=${config.companionC6 ? 1 : 0}`,
+        ].join('\n') + '\n'
+      : '';
 
   const platformioIni = `; PlatformIO project configuration for CQNL 1.0 on ${chip.label}
 [env:${chip.id}_cqnl]
@@ -1208,46 +1465,63 @@ framework = arduino
 monitor_speed = ${config.serialBaud}
 ${memLine}
 build_flags =
-${usbFlag}  -DCQNL_CHIP_VARIANT=\\"${chip.id}\\"
-  -DCQNL_HAS_SPI_DISPLAY=${hasScreenFlag}
+${usbFlag}${p4Flags}  -DCQNL_CHIP_VARIANT=\\"${chip.id}\\"
+  -DCQNL_HAS_SPI_DISPLAY=${hasScreenFlag && !isMipiDsi ? 1 : 0}
   -DCQNL_DISP_DRIVER=\\"${meta.driver}\\"
   -DCQNL_DISP_ROUND=${isRoundFlag}
   -DCQNL_STRIP_DMA=${config.stripDma ? 1 : 0}
   -DCQNL_SPI_MHZ=${config.spiMhz}
   -DCQNL_LED_GPIO=${config.pins.led}${
-    meta.hasScreen
+    meta.hasScreen && !isMipiDsi
       ? `\n  -DCQNL_SPI_MOSI=${config.pins.mosi}\n  -DCQNL_SPI_SCLK=${config.pins.sclk}\n  -DCQNL_SPI_CS=${config.pins.cs}\n  -DCQNL_SPI_DC=${config.pins.dc}\n  -DCQNL_SPI_RST=${config.pins.rst}\n  -DCQNL_SPI_BL=${config.pins.bl}`
       : ''
   }`;
 
-  const wiringTable = meta.hasScreen
+  const wiringTable = isMipiDsi
     ? [
-        `${chip.label} ↔ ${meta.label} Wiring Table`,
-        `--------------------------------------------------------`,
-        `Display Pin  | ${chip.short.padEnd(13)} | Notes`,
-        `-------------+---------------+--------------------------`,
-        `VCC          | 3V3           | Do NOT feed 5V to logic`,
-        `GND          | GND           | Common ground`,
-        `MOSI / SDA   | GPIO${String(config.pins.mosi).padEnd(9)} | SPI data out`,
-        `SCLK / SCK   | GPIO${String(config.pins.sclk).padEnd(9)} | ${config.spiMhz} MHz clock`,
-        `CS           | GPIO${String(config.pins.cs).padEnd(9)} | Active-low chip select`,
-        `DC / RS      | GPIO${String(config.pins.dc).padEnd(9)} | Data / Command`,
-        `RST          | GPIO${String(config.pins.rst).padEnd(9)} | Hardware reset`,
-        ...(meta.id === 'ssd1306_128'
-          ? []
-          : [`BL / LED     | GPIO${String(config.pins.bl).padEnd(9)} | Backlight control`]),
-        `Onboard LED  | GPIO${String(config.pins.led).padEnd(9)} | Epoch heartbeat`,
-        ``,
-        `Avoid: ${avoided.join(', ') || 'Check datasheet strapping pins'}.`,
+        `${chip.label} ↔ ${meta.label} MIPI-DSI Wiring Table`,
+        `----------------------------------------------------------------`,
+        `Signal       | ${chip.short.padEnd(16)} | Notes`,
+        `-------------+------------------+-------------------------------`,
+        `MIPI-DSI     | Dedicated 2-Lane | ${meta.width}×${meta.height} RGB565 (PPA 2D-DMA)`,
+        `PSRAM FBx2   | ${String(effectivePsramMb).padEnd(2)} MB Hex/Octal  | Double-buffered /dev/fb1`,
+        `Flash        | ${String(effectiveFlashMb).padEnd(2)} MB QIO         | Assets, Full Qt<T> & 6NF`,
+        `I2C Touch    | GPIO7 / GPIO8    | GT911 / CST816 capacitive touch`,
+        `Onboard LED  | GPIO${String(config.pins.led).padEnd(12)} | Epoch heartbeat`,
+        ...(config.companionC6
+          ? [
+              `C6 Hosted    | SDIO GPIO14–19   | Optional Wi-Fi 6/BLE/Thread (RST54)`,
+            ]
+          : [`Wireless     | None onboard     | Enable ESP32-C6 companion for radio`]),
       ].join('\n')
-    : [
-        `${chip.label} Headless Wiring (No SPI Screen Required)`,
-        `--------------------------------------------------`,
-        `Signal       | ${chip.short.padEnd(13)} | Notes`,
-        `-------------+---------------+--------------------------`,
-        `Serial REPL  | ${chip.usbPins.length > 0 ? `GPIO${chip.usbPins.join('/')}`.padEnd(13) : 'UART0 TX/RX  '} | ${config.serialBaud} baud`,
-        `Onboard LED  | GPIO${String(config.pins.led).padEnd(9)} | Heartbeat / BAN3 pulse`,
-      ].join('\n');
+    : meta.hasScreen
+      ? [
+          `${chip.label} ↔ ${meta.label} Wiring Table`,
+          `--------------------------------------------------------`,
+          `Display Pin  | ${chip.short.padEnd(13)} | Notes`,
+          `-------------+---------------+--------------------------`,
+          `VCC          | 3V3           | Do NOT feed 5V to logic`,
+          `GND          | GND           | Common ground`,
+          `MOSI / SDA   | GPIO${String(config.pins.mosi).padEnd(9)} | SPI data out`,
+          `SCLK / SCK   | GPIO${String(config.pins.sclk).padEnd(9)} | ${config.spiMhz} MHz clock`,
+          `CS           | GPIO${String(config.pins.cs).padEnd(9)} | Active-low chip select`,
+          `DC / RS      | GPIO${String(config.pins.dc).padEnd(9)} | Data / Command`,
+          `RST          | GPIO${String(config.pins.rst).padEnd(9)} | Hardware reset`,
+          ...(meta.id === 'ssd1306_128'
+            ? []
+            : [`BL / LED     | GPIO${String(config.pins.bl).padEnd(9)} | Backlight control`]),
+          `Onboard LED  | GPIO${String(config.pins.led).padEnd(9)} | Epoch heartbeat`,
+          ``,
+          `Avoid: ${avoided.join(', ') || 'Check datasheet strapping pins'}.`,
+        ].join('\n')
+      : [
+          `${chip.label} Headless Wiring (No SPI Screen Required)`,
+          `--------------------------------------------------`,
+          `Signal       | ${chip.short.padEnd(13)} | Notes`,
+          `-------------+---------------+--------------------------`,
+          `Serial REPL  | ${chip.usbPins.length > 0 ? `GPIO${chip.usbPins.join('/')}`.padEnd(13) : 'UART0 TX/RX  '} | ${config.serialBaud} baud`,
+          `Onboard LED  | GPIO${String(config.pins.led).padEnd(9)} | Heartbeat / BAN3 pulse`,
+        ].join('\n');
 
   const lispTest = `; ${chip.label} CQNL parity check (${meta.short})
 (define (smul x s) (/ (* x s) 65536))

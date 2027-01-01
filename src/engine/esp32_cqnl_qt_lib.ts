@@ -114,6 +114,7 @@ target_compile_definitions(\${COMPONENT_LIB} INTERFACE
 )
 `;
 
+  const isP4 = chip.id === 'esp32_p4';
   const umbrellaHeader = `// ESP32_CQNL_QT<T> — Umbrella Header (Zero-moc, Freestanding, ESP32* Auto-Dispatch)
 // Formula: HWA := (. HWA HWA[]) | target := ESP32* | max := ${maxCap.formula}
 // Selected IDE profile: ${chip.label} (${maxCap.idfTargetMacro}, ${maxCap.barrierIsa})
@@ -121,6 +122,10 @@ target_compile_definitions(\${COMPONENT_LIB} INTERFACE
 
 #define ESP32_CQNL_QT_VERSION "1.0.0"
 #define CQNL_QT_FREESTANDING_FORCED 1
+#define CQNL_TARGET_ESP32_P4 ${isP4 ? 1 : 0}
+#define CQNL_FULL_QT_T ${isP4 ? 1 : 0}
+#define CQNL_P4_PPA_2D_DMA ${chip.hasPpa2dDma ? 1 : 0}
+#define CQNL_EPOC_MAX_SLOTS ${isP4 ? 8 : 4}
 
 #include "esp32_cqnl_target_max.hpp"
 #include "esp32_cqnl_a01u_barrier.hpp"
@@ -131,6 +136,8 @@ target_compile_definitions(\${COMPONENT_LIB} INTERFACE
 
 namespace cqnl::qt {
 using ActiveTargetCaps = TargetMaxCaps;
+inline constexpr bool kFullQtUnlocked = (CQNL_FULL_QT_T != 0);
+inline constexpr bool kPpa2dDmaAvailable = (CQNL_P4_PPA_2D_DMA != 0);
 } // namespace cqnl::qt
 `;
 

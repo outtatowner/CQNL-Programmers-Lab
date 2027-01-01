@@ -235,3 +235,63 @@ test('all 6 networking Qt<T> objects emit zero-moc C++ drivers and run virtual c
     assert.ok(step.nextValue.length > 0);
   }
 });
+
+test('ESP32-P4 unlocks 32MB PSRAM/Flash, MIPI-DSI, Full Qt<T>, PPA 2D-DMA, and optional C6 companion', () => {
+  const p4Base = applyChipDefaultPins(DEFAULT_ESP32_CONFIG, 'esp32_p4');
+  assert.equal(p4Base.psramMb, 32);
+  assert.equal(p4Base.flashMb, 32);
+  assert.equal(p4Base.fullQtMode, true);
+  assert.equal(p4Base.companionC6, false);
+
+  const p4Dsi: Esp32BoardConfig = {
+    ...p4Base,
+    profile: 'mipi_dsi_1024x600',
+    companionC6: true,
+  };
+  const chip = getEsp32Chip('esp32_p4');
+  assert.equal(chip.logicalCores, 3);
+  assert.equal(chip.hasMipiDsi, true);
+  assert.equal(chip.hasMipiCsi, true);
+  assert.equal(chip.hasIsp, true);
+  assert.equal(chip.hasPpa2dDma, true);
+  assert.equal(chip.hasH264Codec, true);
+  assert.equal(chip.hasJpegCodec, true);
+  assert.equal(chip.hasPieSimd, true);
+  assert.equal(chip.hasWifi, false);
+  assert.equal(chip.hasBle, false);
+
+  // Onboard radio check remains strictly false even when companionC6 is enabled
+  assert.equal(checkNetworkRadioCompat('QWiFiClient', p4Dsi).ok, false);
+  assert.equal(checkNetworkRadioCompat('QBleGatt', p4Dsi).ok, false);
+
+  const budget = estimateEsp32Budget(p4Dsi);
+  assert.equal(budget.psramTotalBytes, 32 * 1024 * 1024);
+  assert.equal(budget.flashTotalBytes, 32 * 1024 * 1024);
+  assert.equal(budget.doubleBufferedPsram, true);
+  assert.equal(budget.ppa2dDma, true);
+  assert.equal(budget.fullQtUnlocked, true);
+  assert.ok(budget.sramPercent < 15, `Expected low internal SRAM% on P4 PSRAM fb, got ${budget.sramPercent}%`);
+
+  const maxCap = computeTargetMaxCapability(p4Dsi);
+  assert.equal(maxCap.recommendedBufferMode, 'full_frame_psram');
+  assert.ok(maxCap.peripherals.includes('MIPI-CSI + ISP'));
+  assert.ok(maxCap.peripherals.includes('PPA 2D-DMA'));
+  assert.ok(maxCap.peripherals.includes('Full Qt<T>'));
+  assert.ok(maxCap.radioSummary.includes('C6 Hosted SDIO'));
+
+  const bundle = generateEsp32Bundle(p4Dsi);
+  assert.ok(bundle.platformioIni.includes('[env:esp32_p4_cqnl]'));
+  assert.ok(bundle.platformioIni.includes('board_build.flash_size = 32MB'));
+  assert.ok(bundle.platformioIni.includes('-DCQNL_TARGET_ESP32_P4=1'));
+  assert.ok(bundle.platformioIni.includes('-DCQNL_PSRAM_MB=32'));
+  assert.ok(bundle.platformioIni.includes('-DCQNL_FULL_QT_T=1'));
+  assert.ok(bundle.platformioIni.includes('-DCQNL_EPOC_SLOTS=8'));
+  assert.ok(bundle.platformioIni.includes('-DCQNL_COMPANION_C6_SDIO=1'));
+  assert.ok(bundle.wiringTable.includes('MIPI-DSI'));
+
+  // Non-P4 MCU trying to select a MIPI-DSI profile produces a pin/PHY error
+  const s3BadDsi: Esp32BoardConfig = { ...DEFAULT_ESP32_CONFIG, profile: 'mipi_dsi_800x480' };
+  const s3Issues = validateEsp32Pins(s3BadDsi);
+  assert.ok(s3Issues.some((i) => i.severity === 'error' && i.pinName === 'DSI'));
+});
+

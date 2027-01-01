@@ -26,9 +26,10 @@ import {
   encodeBusFrame64,
   evaluateEpocQuorum,
   formatBytesHex,
+  getMaxEpocCore,
+  getMaxEpocSpecialists,
   healEpocPlanet,
   injectSpecialistFault,
-  MAX_EPOC_SPECIALISTS,
   normalizePlanetBusState,
   removeEpocSpecialist,
   runEpocPlanetTick,
@@ -36,6 +37,7 @@ import {
   SELF_OFF_STATUS,
   SELF_OFF_VOTE,
   updateEpocSpecialist,
+  type EpocCoreId,
   type EpocPlanet,
   type EpocPlanetScope,
   type EpocPresetId,
@@ -63,6 +65,8 @@ export function EpocPlanetPanel({
   onOpen5dPlanet,
 }: EpocPlanetPanelProps) {
   const chip = useMemo(() => getEsp32Chip(config.chip), [config.chip]);
+  const maxSlots = useMemo(() => getMaxEpocSpecialists(config), [config]);
+  const maxCore = useMemo(() => getMaxEpocCore(config), [config]);
   const quorum = useMemo(() => evaluateEpocQuorum(planet), [planet]);
   const [selectedId, setSelectedId] = useState<string>(
     () => planet.specialists[0]?.id ?? ''
@@ -161,6 +165,8 @@ export function EpocPlanetPanel({
             <option value="empty">Empty Planet ()</option>
             <option value="quad_planet">Quad-Core Planet (4 Specialists)</option>
             <option value="quorum_reactor">Fail-Safe Quorum Reactor</option>
+            <option value="p4_multimedia_planet">ESP32-P4 Multimedia Planet (6 Slots · HP0/HP1/LP0)</option>
+            <option value="p4_edge_compute_planet">ESP32-P4 Edge-Compute Planet (6 Slots · PIE SIMD)</option>
           </select>
 
           <select
@@ -318,11 +324,16 @@ export function EpocPlanetPanel({
         <section className="flex min-w-0 flex-col gap-1.5 rounded-md border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#0F141F]">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
-              Concurrent `ebbe_specialist` Entry Points ({planet.specialists.length}/{MAX_EPOC_SPECIALISTS})
+              Concurrent `ebbe_specialist` Entry Points ({planet.specialists.length}/{maxSlots})
+              {quorum.totalPsramArenaKb > 0 && (
+                <span className="ml-2 text-[10px] font-normal text-violet-600 dark:text-violet-400">
+                  PSRAM Arenas: {(quorum.totalPsramArenaKb / 1024).toFixed(1)} MB · {quorum.bindMask8Bin}
+                </span>
+              )}
             </h2>
             <button
               type="button"
-              disabled={planet.specialists.length >= MAX_EPOC_SPECIALISTS}
+              disabled={planet.specialists.length >= maxSlots}
               onClick={handleAddSpecialist}
               className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-50 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 dark:bg-emerald-500/15 dark:text-emerald-200"
             >
@@ -374,9 +385,10 @@ export function EpocPlanetPanel({
 
                   {/* Dedicated core/thread/seal line */}
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-slate-600 tabular-nums dark:text-slate-300">
-                    <span>core:{sp.core}</span>
+                    <span>{sp.core === 2 ? 'LP0' : chip.id === 'esp32_p4' ? `HP${sp.core}` : `core:${sp.core}`}</span>
                     <span>slot:{sp.threadSlot}</span>
                     <span>vote:{voteByte}</span>
+                    {sp.psramArenaKb ? <span className="text-violet-600 dark:text-violet-400">{sp.psramArenaKb}K</span> : null}
                     <span className="text-slate-400">s={statusByte}</span>
                   </div>
                   <div className="truncate font-mono text-[9.5px] text-slate-400 tabular-nums">
@@ -472,15 +484,16 @@ export function EpocPlanetPanel({
                       updateEpocSpecialist(
                         planet,
                         selected.id,
-                        { core: Number(e.target.value) as 0 | 1 },
+                        { core: Number(e.target.value) as EpocCoreId },
                         config
                       )
                     )
                   }
                   className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
                 >
-                  <option value={0}>Core 0</option>
-                  {chip.cores > 1 && <option value={1}>Core 1</option>}
+                  <option value={0}>{maxCore === 2 ? 'Core 0 (HP0)' : 'Core 0'}</option>
+                  {maxCore >= 1 && <option value={1}>{maxCore === 2 ? 'Core 1 (HP1)' : 'Core 1'}</option>}
+                  {maxCore >= 2 && <option value={2}>Core 2 (LP0)</option>}
                 </select>
               </label>
               <label className="flex flex-col gap-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">

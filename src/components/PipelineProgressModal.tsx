@@ -106,6 +106,8 @@ const STAGE_TITLE_BY_KEY: Record<ConfigurableStageKey, string> = {
   ux_post_tidy: 'UX Post Tidy',
   data_synthesize: '6NF Data',
   visual_verify: 'Visual Verify (/dev/fb)',
+  multimedia_architect: 'Multimedia (P4)',
+  edge_compute_architect: 'Edge Compute / EPOC',
 };
 
 function formatElapsed(ms: number): string {

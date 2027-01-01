@@ -26,6 +26,8 @@ export interface StageRecursionConfig {
   ux_post_tidy: number;
   data_synthesize: number;
   visual_verify: number;
+  multimedia_architect: number;
+  edge_compute_architect: number;
 }
 
 export const STAGE_RECURSION_KEYS: ReadonlyArray<keyof StageRecursionConfig> = [
@@ -37,6 +39,8 @@ export const STAGE_RECURSION_KEYS: ReadonlyArray<keyof StageRecursionConfig> = [
   'ux_post_tidy',
   'data_synthesize',
   'visual_verify',
+  'multimedia_architect',
+  'edge_compute_architect',
 ];
 
 export const DEFAULT_STAGE_STEPS: StageRecursionConfig = {
@@ -48,6 +52,8 @@ export const DEFAULT_STAGE_STEPS: StageRecursionConfig = {
   ux_post_tidy: 1,
   data_synthesize: 1,
   visual_verify: 1,
+  multimedia_architect: 1,
+  edge_compute_architect: 1,
 };
 
 export function clampStageStep(value: unknown, fallback = 1): number {
@@ -67,6 +73,8 @@ export function normalizeStageSteps(
     ux_post_tidy: clampStageStep(raw?.ux_post_tidy, DEFAULT_STAGE_STEPS.ux_post_tidy),
     data_synthesize: clampStageStep(raw?.data_synthesize, DEFAULT_STAGE_STEPS.data_synthesize),
     visual_verify: clampStageStep(raw?.visual_verify, DEFAULT_STAGE_STEPS.visual_verify),
+    multimedia_architect: clampStageStep(raw?.multimedia_architect, DEFAULT_STAGE_STEPS.multimedia_architect),
+    edge_compute_architect: clampStageStep(raw?.edge_compute_architect, DEFAULT_STAGE_STEPS.edge_compute_architect),
   };
 }
 
@@ -552,6 +560,8 @@ export function deriveStageStepsFromPipeline(
     ux_post_tidy: 0,
     data_synthesize: 0,
     visual_verify: 0,
+    multimedia_architect: 0,
+    edge_compute_architect: 0,
   };
   for (const slot of steps) {
     if (slot.enabled === false) continue;
@@ -566,6 +576,8 @@ export function deriveStageStepsFromPipeline(
     ux_post_tidy: Math.max(1, Math.min(5, counts.ux_post_tidy || 1)),
     data_synthesize: Math.max(1, Math.min(5, counts.data_synthesize || 1)),
     visual_verify: Math.max(1, Math.min(5, counts.visual_verify || 1)),
+    multimedia_architect: Math.max(1, Math.min(5, counts.multimedia_architect || 1)),
+    edge_compute_architect: Math.max(1, Math.min(5, counts.edge_compute_architect || 1)),
   };
 }
 
