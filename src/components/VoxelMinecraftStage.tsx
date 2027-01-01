@@ -31,12 +31,33 @@ import {
   getSpecialistColor,
   type EpocPlanet,
 } from '../engine/epoc_planet';
+import { buildMorphismGeometrySpec } from '../engine/morphism_generator';
 import {
   buildHolonMorphGroup,
   createHolonMorphGeometryPool,
   makeHolonSelfStateTexture,
   type HolonMorphGeometryPool,
 } from './holonBlockVisuals';
+import {
+  buildProceduralMorphismGroup,
+  disposeMorphismGeometryCache,
+} from './morphismMeshBuilder';
+
+export interface ActiveTubePulse {
+  id: string;
+  tubeId: string;
+  value: string;
+  colorHex: string;
+  startedAtMs: number;
+  durationMs: number;
+}
+
+export interface StageCameraCommand {
+  pos: [number, number, number];
+  target: [number, number, number];
+  token: number;
+  instant?: boolean;
+}
 
 export type VoxelViewMode = 'edit3dt' | 'strata4d' | 'fold5d';
 
@@ -105,6 +126,15 @@ interface VoxelMinecraftStageProps {
   onDropHolon?: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, item: HolonToolboxItem) => void;
   onDropBlock?: (t: 0 | 1 | 2 | 3, x: number, y: number, z: number, blockId: VoxelBlockId) => void;
   onSelectHolon?: (coord: { t: 0 | 1 | 2 | 3; x: number, y: number, z: number } | null) => void;
+  /** 'morphism' (default) renders deterministic procedural 3D silhouettes; 'classic' renders voxel cubes. */
+  renderStyle?: 'morphism' | 'classic';
+  selectedTubeId?: string | null;
+  highlightedTubeIds?: ReadonlyArray<string>;
+  focusBlockKeys?: ReadonlyArray<string>;
+  onSelectTube?: (tubeId: string | null) => void;
+  activePulses?: ReadonlyArray<ActiveTubePulse>;
+  cameraCommand?: StageCameraCommand | null;
+  cameraPoseRef?: { current: { pos: [number, number, number]; target: [number, number, number] } | null };
 }
 
 const VOXEL_STEP = 1.04; // slight crisp architectural seam between cubes within a rail
@@ -707,6 +737,14 @@ export function VoxelMinecraftStage({
   onDropHolon,
   onDropBlock,
   onSelectHolon,
+  renderStyle = 'morphism',
+  selectedTubeId = null,
+  highlightedTubeIds,
+  focusBlockKeys,
+  onSelectTube,
+  activePulses,
+  cameraCommand = null,
+  cameraPoseRef,
 }: VoxelMinecraftStageProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const floorHitRectsRef = useRef<FloorHitRect[]>([]);
@@ -731,6 +769,9 @@ export function VoxelMinecraftStage({
     onDropHolon,
     onDropBlock,
     onSelectHolon,
+    onSelectTube,
+    activePulses,
+    cameraPoseRef,
     activeHolonBrush,
     liveUiLabel,
     liveLispSnippet,
@@ -757,6 +798,9 @@ export function VoxelMinecraftStage({
     onDropHolon,
     onDropBlock,
     onSelectHolon,
+    onSelectTube,
+    activePulses,
+    cameraPoseRef,
     activeHolonBrush,
     liveUiLabel,
     liveLispSnippet,
@@ -773,6 +817,8 @@ export function VoxelMinecraftStage({
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
     worldGroup: THREE.Group;
+    pulseGroup: THREE.Group;
+    tubeCurves: Map<string, THREE.CatmullRomCurve3>;
     pickables: THREE.Object3D[];
     inspectables: THREE.Object3D[];
     previewMesh: THREE.LineSegments;
@@ -788,9 +834,10 @@ export function VoxelMinecraftStage({
     sharedBoxGeo: THREE.BoxGeometry;
     sharedTileGeo: THREE.BoxGeometry;
     sharedEdgeGeo: THREE.EdgesGeometry;
+    sharedPulseGeo: THREE.SphereGeometry;
     holonGeoPool: HolonMorphGeometryPool;
     requestRender: () => void;
-    flyTo: (pos: [number, number, number], target: [number, number, number]) => void;
+    flyTo: (pos: [number, number, number], target: [number, number, number], instant?: boolean) => void;
     isSoftwareGl: boolean;
   } | null>(null);
 
@@ -989,6 +1036,10 @@ export function VoxelMinecraftStage({
     const sharedBoxGeo = new THREE.BoxGeometry(0.98, 0.98, 0.98);
     const sharedTileGeo = new THREE.BoxGeometry(0.96, 0.16, 0.96);
     const sharedEdgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.03, 1.03, 1.03));
+    const sharedPulseGeo = new THREE.SphereGeometry(0.145, 14, 14);
+    const pulseGroup = new THREE.Group();
+    scene.add(pulseGroup);
+    const tubeCurves = new Map<string, THREE.CatmullRomCurve3>();
 
     const previewMesh = new THREE.LineSegments(
       sharedEdgeGeo,
@@ -1004,6 +1055,47 @@ export function VoxelMinecraftStage({
     let rafId: number | null = null;
     let scheduled = false;
     let disposed = false;
+
+    const pulseMeshes = new Map<string, THREE.Mesh>();
+
+    const syncPulseMeshes = (nowMs: number): boolean => {
+      const list = propsRef.current.activePulses ?? [];
+      const liveIds = new Set<string>();
+      let animating = false;
+      for (const p of list) {
+        const curve = tubeCurves.get(p.tubeId);
+        if (!curve) continue;
+        const u = Math.min(1, Math.max(0, (nowMs - p.startedAtMs) / Math.max(200, p.durationMs)));
+        if (u >= 1) continue;
+        animating = true;
+        liveIds.add(p.id);
+        let mesh = pulseMeshes.get(p.id);
+        if (!mesh) {
+          const mat = new THREE.MeshStandardMaterial({
+            color: p.colorHex || '#34D399',
+            emissive: p.colorHex || '#10B981',
+            emissiveIntensity: 1.65,
+            roughness: 0.15,
+            metalness: 0.2,
+          });
+          mesh = new THREE.Mesh(sharedPulseGeo, mat);
+          pulseGroup.add(mesh);
+          pulseMeshes.set(p.id, mesh);
+        }
+        const pt = curve.getPointAt(u);
+        mesh.position.copy(pt);
+        const s = 0.85 + Math.sin(u * Math.PI) * 0.55;
+        mesh.scale.setScalar(s);
+      }
+      for (const [id, mesh] of pulseMeshes.entries()) {
+        if (!liveIds.has(id)) {
+          pulseGroup.remove(mesh);
+          (mesh.material as THREE.Material).dispose();
+          pulseMeshes.delete(id);
+        }
+      }
+      return animating;
+    };
 
     const draw = () => {
       scheduled = false;
@@ -1022,7 +1114,24 @@ export function VoxelMinecraftStage({
           more = true;
         }
       }
+      if (syncPulseMeshes(performance.now())) {
+        more = true;
+      }
       controls.update();
+      if (propsRef.current.cameraPoseRef) {
+        propsRef.current.cameraPoseRef.current = {
+          pos: [
+            Number(camera.position.x.toFixed(2)),
+            Number(camera.position.y.toFixed(2)),
+            Number(camera.position.z.toFixed(2)),
+          ],
+          target: [
+            Number(controls.target.x.toFixed(2)),
+            Number(controls.target.y.toFixed(2)),
+            Number(controls.target.z.toFixed(2)),
+          ],
+        };
+      }
       renderer.render(scene, camera);
       if (more) scheduleRender();
     };
@@ -1033,9 +1142,17 @@ export function VoxelMinecraftStage({
       rafId = window.requestAnimationFrame(draw);
     };
 
-    const flyTo = (pos: [number, number, number], target: [number, number, number]) => {
-      goalPos = new THREE.Vector3(...pos);
-      goalTarget = new THREE.Vector3(...target);
+    const flyTo = (pos: [number, number, number], target: [number, number, number], instant = false) => {
+      if (instant) {
+        goalPos = null;
+        goalTarget = null;
+        camera.position.set(...pos);
+        controls.target.set(...target);
+        controls.update();
+      } else {
+        goalPos = new THREE.Vector3(...pos);
+        goalTarget = new THREE.Vector3(...target);
+      }
       scheduleRender();
     };
 
@@ -1123,10 +1240,11 @@ export function VoxelMinecraftStage({
             const ih = iHits[0];
             clearTubeHighlight();
             if (ih && ih.object.userData.tip) {
-              if (ih.object instanceof THREE.Mesh && ih.object.material instanceof THREE.MeshStandardMaterial && ih.object.userData.highlightable) {
-                lastHoveredTube = ih.object;
-                lastHoveredEmissive = ih.object.material.emissiveIntensity;
-                ih.object.material.emissiveIntensity = Math.max(1.35, lastHoveredEmissive + 0.65);
+              const targetVisual = (ih.object.userData.visualMesh as THREE.Mesh | undefined) ?? (ih.object instanceof THREE.Mesh ? ih.object : null);
+              if (targetVisual && targetVisual.material instanceof THREE.MeshStandardMaterial && ih.object.userData.highlightable) {
+                lastHoveredTube = targetVisual;
+                lastHoveredEmissive = targetVisual.material.emissiveIntensity;
+                targetVisual.material.emissiveIntensity = Math.max(1.45, lastHoveredEmissive + 0.65);
                 scheduleRender();
               }
               const tip = ih.object.userData.tip as Omit<HoverTooltipState, 'x' | 'y'>;
@@ -1260,10 +1378,26 @@ export function VoxelMinecraftStage({
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
       const hit = rayHit(e.clientX, e.clientY);
       if (!hit || !hit.face) {
+        // Check clickable connecting tubes first (wide invisible hit collider)
+        const ctx = ctxRef.current;
+        if (ctx && ctx.inspectables.length > 0 && propsRef.current.onSelectTube) {
+          const rect = renderer.domElement.getBoundingClientRect();
+          pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointer, camera);
+          const iHits = raycaster.intersectObjects(ctx.inspectables, false);
+          const tubeHit = iHits.find((h) => h.object.userData.kind === 'tube' && typeof h.object.userData.tubeId === 'string');
+          if (tubeHit) {
+            propsRef.current.onSelectTube(tubeHit.object.userData.tubeId as string);
+            return;
+          }
+        }
         // Check clickable ASM/Lisp floor cards to recursively drill into an included HWA
         const floorNodeId = rayFloorNode(e.clientX, e.clientY);
         if (floorNodeId && propsRef.current.onDrillFlowNode) {
           propsRef.current.onDrillFlowNode(floorNodeId);
+        } else if (e.button === 0 && propsRef.current.onSelectTube) {
+          propsRef.current.onSelectTube(null);
         }
         return;
       }
@@ -1433,6 +1567,8 @@ export function VoxelMinecraftStage({
       camera,
       controls,
       worldGroup,
+      pulseGroup,
+      tubeCurves,
       pickables: [],
       inspectables: [],
       previewMesh,
@@ -1448,6 +1584,7 @@ export function VoxelMinecraftStage({
       sharedBoxGeo,
       sharedTileGeo,
       sharedEdgeGeo,
+      sharedPulseGeo,
       holonGeoPool,
       requestRender: scheduleRender,
       flyTo,
@@ -1480,7 +1617,11 @@ export function VoxelMinecraftStage({
       sharedBoxGeo.dispose();
       sharedTileGeo.dispose();
       sharedEdgeGeo.dispose();
+      sharedPulseGeo.dispose();
+      pulseMeshes.forEach((m) => (m.material as THREE.Material).dispose());
+      pulseMeshes.clear();
       holonGeoPool.dispose();
+      disposeMorphismGeometryCache();
       (previewMesh.material as THREE.Material).dispose();
       flowFloorMat.map?.dispose();
       flowFloorMat.dispose();
@@ -1602,6 +1743,7 @@ export function VoxelMinecraftStage({
     }
     ctx.pickables = [];
     ctx.inspectables = [];
+    ctx.tubeCurves.clear();
 
     const floatingSet = new Set(
       physicalReport.floatingCoords.map((c) => `${c.t}:${c.x}:${c.y}:${c.z}`)
@@ -1858,19 +2000,60 @@ export function VoxelMinecraftStage({
             if (id === 0) continue;
             const [wx, wy, wz] = localToWorld(x, y, z, ox, oy, oz, hasMultiRails);
             const holon = getHolonAt(world, t, x, y, z);
-            const isSelectedHolon = Boolean(selectedHolonKey && selectedHolonKey === holonCoordKey(t, x, y, z));
+            const coordKey = holonCoordKey(t, x, y, z);
+            const isSelectedHolon = Boolean(selectedHolonKey && selectedHolonKey === coordKey);
+            const isSelectedBlock = Boolean(selectedBlockKey && selectedBlockKey === coordKey);
+            const isDimmedBlock = Boolean(
+              focusBlockKeys && focusBlockKeys.length > 0 && !focusBlockKeys.includes(coordKey)
+            );
+            const linkedWidget = widgets?.find(
+              (w) =>
+                (holon?.linkedWidgetId && w.id === holon.linkedWidgetId) ||
+                (holon?.linkedPartId && w.partId === holon.linkedPartId) ||
+                (holon?.linkedQtClass && w.qtClass === holon.linkedQtClass && w.label === holon.holonName)
+            );
+            const useProceduralMorphism =
+              renderStyle === 'morphism' && holon?.morphShape !== 'cube';
 
-            if (holon) {
-              const linkedWidget = widgets?.find(
-                (w) =>
-                  (holon.linkedWidgetId && w.id === holon.linkedWidgetId) ||
-                  (holon.linkedPartId && w.partId === holon.linkedPartId) ||
-                  (holon.linkedQtClass && w.qtClass === holon.linkedQtClass && w.label === holon.holonName)
-              );
+            if (useProceduralMorphism) {
+              const spec = buildMorphismGeometrySpec({
+                blockId: id,
+                holon: holon ?? undefined,
+                linkedWidget,
+                lispCode: holon?.onChangeExpr || propsRef.current.liveLispSnippet,
+                asmCode: propsRef.current.liveAsmSnippet,
+              });
+              const faceTex = holon
+                ? makeHolonSelfStateTexture(holon, maxAniso, linkedWidget, {
+                    blockId: id,
+                    epochT: t,
+                    coordTag: coordKey,
+                    lispSnippet: propsRef.current.liveLispSnippet,
+                    asmSnippet: propsRef.current.liveAsmSnippet,
+                    appName: propsRef.current.liveUiLabel,
+                  })
+                : (ctx.materials[id]?.map as THREE.CanvasTexture | null) ?? null;
+              const pickUd = { kind: 'block', t, x, y, z, blockId: id, isHolon: Boolean(holon) };
+              const grp = buildProceduralMorphismGroup(spec, faceTex, {
+                selected: isSelectedHolon || isSelectedBlock,
+                dimmed: isDimmedBlock,
+                isDark,
+                castShadow: !ctx.isSoftwareGl && !isDimmedBlock,
+                receiveShadow: !ctx.isSoftwareGl,
+                pickUserData: pickUd,
+              });
+              grp.position.set(wx, wy, wz);
+              ctx.worldGroup.add(grp);
+              grp.traverse((child) => {
+                if ((child as THREE.Mesh).isMesh && child.userData.kind === 'block') {
+                  ctx.pickables.push(child);
+                }
+              });
+            } else if (holon) {
               const faceTex = makeHolonSelfStateTexture(holon, maxAniso, linkedWidget, {
                 blockId: id,
                 epochT: t,
-                coordTag: holonCoordKey(t, x, y, z),
+                coordTag: coordKey,
                 lispSnippet: propsRef.current.liveLispSnippet,
                 asmSnippet: propsRef.current.liveAsmSnippet,
                 appName: propsRef.current.liveUiLabel,
@@ -1912,7 +2095,7 @@ export function VoxelMinecraftStage({
               ctx.worldGroup.add(mesh);
               ctx.pickables.push(mesh);
 
-              if (selectedBlockKey && selectedBlockKey === holonCoordKey(t, x, y, z)) {
+              if (isSelectedBlock) {
                 const selMat = new THREE.LineBasicMaterial({ color: '#0EA5E9' });
                 const selWire = new THREE.LineSegments(ctx.sharedEdgeGeo, selMat);
                 selWire.scale.setScalar(1.06);
@@ -2012,32 +2195,64 @@ export function VoxelMinecraftStage({
         mid.y += Math.min(1.15, 0.34 + edge.manhattanDist * 0.14);
 
         const curve = new THREE.CatmullRomCurve3([start, mid, end]);
-        const pipeGeo = new THREE.TubeGeometry(curve, 18, edge.kind === 'conflict' ? 0.08 : 0.06, 8, false);
+        ctx.tubeCurves.set(edge.id, curve);
+
+        const isSelTube = selectedTubeId === edge.id;
+        const hasHighlightSet = Boolean(highlightedTubeIds && highlightedTubeIds.length > 0);
+        const isInHighlight = hasHighlightSet && highlightedTubeIds!.includes(edge.id);
+        const isDimTube = hasHighlightSet && !isInHighlight && !isSelTube;
+
+        const baseRadius = edge.kind === 'conflict' ? 0.085 : 0.062;
+        const radius = isSelTube ? baseRadius * 1.45 : isInHighlight ? baseRadius * 1.2 : baseRadius;
+        const pipeGeo = new THREE.TubeGeometry(curve, 18, radius, 8, false);
         const palette = tubeColorMap[edge.kind];
         const pipeMat = new THREE.MeshStandardMaterial({
-          color: palette.color,
-          emissive: palette.emissive,
-          emissiveIntensity: edge.kind === 'conflict' ? 1.15 : 0.65,
+          color: isSelTube ? '#FFFFFF' : palette.color,
+          emissive: isSelTube ? '#38BDF8' : palette.emissive,
+          emissiveIntensity: isSelTube
+            ? 1.75
+            : isInHighlight
+              ? 1.25
+              : isDimTube
+                ? 0.12
+                : edge.kind === 'conflict'
+                  ? 1.15
+                  : 0.65,
           roughness: 0.25,
           metalness: 0.6,
+          transparent: isDimTube,
+          opacity: isDimTube ? 0.22 : 1.0,
         });
         const pipe = new THREE.Mesh(pipeGeo, pipeMat);
-        pipe.userData = {
+        pipe.userData = { ownsGeo: true, ownsMat: true };
+        ctx.worldGroup.add(pipe);
+
+        // Generous invisible collider tube (radius = 0.22) so thin tubes are easy to hover & click
+        const hitGeo = new THREE.TubeGeometry(curve, 14, 0.22, 6, false);
+        const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+        const hitPipe = new THREE.Mesh(hitGeo, hitMat);
+        const srcHolon = getHolonAt(world, edge.from.t, edge.from.x, edge.from.y, edge.from.z);
+        const tgtHolon = getHolonAt(world, edge.to.t, edge.to.x, edge.to.y, edge.to.z);
+        hitPipe.userData = {
           ownsGeo: true,
           ownsMat: true,
+          kind: 'tube',
+          tubeId: edge.id,
           highlightable: true,
+          visualMesh: pipe,
           tip: {
-            badge: `INTERNAL · ${edge.kind.toUpperCase()}`,
-            title: `t=${edge.epochT} (${edge.from.x},${edge.from.y},${edge.from.z}) → (${edge.to.x},${edge.to.y},${edge.to.z})`,
+            badge: `TUBE · ${edge.kind.toUpperCase()}`,
+            title: `${srcHolon?.holonName || `(${edge.from.x},${edge.from.y},${edge.from.z})`} → ${tgtHolon?.holonName || `(${edge.to.x},${edge.to.y},${edge.to.z})`}`,
             accentHex: palette.color,
             rows: [
-              { k: 'Channel', v: `${edge.kind} tube inside rail` },
-              { k: 'Span', v: `Manhattan dist ${edge.manhattanDist}` },
+              { k: 'Channel', v: `${edge.kind} · t=${edge.epochT}` },
+              { k: 'Value', v: srcHolon?.selfState.value || tgtHolon?.selfState.value || '0' },
+              { k: 'Action', v: 'Click to inspect & inject test pulse' },
             ],
           },
         };
-        ctx.worldGroup.add(pipe);
-        ctx.inspectables.push(pipe);
+        ctx.worldGroup.add(hitPipe);
+        ctx.inspectables.push(hitPipe);
 
         const cA = new THREE.Mesh(collarGeo, pipeMat);
         cA.position.copy(start);
@@ -2272,7 +2487,21 @@ export function VoxelMinecraftStage({
     }
 
     ctx.requestRender();
-  }, [world, activeT, viewMode, showGhosts, showOverlays, showTubes, showAllLabels, hasMultiRails, selectedHolonKey, selectedBlockKey, widgets, theme, physicalReport, tautReport, epocPlanet]);
+  }, [world, activeT, viewMode, showGhosts, showOverlays, showTubes, showAllLabels, hasMultiRails, selectedHolonKey, selectedBlockKey, renderStyle, selectedTubeId, highlightedTubeIds, focusBlockKeys, widgets, theme, physicalReport, tautReport, epocPlanet]);
+
+  // Execute Story/Inspector camera fly-through commands
+  useEffect(() => {
+    const ctx = ctxRef.current;
+    if (!ctx || !cameraCommand) return;
+    ctx.flyTo(cameraCommand.pos, cameraCommand.target, Boolean(cameraCommand.instant));
+  }, [cameraCommand]);
+
+  // Trigger pulse animation loop whenever activePulses change
+  useEffect(() => {
+    const ctx = ctxRef.current;
+    if (!ctx || !activePulses || activePulses.length === 0) return;
+    ctx.requestRender();
+  }, [activePulses]);
 
   const raycastDropCell = (clientX: number, clientY: number): { t: 0 | 1 | 2 | 3; x: number; y: number; z: number } | null => {
     const ctx = ctxRef.current;

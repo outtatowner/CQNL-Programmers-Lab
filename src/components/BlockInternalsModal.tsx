@@ -56,7 +56,7 @@ import {
   type VoxelWorld,
 } from '../engine/voxel_world';
 import { HOLON_MORPH_SHAPES } from '../engine/holon_toolbox';
-import type { BlockFaceMode } from '../engine/block_morph';
+import { buildBlockMorphismSpec, type BlockFaceMode } from '../engine/block_morph';
 import {
   getHolonAt,
   type HolonMorphShape,
@@ -639,6 +639,34 @@ export function BlockInternalsModal({
                   </button>
                 ))}
               </div>
+
+              {/* Deterministic 3D Morphism Spec Summary */}
+              {(() => {
+                const spec = buildBlockMorphismSpec(exploded.blockId, {
+                  holon: holonMeta,
+                  linkedWidget: previewWidget,
+                  lispCode: holonMeta?.onChangeExpr || lispCode,
+                  asmCode,
+                });
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded border border-cyan-500/30 bg-cyan-500/5 px-2 py-1 font-mono text-[9.5px] text-slate-700 dark:text-slate-300">
+                    <span className="font-bold text-cyan-700 dark:text-cyan-300">
+                      {spec.silhouette}
+                    </span>
+                    <span>·</span>
+                    <span>Qt&lt;{spec.primitiveT}&gt;</span>
+                    <span>·</span>
+                    <span>qb:{spec.quadbitStyle.bits}</span>
+                    <span>·</span>
+                    <span>{spec.lisp.orbitalRingCount} ring</span>
+                    <span>·</span>
+                    <span>{spec.asm.collarCount} BAN3</span>
+                    <span>·</span>
+                    <span>{spec.portSockets.length} ports</span>
+                    <span className="ml-auto text-[8.5px] text-slate-400">{spec.signature}</span>
+                  </div>
+                );
+              })()}
 
               {/* 9-Shape Morph Picker */}
               {onForceMorph && (

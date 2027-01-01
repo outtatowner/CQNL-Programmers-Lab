@@ -8,6 +8,11 @@
 
 import { computeHolonSignature } from './holon_toolbox';
 import type { QtLispHandler } from './lisp_handlers';
+import {
+  buildMorphismGeometrySpec,
+  type MorphismGeometrySpec,
+  type MorphismSynthInput,
+} from './morphism_generator';
 import type { QtCanvasWidget } from './qt_wysiwyg';
 import {
   getHolonAt,
@@ -299,3 +304,16 @@ export function clearBlockMorph(
     holons: nextHolons,
   };
 }
+
+/** Synthesize the deterministic 3D procedural morphism descriptor for a block. */
+export function buildBlockMorphismSpec(
+  blockId: VoxelBlockId,
+  opts: Omit<MorphismSynthInput, 'blockId'> = {}
+): MorphismGeometrySpec {
+  return buildMorphismGeometrySpec({
+    blockId,
+    ...opts,
+  });
+}
+
+export { buildMorphismGeometrySpec, type MorphismGeometrySpec };

@@ -180,7 +180,34 @@ import {
 import { BlockContextMenu } from './BlockContextMenu';
 import { BlockInternalsModal } from './BlockInternalsModal';
 import { HolonToolboxDrawer } from './HolonToolboxDrawer';
+import { Studio5dStoryPanel } from './Studio5dStoryPanel';
+import { TubeInspectorDrawer } from './TubeInspectorDrawer';
 import { StudentSelfBadge } from './StudentSelfBadge';
+import {
+  addStoryBeat,
+  autoGenerateStoryFromScene,
+  createEmptyStory,
+  deleteStoryBeat,
+  duplicateStoryBeat,
+  getStoryTotalDurationMs,
+  importStoryJson,
+  loadStudio5dStory,
+  makeStoryBeatId,
+  reorderStoryBeat,
+  sampleStoryAtElapsed,
+  saveStudio5dStory,
+  updateStoryBeat,
+  type Studio5dStory,
+  type Studio5dStoryBeat,
+} from '../engine/studio5d_story';
+import {
+  executeTubeTestPulse,
+  inspectVoxelTube,
+  traceTubePath,
+  type TubePathTrace,
+  type TubeSignalLogEntry,
+} from '../engine/tube_inspector';
+import type { ActiveTubePulse, StageCameraCommand } from './VoxelMinecraftStage';
 import { CqnlCornerstonePanel } from './CqnlCornerstonePanel';
 import {
   buildCornerstoneImage,
@@ -386,6 +413,21 @@ export function Mc5dFlowStudio({
   const [showOverlays, setShowOverlays] = useState(true);
   const [showTubes, setShowTubes] = useState(true);
   const [showAllLabels, setShowAllLabels] = useState(false);
+  const [renderStyle, setRenderStyle] = useState<'morphism' | 'classic'>('morphism');
+  const [selectedTubeId, setSelectedTubeId] = useState<string | null>(null);
+  const [tracedTubePath, setTracedTubePath] = useState<TubePathTrace | null>(null);
+  const [signalLog, setSignalLog] = useState<TubeSignalLogEntry[]>([]);
+  const [activePulses, setActivePulses] = useState<ActiveTubePulse[]>([]);
+  const pulseSeqRef = useRef(1);
+  const cameraPoseRef = useRef<{ pos: [number, number, number]; target: [number, number, number] } | null>(null);
+  const camTokenRef = useRef(1);
+  const [cameraCommand, setCameraCommand] = useState<StageCameraCommand | null>(null);
+  const [story, setStory] = useState<Studio5dStory>(() => loadStudio5dStory() ?? createEmptyStory(appName));
+  const [storyOpen, setStoryOpen] = useState(false);
+  const [storyPlaying, setStoryPlaying] = useState(false);
+  const [storyPresentMode, setStoryPresentMode] = useState(false);
+  const [storyElapsedMs, setStoryElapsedMs] = useState(0);
+  const lastStoryBeatRef = useRef<number>(-1);
   const [toolboxOpen, setToolboxOpen] = useState(false);
   const [activeHolonBrush, setActiveHolonBrush] = useState<HolonToolboxItem | null>(null);
   const [selectedHolonCoord, setSelectedHolonCoord] = useState<{
@@ -634,6 +676,201 @@ export function Mc5dFlowStudio({
   const selectedBlockKey = selectedBlock
     ? holonCoordKey(selectedBlock.t, selectedBlock.x, selectedBlock.y, selectedBlock.z)
     : null;
+
+  useEffect(() => {
+    saveStudio5dStory(story);
+  }, [story]);
+
+  const tubeReport = useMemo(() => {
+    if (!selectedTubeId) return null;
+    return inspectVoxelTube(displayWorld, selectedTubeId, {
+      widgets,
+      handlers,
+      fallbackLisp: lispCode.split('\n')[0],
+      seqId: pulseSeqRef.current,
+    });
+  }, [selectedTubeId, displayWorld, widgets, handlers, lispCode]);
+
+  const fireTubePulse = useCallback(
+    (tubeId: string, rawValue: string) => {
+      const rep = inspectVoxelTube(displayWorld, tubeId, {
+        widgets,
+        handlers,
+        fallbackLisp: lispCode.split('\n')[0],
+        seqId: pulseSeqRef.current,
+      });
+      if (!rep) return;
+      const seq = pulseSeqRef.current++;
+      const res = executeTubeTestPulse(rep, rawValue, seq);
+
+      const pulseId = `pulse_${seq}`;
+      const now = performance.now();
+      setActivePulses((prev) => [
+        ...prev.slice(-10),
+        {
+          id: pulseId,
+          tubeId,
+          value: res.targetValue,
+          colorHex: res.decision === 'ALLOW' ? '#34D399' : '#FB7185',
+          startedAtMs: now,
+          durationMs: 900,
+        },
+      ]);
+      window.setTimeout(() => {
+        setActivePulses((prev) => prev.filter((p) => p.id !== pulseId));
+      }, 980);
+
+      setSignalLog((prev) => [
+        ...prev.slice(-39),
+        {
+          id: seq,
+          epoch: rep.edge.epochT,
+          tubeId,
+          rawValue,
+          clampedValue: res.clampedValue,
+          cycles: res.cycles,
+          decision: res.decision,
+          output: res.vmError ? `ERR:${res.vmError}` : res.targetValue,
+        },
+      ]);
+
+      // Live target morphism update when holon exists
+      const targetHolon = getHolonAt(displayWorld, rep.target.t, rep.target.x, rep.target.y, rep.target.z);
+      if (targetHolon) {
+        commitActiveWorld(
+          updateHolonMeta(displayWorld, rep.target.t, rep.target.x, rep.target.y, rep.target.z, {
+            ...targetHolon,
+            selfState: {
+              ...targetHolon.selfState,
+              prevValue: targetHolon.selfState.value,
+              value: res.targetValue,
+              lastOutput: res.targetValue,
+              onChangeCount: targetHolon.selfState.onChangeCount + 1,
+            },
+          })
+        );
+      }
+    },
+    [displayWorld, widgets, handlers, lispCode, commitActiveWorld]
+  );
+
+  // Story playback loop
+  useEffect(() => {
+    if (!storyPlaying || story.beats.length === 0) return;
+    let last = performance.now();
+    const total = getStoryTotalDurationMs(story);
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(200, now - last);
+      last = now;
+      setStoryElapsedMs((prev) => {
+        const next = prev + dt;
+        if (next >= total) {
+          setStoryPlaying(false);
+          return total;
+        }
+        return next;
+      });
+    }, 60);
+    return () => window.clearInterval(id);
+  }, [storyPlaying, story]);
+
+  const activeStorySample = useMemo(
+    () => (storyOpen || storyPresentMode || storyPlaying ? sampleStoryAtElapsed(story, storyElapsedMs) : null),
+    [storyOpen, storyPresentMode, storyPlaying, story, storyElapsedMs]
+  );
+
+  useEffect(() => {
+    if (!activeStorySample || !activeStorySample.activeBeat) return;
+    const beat = activeStorySample.activeBeat;
+    if (storyPlaying || storyPresentMode) {
+      setCameraCommand({
+        pos: activeStorySample.cameraPos,
+        target: activeStorySample.cameraTarget,
+        token: camTokenRef.current++,
+        instant: storyPlaying,
+      });
+      if (beat.epochT !== activeT) {
+        setActiveT(beat.epochT);
+      }
+    }
+    if (storyPlaying && activeStorySample.beatIndex !== lastStoryBeatRef.current) {
+      lastStoryBeatRef.current = activeStorySample.beatIndex;
+      if (beat.injectPulse) {
+        fireTubePulse(beat.injectPulse.tubeId, beat.injectPulse.value);
+      }
+    }
+  }, [activeStorySample, storyPlaying, storyPresentMode, activeT, fireTubePulse]);
+
+  const effectiveFocusBlockKeys = useMemo(() => {
+    if ((storyPlaying || storyPresentMode) && activeStorySample?.activeBeat?.focusBlockKeys.length) {
+      return activeStorySample.activeBeat.focusBlockKeys;
+    }
+    if (tracedTubePath && tracedTubePath.selectedTubeId === selectedTubeId) {
+      return tracedTubePath.blockKeys;
+    }
+    return undefined;
+  }, [storyPlaying, storyPresentMode, activeStorySample, tracedTubePath, selectedTubeId]);
+
+  const effectiveHighlightedTubeIds = useMemo(() => {
+    if ((storyPlaying || storyPresentMode) && activeStorySample?.activeBeat?.focusTubeIds.length) {
+      return activeStorySample.activeBeat.focusTubeIds;
+    }
+    if (tracedTubePath && tracedTubePath.selectedTubeId === selectedTubeId) {
+      return tracedTubePath.tubeIds;
+    }
+    return undefined;
+  }, [storyPlaying, storyPresentMode, activeStorySample, tracedTubePath, selectedTubeId]);
+
+  const handleCaptureStoryBeat = useCallback(() => {
+    const pose = cameraPoseRef.current ?? {
+      pos: [7.8, 6.8, 11.8] as [number, number, number],
+      target: [0, 1.5, 0] as [number, number, number],
+    };
+    const beat: Studio5dStoryBeat = {
+      id: makeStoryBeatId(story),
+      title: selectedBlockKey
+        ? `Focus ${selectedBlockKey}`
+        : selectedTubeId
+          ? `Inspect Tube`
+          : `Epoch t=${activeT} Shot #${story.beats.length + 1}`,
+      caption: selectedBlockKey
+        ? `Deterministic 3D morphism spotlight at ${selectedBlockKey}.`
+        : selectedTubeId
+          ? `Typed signal tube inspection (${selectedTubeId}).`
+          : `Captured camera angle inside epoch t=${activeT}.`,
+      durationMs: 3200,
+      easing: 'smoothstep',
+      cameraPos: [...pose.pos],
+      cameraTarget: [...pose.target],
+      epochT: activeT,
+      focusBlockKeys: selectedBlockKey ? [selectedBlockKey] : [],
+      focusTubeIds: selectedTubeId ? [selectedTubeId] : [],
+    };
+    setStory((prev) => addStoryBeat(prev, beat));
+    setStoryOpen(true);
+  }, [story, selectedBlockKey, selectedTubeId, activeT]);
+
+  const handleJumpToStoryBeat = useCallback(
+    (idx: number) => {
+      if (story.beats.length === 0) return;
+      const clampedIdx = Math.max(0, Math.min(story.beats.length - 1, idx));
+      let acc = 0;
+      for (let i = 0; i < clampedIdx; i += 1) {
+        acc += Math.max(500, story.beats[i].durationMs);
+      }
+      const beat = story.beats[clampedIdx];
+      lastStoryBeatRef.current = clampedIdx;
+      setStoryElapsedMs(acc);
+      setActiveT(beat.epochT);
+      setCameraCommand({
+        pos: beat.cameraPos,
+        target: beat.cameraTarget,
+        token: camTokenRef.current++,
+      });
+    },
+    [story]
+  );
 
   const selectedMatchedNode = useMemo(() => {
     if (!selectedBlock) return null;
@@ -2099,6 +2336,34 @@ export function Mc5dFlowStudio({
                   <ShieldCheck className="h-3 w-3" />
                   <span>Proofs</span>
                 </button>
+                <button
+                  type="button"
+                  aria-pressed={renderStyle === 'morphism'}
+                  onClick={() => setRenderStyle((m) => (m === 'morphism' ? 'classic' : 'morphism'))}
+                  title="Toggle procedural 3D morphisms vs classic voxel cubes"
+                  className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                    renderStyle === 'morphism'
+                      ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-800 dark:text-cyan-300'
+                      : 'border-slate-200 bg-white text-slate-500 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-400'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>{renderStyle === 'morphism' ? '3D Morphisms' : 'Classic'}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={storyOpen}
+                  onClick={() => setStoryOpen((v) => !v)}
+                  title="Open Studio 5D Visual Story authoring & playback"
+                  className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                    storyOpen || storyPresentMode
+                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                      : 'border-slate-200 bg-white text-slate-500 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-400'
+                  }`}
+                >
+                  <Play className="h-3 w-3" />
+                  <span>Story</span>
+                </button>
 
                 {epocPlanet && epocPlanet.specialists.length > 1 && (
                   <div className="flex items-center gap-0.5 border-l border-slate-200 pl-1.5 font-mono text-[9.5px] dark:border-slate-700/80">
@@ -2180,6 +2445,114 @@ export function Mc5dFlowStudio({
               onDropHolon={handleDropHolon}
               onSelectHolon={(coord) => {
                 setSelectedHolonCoord(coord);
+              }}
+              renderStyle={renderStyle}
+              selectedTubeId={selectedTubeId}
+              highlightedTubeIds={effectiveHighlightedTubeIds}
+              focusBlockKeys={effectiveFocusBlockKeys}
+              onSelectTube={(tubeId) => {
+                setSelectedTubeId(tubeId);
+                if (!tubeId) setTracedTubePath(null);
+              }}
+              activePulses={activePulses}
+              cameraCommand={cameraCommand}
+              cameraPoseRef={cameraPoseRef}
+            />
+
+            <TubeInspectorDrawer
+              report={tubeReport}
+              tracedPath={tracedTubePath}
+              signalLog={signalLog}
+              onClose={() => {
+                setSelectedTubeId(null);
+                setTracedTubePath(null);
+              }}
+              onFocusEndpoint={(coord) => {
+                setActiveT(coord.t);
+                setSelectedBlock(coord);
+                const wx = Number(((coord.x - 1.5) * 1.12).toFixed(2));
+                const wy = Number((coord.y * 1.06 + 0.5).toFixed(2));
+                const wz = Number(((coord.z - 1.5) * 1.12).toFixed(2));
+                setCameraCommand({
+                  pos: [wx + 3.4, wy + 2.6, wz + 4.8],
+                  target: [wx, wy, wz],
+                  token: camTokenRef.current++,
+                });
+              }}
+              onTracePath={() => {
+                if (!selectedTubeId) return;
+                setTracedTubePath((prev) =>
+                  prev && prev.selectedTubeId === selectedTubeId
+                    ? null
+                    : traceTubePath(displayWorld, selectedTubeId)
+                );
+              }}
+              onInjectPulse={(val) => {
+                if (!selectedTubeId) return;
+                fireTubePulse(selectedTubeId, val);
+              }}
+            />
+
+            <Studio5dStoryPanel
+              open={storyOpen}
+              story={story}
+              elapsedMs={storyElapsedMs}
+              playing={storyPlaying}
+              presentMode={storyPresentMode}
+              onClose={() => {
+                setStoryOpen(false);
+                setStoryPlaying(false);
+              }}
+              onTogglePlay={() => {
+                if (story.beats.length === 0) return;
+                setStoryPlaying((p) => {
+                  const next = !p;
+                  if (next && storyElapsedMs >= getStoryTotalDurationMs(story)) {
+                    setStoryElapsedMs(0);
+                    lastStoryBeatRef.current = -1;
+                  }
+                  return next;
+                });
+              }}
+              onScrub={(ms) => {
+                setStoryPlaying(false);
+                setStoryElapsedMs(ms);
+                const s = sampleStoryAtElapsed(story, ms);
+                if (s.activeBeat) {
+                  setActiveT(s.activeBeat.epochT);
+                  setCameraCommand({
+                    pos: s.cameraPos,
+                    target: s.cameraTarget,
+                    token: camTokenRef.current++,
+                    instant: true,
+                  });
+                }
+              }}
+              onTogglePresentMode={() => setStoryPresentMode((v) => !v)}
+              onCaptureBeat={handleCaptureStoryBeat}
+              onAutoGenerate={() => {
+                const next = autoGenerateStoryFromScene(displayWorld, appName, {
+                  epochT: activeT,
+                  lispSnippet: lispCode,
+                  asmSnippet: asmCode,
+                });
+                setStory(next);
+                setStoryElapsedMs(0);
+                lastStoryBeatRef.current = -1;
+                setStoryOpen(true);
+              }}
+              onUpdateBeat={(id, patch) => setStory((prev) => updateStoryBeat(prev, id, patch))}
+              onDeleteBeat={(id) => setStory((prev) => deleteStoryBeat(prev, id))}
+              onDuplicateBeat={(id) => setStory((prev) => duplicateStoryBeat(prev, id))}
+              onReorderBeat={(id, dir) => setStory((prev) => reorderStoryBeat(prev, id, dir))}
+              onJumpToBeat={handleJumpToStoryBeat}
+              onImportJson={(raw) => {
+                const imported = importStoryJson(raw);
+                if (!imported) return false;
+                setStory(imported);
+                setStoryElapsedMs(0);
+                lastStoryBeatRef.current = -1;
+                return true;
               }}
             />
 
