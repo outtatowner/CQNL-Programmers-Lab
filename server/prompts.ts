@@ -18,6 +18,8 @@ export const ALLOWED_AI_MODES = new Set<AiAssistMode>([
   'ux_post_tidy',
   'data_synthesize',
   'visual_verify',
+  'multimedia_architect',
+  'edge_compute_architect',
   'spec_review',
 ]);
 
@@ -134,6 +136,25 @@ const SPEC_REVIEW_SCHEMA_HINT = `{
   "rationale": "why this rewrite keeps the step faithful to the spec"
 }`;
 
+const MULTIMEDIA_ARCHITECT_SCHEMA_HINT = `{
+  "summary": "one crisp sentence describing the display, framebuffer, DMA/PPA, and camera/codec pipeline",
+  "framebufferMode": "single_spi_strip|double_psram_dsi|single_oled",
+  "displayProfile": "240x240|320x240|800x480|1024x600|1280x800|1920x1080",
+  "accelerators": ["PPA_2D_DMA", "MIPI_DSI", "MIPI_CSI_ISP", "H264_JPEG"],
+  "psramBudgetKb": 4096,
+  "recommendations": ["concise actionable engineering note"]
+}`;
+
+const EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT = `{
+  "summary": "one crisp sentence describing the EPOC core/slot allocation and PSRAM arena plan",
+  "epocPreset": "quad_planet|s3_n16r8_planet|s3_n32r16v_planet|p4_edge_compute_planet",
+  "busSlots": 8,
+  "coreAssignments": [{ "core": "HP0|HP1|LP0|Core0|Core1", "role": "UI/MIPI-DSI|Compute/PIE|Sensor/Watchdog", "arenaKb": 1024 }],
+  "wirelessNote": "integrated Wi-Fi/BLE or ESP32-C6 SDIO companion note",
+  "pinLockoutWarnings": ["reserved GPIO reminder if applicable"],
+  "recommendations": ["concise actionable engineering note"]
+}`;
+
 export function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<string, unknown>): string {
   const specDigest = typeof ctx.specDigest === 'string' ? ctx.specDigest.trim().slice(0, 1400) : '';
   const peerHandoffBlock =
@@ -142,6 +163,8 @@ export function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Recor
     typeof ctx.existingSpecBlock === 'string' ? ctx.existingSpecBlock.trim().slice(0, 1800) : '';
   const rewrittenQuery =
     typeof ctx.rewrittenQuery === 'string' ? ctx.rewrittenQuery.trim().slice(0, 1000) : '';
+  const webSearchBlock =
+    typeof ctx.webSearchBlock === 'string' ? ctx.webSearchBlock.trim().slice(0, 3200) : '';
   const blockCtx =
     ctx.selectedBlock && typeof ctx.selectedBlock === 'object'
       ? JSON.stringify(ctx.selectedBlock).slice(0, 420)
@@ -152,8 +175,10 @@ export function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Recor
   delete safeCtx.peerArtifacts;
   delete safeCtx.existingSpecBlock;
   delete safeCtx.rewrittenQuery;
+  delete safeCtx.webSearchBlock;
   const ctxSummary = JSON.stringify(safeCtx).slice(0, 1600);
   const groundingPrefix = [
+    webSearchBlock ? `${webSearchBlock}` : '',
     rewrittenQuery ? `CQNL REWRITTEN QUERY (from Spec Review):\n${rewrittenQuery}` : '',
     peerHandoffBlock ? `${peerHandoffBlock}` : '',
     existingSpecBlock ? `EXISTING PROJECT SPEC (revise & build upon this):\n${existingSpecBlock}` : '',
@@ -263,6 +288,22 @@ export function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Recor
       `Framebuffer & widget telemetry: ${ctxSummary}\n` +
       `Check clipping, round-bezel margins, widget overlaps, legibility, label truncation, and touch-target sizing. Provide concrete widgetFixes with clamped integer coordinates when needed.\n` +
       `Respond with JSON only matching this shape:\n${VISUAL_VERIFY_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'multimedia_architect') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `You are the Multimedia & Framebuffer Architect designing the /dev/fb1, display DMA/PPA, camera/codec, and PSRAM pipeline for: "${prompt}".\n` +
+      `Context: ${ctxSummary}\n` +
+      `Respond with JSON only matching this shape:\n${MULTIMEDIA_ARCHITECT_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'edge_compute_architect') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `You are the EPOC & Edge Compute Architect allocating 44:16:4 specialist bus slots, core assignments (Core0/Core1 or HP0/HP1/LP0), PSRAM arenas, and pinout lockouts for: "${prompt}".\n` +
+      `Context: ${ctxSummary}\n` +
+      `Respond with JSON only matching this shape:\n${EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT}`
     );
   }
   return (

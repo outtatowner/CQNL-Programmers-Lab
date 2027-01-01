@@ -8,6 +8,11 @@ import {
   buildComponentsKnowledgeBase,
   renderComponentsLlmPromptDigest,
 } from './components_kb';
+import {
+  MEMBER_DATASET_PROMPT_BUDGET,
+  THINKING_BUFFER_DIRECTIVE,
+  WEB_SEARCH_INSISTENCE_DIRECTIVE,
+} from './team_member_datasets';
 
 export type CqnlAiMode =
   | 'idea'
@@ -68,7 +73,7 @@ export type CqnlSpecSectionId =
   | 'COMPONENTS_KB';
 
 export const CQNL_SPEC_VERSION = 'CQNL-1.0/4dOS';
-export const CQNL_CUSTOM_CONTEXT_MAX_CHARS = 4000;
+export const CQNL_CUSTOM_CONTEXT_MAX_CHARS = 12000;
 
 export const CQNL_AI_MODE_ORDER: ReadonlyArray<CqnlAiMode> = [
   'idea',
@@ -339,6 +344,12 @@ export interface ComposeSystemPromptOptions {
   /** Stage spec to attach when specMode === 'selected'. */
   selectedSpecStage?: CqnlAiMode;
   customContextBlock?: unknown;
+  /** Expanded per-member CQNL/EBBE/4dOS/Qt<T>/ASM/LISP/EPOC reference dataset block. */
+  memberDatasetBlock?: unknown;
+  /** Insist on live web search refinement when the team member is capable. */
+  insistWebSearch?: boolean;
+  /** Encourage structured thinking-buffer reasoning alongside strict JSON output. */
+  enableThinking?: boolean;
 }
 
 export function normalizeCqnlSpecMode(
@@ -365,7 +376,8 @@ export function normalizeCqnlSpecStage(
 /**
  * Composes the final system prompt sent to Ollama for any stage, preserving the
  * base JSON-only instruction while attaching the selected spec, stage-scoped spec,
- * or no extra spec — plus the user's custom Ollama context block.
+ * expanded per-member domain dataset, web-research mandate, thinking guidance,
+ * and the user's custom Ollama context block.
  */
 export function buildCqnlStageSystemPrompt(
   mode: CqnlAiMode,
@@ -380,6 +392,25 @@ export function buildCqnlStageSystemPrompt(
   } else if (specMode === 'selected') {
     const targetStage = normalizeCqnlSpecStage(opts?.selectedSpecStage, mode);
     parts.push(getCqnlStageSpec(targetStage).text);
+  }
+
+  if (typeof opts?.memberDatasetBlock === 'string') {
+    const cleanedMember = opts.memberDatasetBlock
+      .replace(/\u0000/g, '')
+      .replace(/\r\n?/g, '\n')
+      .trim()
+      .slice(0, MEMBER_DATASET_PROMPT_BUDGET);
+    if (cleanedMember) {
+      parts.push(cleanedMember);
+    }
+  }
+
+  if (opts?.insistWebSearch) {
+    parts.push(WEB_SEARCH_INSISTENCE_DIRECTIVE);
+  }
+
+  if (opts?.enableThinking !== false) {
+    parts.push(THINKING_BUFFER_DIRECTIVE);
   }
 
   const custom = sanitizeCustomContextBlock(opts?.customContextBlock);

@@ -10,8 +10,13 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  BookOpen,
+  Brain,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
+  Globe,
   GripVertical,
   Plus,
   RotateCcw,
@@ -47,6 +52,14 @@ import {
   type StudioTeam,
   type StudioTeamId,
 } from '../engine/ollama_config';
+import {
+  STEP_CUSTOM_DATASET_MAX_CHARS,
+  TEAM_KNOWLEDGE_DOMAINS,
+  buildMemberDatasetPrompt,
+  getDefaultDomainsForStage,
+  getDefaultWebSearchForStage,
+  type TeamKnowledgeDomainId,
+} from '../engine/team_member_datasets';
 
 export interface TeamsPanelProps {
   onBackToStudio?: () => void;
@@ -183,6 +196,19 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
     setDropStepIdx(null);
   };
 
+  const [expandedDatasetSlotId, setExpandedDatasetSlotId] = useState<string | null>(null);
+  const [previewCompiledSlotId, setPreviewCompiledSlotId] = useState<string | null>(null);
+
+  const toggleDomainForStep = (idx: number, domainId: TeamKnowledgeDomainId) => {
+    const step = activeTeam.steps[idx];
+    if (!step) return;
+    const current = step.knowledgeDomains ?? getDefaultDomainsForStage(step.stage);
+    const next = current.includes(domainId)
+      ? current.filter((d) => d !== domainId)
+      : [...current, domainId];
+    patchStepAt(idx, { knowledgeDomains: next });
+  };
+
   const addMemberStep = (stage: ConfigurableStageKey, label?: string) => {
     if (activeTeam.steps.length >= MAX_PIPELINE_STEPS) {
       setNotice({ kind: 'info', text: `Maximum ${MAX_PIPELINE_STEPS} member steps per team.` });
@@ -198,6 +224,9 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
         stage,
         enabled: true,
         iterations: 1,
+        knowledgeDomains: getDefaultDomainsForStage(stage),
+        enableWebSearch: getDefaultWebSearchForStage(stage),
+        enableThinking: true,
         ...(label ? { label } : {}),
       },
     ]);
@@ -216,8 +245,26 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
     const nonce = Date.now().toString(36).slice(-3);
     updateActiveTeamSteps((steps) => [
       ...steps,
-      { id: `team_${activeTeam.id}_${a}_${nonce}`, stage: a, enabled: true, label: aLabel, iterations: 1 },
-      { id: `team_${activeTeam.id}_${b}_${nonce}`, stage: b, enabled: true, label: bLabel, iterations: 1 },
+      {
+        id: `team_${activeTeam.id}_${a}_${nonce}`,
+        stage: a,
+        enabled: true,
+        label: aLabel,
+        iterations: 1,
+        knowledgeDomains: getDefaultDomainsForStage(a),
+        enableWebSearch: getDefaultWebSearchForStage(a),
+        enableThinking: true,
+      },
+      {
+        id: `team_${activeTeam.id}_${b}_${nonce}`,
+        stage: b,
+        enabled: true,
+        label: bLabel,
+        iterations: 1,
+        knowledgeDomains: getDefaultDomainsForStage(b),
+        enableWebSearch: getDefaultWebSearchForStage(b),
+        enableThinking: true,
+      },
     ]);
     setNotice({ kind: 'ok', text: `Added ${aLabel} ↔ ${bLabel} loop to ${activeTeam.name}.` });
   };
@@ -673,11 +720,149 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
                     maxLength={STEP_NOTES_MAX_CHARS}
                     value={slot.notes ?? ''}
                     onChange={(e) => patchStepAt(idx, { notes: e.target.value })}
-                    placeholder="Instructions injected into this member's LLM prompt & debug log..."
+                    placeholder="Instructions injected into this member's LLM prompt & tuning log..."
                     aria-label={`Notes for ${activeTeam.name} step ${idx + 1}`}
                     className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-700 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-200"
                   />
                 </div>
+
+                {/* Row 3: Per-Member Domain Dataset Packs + Thinking & Web Search Controls */}
+                {(() => {
+                  const activeDomains = slot.knowledgeDomains ?? getDefaultDomainsForStage(slot.stage);
+                  const webSearchOn =
+                    typeof slot.enableWebSearch === 'boolean'
+                      ? slot.enableWebSearch
+                      : getDefaultWebSearchForStage(slot.stage);
+                  const thinkingOn = slot.enableThinking !== false;
+                  const compiled = buildMemberDatasetPrompt({
+                    stage: slot.stage,
+                    label: slot.label,
+                    knowledgeDomains: activeDomains,
+                    customDataset: slot.customDataset,
+                    notes: slot.notes,
+                    enableWebSearch: webSearchOn,
+                    enableThinking: thinkingOn,
+                  });
+                  const isExpanded = expandedDatasetSlotId === slot.id;
+                  const isPreviewOpen = previewCompiledSlotId === slot.id;
+
+                  return (
+                    <div className="mt-2 space-y-1.5 pl-6">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="shrink-0 font-mono text-[9.5px] font-semibold uppercase tracking-wide text-slate-400">
+                          Dataset
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {TEAM_KNOWLEDGE_DOMAINS.map((pack) => {
+                            const selected = activeDomains.includes(pack.id);
+                            return (
+                              <button
+                                key={pack.id}
+                                type="button"
+                                onClick={() => toggleDomainForStep(idx, pack.id)}
+                                title={`${pack.title}: ${pack.summary}`}
+                                aria-pressed={selected}
+                                className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold transition-colors ${
+                                  selected
+                                    ? 'border-violet-500/60 bg-violet-500/15 text-violet-700 dark:text-violet-200'
+                                    : 'border-slate-200 bg-white text-slate-400 hover:text-slate-700 dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-500 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                {pack.shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                          <label
+                            title="Request thinking/reasoning buffer capture for this agent (gracefully falls back when a model does not emit reasoning tokens)."
+                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-sky-700 dark:text-sky-300"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={thinkingOn}
+                              onChange={(e) => patchStepAt(idx, { enableThinking: e.target.checked })}
+                              className="h-3 w-3 accent-sky-500"
+                            />
+                            <Brain className="h-3 w-3" />
+                            <span>Think</span>
+                          </label>
+                          <label
+                            title="Insist on live web searches to refine technical definitions, pinouts, and protocols when this member is capable."
+                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-300"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={webSearchOn}
+                              onChange={(e) => patchStepAt(idx, { enableWebSearch: e.target.checked })}
+                              className="h-3 w-3 accent-emerald-500"
+                            />
+                            <Globe className="h-3 w-3" />
+                            <span>Web Search</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedDatasetSlotId(isExpanded ? null : slot.id)
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3 w-3" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3" />
+                            )}
+                            <BookOpen className="h-3 w-3" />
+                            <span className="tabular-nums">~{compiled.approxTokens} tok</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="space-y-2 rounded-lg border border-slate-200 bg-white/80 p-2.5 dark:border-slate-800 dark:bg-[#080B12]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              Member Custom Reference Dataset ({slot.label || meta.label})
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-slate-400 tabular-nums">
+                                {(slot.customDataset?.length ?? 0)}/{STEP_CUSTOM_DATASET_MAX_CHARS} chars · total ~{compiled.approxTokens} tok
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewCompiledSlotId(isPreviewOpen ? null : slot.id)
+                                }
+                                className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                              >
+                                {isPreviewOpen ? 'Hide Compiled Pack' : 'Inspect Full Pack'}
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            rows={4}
+                            maxLength={STEP_CUSTOM_DATASET_MAX_CHARS}
+                            value={slot.customDataset ?? ''}
+                            onChange={(e) =>
+                              patchStepAt(idx, {
+                                customDataset: e.target.value.slice(0, STEP_CUSTOM_DATASET_MAX_CHARS),
+                              })
+                            }
+                            placeholder="Paste member-specific CQNL/EBBE/4dOS/Qt<T>/ASM/LISP/EPOC examples, pinout tables, calibration constants, or JSON tuning exemplars..."
+                            aria-label={`Custom reference dataset for ${activeTeam.name} step ${idx + 1}`}
+                            className="w-full rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[10.5px] leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-200"
+                          />
+                          {isPreviewOpen && (
+                            <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded border border-slate-200 bg-slate-100 p-2 font-mono text-[10px] leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-[#05080F] dark:text-slate-300">
+                              {compiled.text || '(No domain packs or custom dataset enabled for this member.)'}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}

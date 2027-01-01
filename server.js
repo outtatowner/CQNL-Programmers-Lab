@@ -8,6 +8,148 @@ import { fileURLToPath } from "url";
 // server/config.ts
 import { execFileSync } from "child_process";
 import os from "os";
+
+// src/engine/thinking_extract.ts
+var OPEN_TAGS = ["<think>", "<thought>", "<reasoning>"];
+var CLOSE_TAGS = ["</think>", "</thought>", "</reasoning>"];
+var MAX_THINKING_BUFFER_CHARS = 65536;
+function extractChunkThinking(chunk) {
+  if (!chunk || typeof chunk !== "object") return "";
+  const obj = chunk;
+  const msg = obj.message && typeof obj.message === "object" ? obj.message : void 0;
+  const candidates = [
+    msg?.thinking,
+    msg?.reasoning,
+    msg?.reasoning_content,
+    obj.thinking,
+    obj.reasoning,
+    obj.reasoning_content
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.length > 0) {
+      return c;
+    }
+  }
+  return "";
+}
+function extractInlineThinkingFromText(raw) {
+  if (!raw) {
+    return { thinking: "", content: "", foundInlineTag: false };
+  }
+  const thinkingParts = [];
+  let foundInlineTag = false;
+  let remaining = raw.replace(
+    /<(think|thought|reasoning)>([\s\S]*?)<\/\1>/gi,
+    (_m, _tag, inner) => {
+      foundInlineTag = true;
+      if (inner.trim()) thinkingParts.push(inner.trim());
+      return "";
+    }
+  );
+  const unclosedMatch = remaining.match(/<(think|thought|reasoning)>([\s\S]*)$/i);
+  if (unclosedMatch && typeof unclosedMatch.index === "number") {
+    foundInlineTag = true;
+    const inner = unclosedMatch[2] ?? "";
+    if (inner.trim()) thinkingParts.push(inner.trim());
+    remaining = remaining.slice(0, unclosedMatch.index);
+  }
+  return {
+    thinking: thinkingParts.join("\n\n").slice(0, MAX_THINKING_BUFFER_CHARS),
+    content: remaining.trim(),
+    foundInlineTag
+  };
+}
+function createStreamingThinkExtractor() {
+  let inThink = false;
+  let activeCloseTag = "</think>";
+  let pending = "";
+  let detectedInline = false;
+  const findNextOpenTag = (s) => {
+    const lower = s.toLowerCase();
+    let bestIdx = -1;
+    let bestOpenLen = 0;
+    let bestClose = "</think>";
+    for (let i = 0; i < OPEN_TAGS.length; i += 1) {
+      const idx = lower.indexOf(OPEN_TAGS[i]);
+      if (idx >= 0 && (bestIdx < 0 || idx < bestIdx)) {
+        bestIdx = idx;
+        bestOpenLen = OPEN_TAGS[i].length;
+        bestClose = CLOSE_TAGS[i];
+      }
+    }
+    return bestIdx >= 0 ? { index: bestIdx, openLen: bestOpenLen, closeTag: bestClose } : null;
+  };
+  const trailingPartialTagLength = (s, tags) => {
+    const lower = s.toLowerCase();
+    const maxLen = Math.max(...tags.map((t) => t.length)) - 1;
+    const checkStart = Math.max(0, lower.length - maxLen);
+    for (let i = checkStart; i < lower.length; i += 1) {
+      const suffix = lower.slice(i);
+      if (tags.some((t) => t.startsWith(suffix))) {
+        return suffix.length;
+      }
+    }
+    return 0;
+  };
+  const push = (chunk) => {
+    if (!chunk) {
+      return { thinkingDelta: "", contentDelta: "", sawInlineTag: detectedInline };
+    }
+    pending += chunk;
+    let thinkingDelta = "";
+    let contentDelta = "";
+    while (pending.length > 0) {
+      if (!inThink) {
+        const hit = findNextOpenTag(pending);
+        if (hit) {
+          if (hit.index > 0) contentDelta += pending.slice(0, hit.index);
+          pending = pending.slice(hit.index + hit.openLen);
+          inThink = true;
+          activeCloseTag = hit.closeTag;
+          detectedInline = true;
+          continue;
+        }
+        const hold = trailingPartialTagLength(pending, OPEN_TAGS);
+        if (hold < pending.length) {
+          contentDelta += pending.slice(0, pending.length - hold);
+          pending = pending.slice(pending.length - hold);
+        }
+        break;
+      } else {
+        const lower = pending.toLowerCase();
+        const closeIdx = lower.indexOf(activeCloseTag);
+        if (closeIdx >= 0) {
+          if (closeIdx > 0) thinkingDelta += pending.slice(0, closeIdx);
+          pending = pending.slice(closeIdx + activeCloseTag.length);
+          inThink = false;
+          continue;
+        }
+        const hold = trailingPartialTagLength(pending, [activeCloseTag]);
+        if (hold < pending.length) {
+          thinkingDelta += pending.slice(0, pending.length - hold);
+          pending = pending.slice(pending.length - hold);
+        }
+        break;
+      }
+    }
+    return { thinkingDelta, contentDelta, sawInlineTag: detectedInline };
+  };
+  const flush = () => {
+    if (!pending) {
+      return { thinkingDelta: "", contentDelta: "", sawInlineTag: detectedInline };
+    }
+    const rest = pending;
+    pending = "";
+    return inThink ? { thinkingDelta: rest, contentDelta: "", sawInlineTag: detectedInline } : { thinkingDelta: "", contentDelta: rest, sawInlineTag: detectedInline };
+  };
+  return {
+    push,
+    flush,
+    sawInlineTag: () => detectedInline
+  };
+}
+
+// server/config.ts
 var PORT = Number(process.env.PORT || 3e3);
 var OLLAMA_BASE = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").replace(/\/$/, "");
 var OLLAMA_MODEL = process.env.OLLAMA_MODEL || "llama3.2";
@@ -106,7 +248,7 @@ async function ollamaAvailable(base = OLLAMA_BASE) {
   }
 }
 function extractJson(text) {
-  let candidate = text.trim();
+  let candidate = extractInlineThinkingFromText(text).content.trim();
   if (!candidate) throw new Error("Empty model output.");
   const fenceMatch = candidate.match(/```(?:json|JSON)?\s*([\s\S]*?)```/);
   if (fenceMatch) candidate = fenceMatch[1].trim();
@@ -177,15 +319,14 @@ function extractJson(text) {
   const hint = lastErr instanceof Error ? lastErr.message : String(lastErr);
   throw new Error(`Failed to parse JSON from model output (${hint}).`);
 }
-async function callOllama(system, user, opts) {
+async function callOllamaWithThinking(system, user, opts) {
   const base = (opts?.base || OLLAMA_BASE).replace(/\/$/, "");
   const model = (opts?.model || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
   const numPredict = opts?.numPredict ?? Number(process.env.OLLAMA_NUM_PREDICT || 4096);
   const keepAlive = opts?.keepAlive || process.env.OLLAMA_KEEP_ALIVE || "24h";
-  const res = await fetch(`${base}/api/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const wantThinking = opts?.enableThinking !== false;
+  const postChat = (withThink) => {
+    const bodyObj = {
       model,
       stream: false,
       format: "json",
@@ -198,8 +339,29 @@ async function callOllama(system, user, opts) {
         { role: "system", content: system },
         { role: "user", content: user }
       ]
-    })
-  });
+    };
+    if (withThink) {
+      bodyObj.think = true;
+    }
+    return fetch(`${base}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyObj)
+    });
+  };
+  let usedThinkFallback = false;
+  let res = await postChat(wantThinking);
+  if (!res.ok && wantThinking && res.status === 400) {
+    const errText = await res.text().catch(() => "");
+    if (/think/i.test(errText)) {
+      usedThinkFallback = true;
+      res = await postChat(false);
+    } else {
+      throw Object.assign(new Error(`Ollama error ${res.status}: ${errText.slice(0, 300)}`), {
+        status: res.status
+      });
+    }
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw Object.assign(new Error(`Ollama error ${res.status}: ${body.slice(0, 300)}`), {
@@ -207,11 +369,20 @@ async function callOllama(system, user, opts) {
     });
   }
   const payload = await res.json();
-  const text = payload.message?.content ?? payload.response ?? "";
+  const nativeThinking = extractChunkThinking(payload);
+  const rawContent = payload.message?.content ?? payload.response ?? "";
+  const inlineParsed = extractInlineThinkingFromText(rawContent);
+  const combinedThinking = [nativeThinking, inlineParsed.thinking].filter(Boolean).join("\n\n").slice(0, MAX_THINKING_BUFFER_CHARS);
+  const text = inlineParsed.content || rawContent;
   if (!text.trim()) {
     throw Object.assign(new Error("Ollama returned an empty response."), { status: 502 });
   }
-  return text;
+  const thinkingStatus = !wantThinking ? "disabled" : nativeThinking ? "native" : inlineParsed.foundInlineTag ? "inline_tag" : usedThinkFallback ? "unsupported_fallback" : "not_emitted";
+  return {
+    text,
+    thinking: combinedThinking,
+    thinkingStatus
+  };
 }
 
 // server/routes/devfb.ts
@@ -1166,6 +1337,499 @@ function registerEsp32FlashRoutes(app, rootDir = path.resolve(process.cwd()), de
     const closed = stopActiveSerial();
     res.json({ ok: true, closed });
   });
+}
+
+// server/prompts.ts
+var ALLOWED_AI_MODES = /* @__PURE__ */ new Set([
+  "idea",
+  "handler",
+  "lisp_loop",
+  "6nf",
+  "uml_draft",
+  "uml_critique",
+  "ux_pre_layout",
+  "ui_synthesize",
+  "logic_synthesize",
+  "ux_post_tidy",
+  "data_synthesize",
+  "visual_verify",
+  "multimedia_architect",
+  "edge_compute_architect",
+  "spec_review"
+]);
+var SYSTEM_BASE = "You are the CQNL co-author assistant for an ESP32-S3 Studio. You speak in precise, runnable CQNL Lisp and structured JSON only. CRITICAL: Reply with ONE JSON object only. No markdown. No code fences. No preamble, no commentary, no trailing text. First character must be { or [.";
+var IDEA_SCHEMA_HINT = `Axiom: self := student. You are * (carrier). Propose only; the student seals. Never claim self. {
+  "appName": "string (2-4 words)",
+  "summary": "one sentence",
+  "lispLoop": "runnable CQNL Lisp with (define ...) (emit ...)",
+  "widgets": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|...", "label": "", "value": "", "x":0, "y":0, "w":0, "h":0, "action": "", "partId": "" }],
+  "handlers": [{ "label": "", "widgetIndex": 0, "event": "onClick|onChange|onTick", "fromState": "", "targetState": "", "rawExpr": "(emit ...)" }],
+  "atoms6nf": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }]
+}`;
+var HANDLER_SCHEMA_HINT = `{
+  "label": "",
+  "event": "onClick|onChange|onToggle|onTick|onBoot|onDbCommit",
+  "fromState": "",
+  "targetState": "",
+  "rawExpr": "(emit ...)",
+  "explanation": ""
+}`;
+var LISP_LOOP_SCHEMA_HINT = `{
+  "lispCode": "runnable CQNL Lisp with (define ...) (if ...) (emit ...)",
+  "explanation": ""
+}`;
+var ATOMS_6NF_SCHEMA_HINT = `{
+  "atoms": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }],
+  "explanation": ""
+}`;
+var UML_DRAFT_SCHEMA_HINT = `{
+  "name": "ShortAppName",
+  "description": "one concise sentence",
+  "classes": [{
+    "name": "ClassName",
+    "stereotype": "boundary|state-machine|specialist|entity|contract|actor",
+    "attributes": [{ "name": "reading", "type": "int32", "initialValue": "0" }],
+    "operations": [{ "name": "step", "params": "", "returnType": "int32", "schemeExpr": "(emit 1)" }],
+    "invariants": ["(>= reading 0)"],
+    "states": [{ "from": "IDLE", "event": "onTick", "guard": "1", "to": "ACTIVE", "action": "(emit 1)" }]
+  }],
+  "relations": [{ "from": "ClassA", "to": "ClassB", "kind": "message|composition|association|dependency", "label": "signal" }],
+  "userStories": [{ "actor": "operator", "targetClass": "ClassA", "text": "As an operator, when ... it ... so it feels ..." }]
+}`;
+var UML_CRITIQUE_SCHEMA_HINT = `{
+  "score": 85,
+  "ratified": true,
+  "summary": "one sentence summarizing refinement",
+  "invariantsToAdd": [{ "className": "ClassName", "invariant": "(>= reading 0)" }],
+  "statesToAdd": [{ "className": "CtrlClass", "from": "ACTIVE", "event": "onFault", "guard": "1", "to": "FAULT_SAFE", "action": "(emit 0)" }],
+  "storiesToAdd": [{ "actor": "operator", "text": "clean separated user story" }],
+  "resolvedIssues": ["what was tightened"],
+  "openQuestions": []
+}`;
+var UI_SYNTH_SCHEMA_HINT = `{
+  "appName": "string",
+  "summary": "one sentence",
+  "widgets": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|QProgressBar", "label": "", "value": "", "x": 10, "y": 40, "w": 100, "h": 44, "action": "(emit 1)", "partId": "potentiometer|push_button|thermistor_ntc|photoresistor_ldr|ultrasonic_hcsr04|rgb_led|active_buzzer|seg7_display|st7789_240|" }]
+}`;
+var LOGIC_SYNTH_SCHEMA_HINT = `{
+  "lispLoop": "runnable integer CQNL Lisp with (define ...) (if ...) (emit ...)",
+  "handlers": [{ "label": "", "widgetIndex": 0, "event": "onClick|onChange|onTick", "fromState": "IDLE", "targetState": "ACTIVE", "rawExpr": "(emit 1)" }],
+  "explanation": ""
+}`;
+var UX_PRE_LAYOUT_SCHEMA_HINT = `{
+  "theme": "compact_hud|instrument|multipage_console|round_dial",
+  "density": "airy|balanced|dense",
+  "useTabs": false,
+  "recommendedTabs": ["Live", "Controls"],
+  "gridUnit": 4,
+  "safeMarginPx": 8,
+  "minTouchHeight": 28,
+  "baseFontSize": 10,
+  "rationale": "one crisp UX sentence",
+  "zones": [{ "id": "header|primary|controls|status", "label": "", "purpose": "", "yRatio": 0, "heightRatio": 0.2 }],
+  "elements": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|QProgressBar|QSwitch|QComboBox", "label": "", "role": "readout|control|status|nav|action", "priority": 1, "partId": "", "accent": "sky|emerald|violet|amber|rose|slate" }]
+}`;
+var UX_POST_TIDY_SCHEMA_HINT = `{
+  "summary": "one crisp sentence describing UX tidy-up changes",
+  "uxScore": 92,
+  "notes": ["concise tidy action taken"],
+  "widgetUpdates": [{ "id": "existing_widget_id", "label": "optional concise label", "color": "sky|emerald|violet|amber|rose|slate", "x": 12, "y": 24, "w": 100, "h": 32, "fontSize": 10 }],
+  "flaggedUnwiredIds": ["optional widget id with no handler"]
+}`;
+var VISUAL_VERIFY_SCHEMA_HINT = `{
+  "verdict": "pass|warn|fail",
+  "score": 88,
+  "summary": "one crisp sentence describing /dev/fb1 visual quality",
+  "reasoning": "concise layout/contrast/legibility observations",
+  "issues": [{ "severity": "error|warn|info", "widgetId": "optional", "message": "", "fixHint": "" }],
+  "widgetFixes": [{ "widgetId": "", "x": 12, "y": 28, "w": 120, "h": 32, "label": "optional" }]
+}`;
+var SPEC_REVIEW_SCHEMA_HINT = `{
+  "cqnlQuery": "concise, precise CQNL-grounded instruction rewritten for the target specialist",
+  "specSummary": "one sentence reviewing how the existing spec governs this step",
+  "targetSpecialist": "ui_ux_sensors|logic_handlers|core_logic_control|datastore_virgin_boot|full_pipeline_revision",
+  "invariantsToHonor": ["(>= reading 0)"],
+  "relevantBindings": ["partId or widget/entity reference"],
+  "openQuestions": [],
+  "rationale": "why this rewrite keeps the step faithful to the spec"
+}`;
+var MULTIMEDIA_ARCHITECT_SCHEMA_HINT = `{
+  "summary": "one crisp sentence describing the display, framebuffer, DMA/PPA, and camera/codec pipeline",
+  "framebufferMode": "single_spi_strip|double_psram_dsi|single_oled",
+  "displayProfile": "240x240|320x240|800x480|1024x600|1280x800|1920x1080",
+  "accelerators": ["PPA_2D_DMA", "MIPI_DSI", "MIPI_CSI_ISP", "H264_JPEG"],
+  "psramBudgetKb": 4096,
+  "recommendations": ["concise actionable engineering note"]
+}`;
+var EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT = `{
+  "summary": "one crisp sentence describing the EPOC core/slot allocation and PSRAM arena plan",
+  "epocPreset": "quad_planet|s3_n16r8_planet|s3_n32r16v_planet|p4_edge_compute_planet",
+  "busSlots": 8,
+  "coreAssignments": [{ "core": "HP0|HP1|LP0|Core0|Core1", "role": "UI/MIPI-DSI|Compute/PIE|Sensor/Watchdog", "arenaKb": 1024 }],
+  "wirelessNote": "integrated Wi-Fi/BLE or ESP32-C6 SDIO companion note",
+  "pinLockoutWarnings": ["reserved GPIO reminder if applicable"],
+  "recommendations": ["concise actionable engineering note"]
+}`;
+function buildAiUserPrompt(mode, prompt, ctx) {
+  const specDigest = typeof ctx.specDigest === "string" ? ctx.specDigest.trim().slice(0, 1400) : "";
+  const peerHandoffBlock = typeof ctx.peerHandoffBlock === "string" ? ctx.peerHandoffBlock.trim().slice(0, 1800) : "";
+  const existingSpecBlock = typeof ctx.existingSpecBlock === "string" ? ctx.existingSpecBlock.trim().slice(0, 1800) : "";
+  const rewrittenQuery = typeof ctx.rewrittenQuery === "string" ? ctx.rewrittenQuery.trim().slice(0, 1e3) : "";
+  const webSearchBlock = typeof ctx.webSearchBlock === "string" ? ctx.webSearchBlock.trim().slice(0, 3200) : "";
+  const blockCtx = ctx.selectedBlock && typeof ctx.selectedBlock === "object" ? JSON.stringify(ctx.selectedBlock).slice(0, 420) : "";
+  const safeCtx = { ...ctx };
+  delete safeCtx.fbImageBase64;
+  delete safeCtx.peerHandoffBlock;
+  delete safeCtx.peerArtifacts;
+  delete safeCtx.existingSpecBlock;
+  delete safeCtx.rewrittenQuery;
+  delete safeCtx.webSearchBlock;
+  const ctxSummary = JSON.stringify(safeCtx).slice(0, 1600);
+  const groundingPrefix = [
+    webSearchBlock ? `${webSearchBlock}` : "",
+    rewrittenQuery ? `CQNL REWRITTEN QUERY (from Spec Review):
+${rewrittenQuery}` : "",
+    peerHandoffBlock ? `${peerHandoffBlock}` : "",
+    existingSpecBlock ? `EXISTING PROJECT SPEC (revise & build upon this):
+${existingSpecBlock}` : "",
+    specDigest ? `RATIFIED SPEC DOCUMENT:
+${specDigest}` : "",
+    blockCtx ? `FOCUSED 5D BLOCK CONTEXT:
+${blockCtx}` : ""
+  ].filter(Boolean).join("\n\n");
+  if (mode === "spec_review") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Review the existing Specification Document and rewrite the human query into a precise CQNL specialist query for: "${prompt}".
+Target specialist role: ${String(ctx.targetSpecialist ?? "full_pipeline_revision")} (${String(ctx.targetScope ?? "full project")}).
+Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${SPEC_REVIEW_SCHEMA_HINT}`;
+  }
+  if (mode === "idea") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Design a complete CQNL ESP32 app idea for: "${prompt}".
+Current context: ${ctxSummary}
+Wire widgets, handlers, lispLoop, and 6NF atoms.
+Respond with JSON only matching this shape:
+${IDEA_SCHEMA_HINT}`;
+  }
+  if (mode === "handler") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Design one reactive CQNL Lisp handler for: "${prompt}".
+Current context: ${ctxSummary}
+Keep rawExpr clean and runnable, e.g. (emit (+ 20 22)).
+Respond with JSON only matching this shape:
+${HANDLER_SCHEMA_HINT}`;
+  }
+  if (mode === "lisp_loop") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Design a concise runnable CQNL Lisp logic loop for: "${prompt}".
+Current context: ${ctxSummary}
+Use (define ...) (if ...) arithmetic and (emit ...).
+Respond with JSON only matching this shape:
+${LISP_LOOP_SCHEMA_HINT}`;
+  }
+  if (mode === "uml_draft") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Draft an executable UML 2.x specification model with humanist user stories (datum, factum, qualia) for: "${prompt}".
+Hardware & EPOC context: ${ctxSummary}
+Keep schemeExpr pure integer Lisp. Include safety invariants and state transitions.
+Respond with JSON only matching this shape:
+${UML_DRAFT_SCHEMA_HINT}`;
+  }
+  if (mode === "uml_critique") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Critique and refine this UML Specification Document: "${prompt}".
+Current UML & open questions: ${ctxSummary}
+Split compounded datum/factum clauses, add missing invariants or fail-closed states, and set ratified=true only when ready (score >= 80 and openQuestions empty).
+Respond with JSON only matching this shape:
+${UML_CRITIQUE_SCHEMA_HINT}`;
+  }
+  if (mode === "ux_pre_layout") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}You are the Qt<T> Designer/UX Expert running BEFORE UI & Sensors synthesis.
+Plan the layout architecture, visual hierarchy, touch targets, safe margins, and ordered element/sensor list (up to 16 widgets) for: "${prompt}".
+For board/grid games (e.g. tic-tac-toe), explicitly plan a turn-status QLabel, all 9 labeled 3x3 QPushButton cells (X/O/\xB7), and action controls (Dial/Place/Reset).
+Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${UX_PRE_LAYOUT_SCHEMA_HINT}`;
+  }
+  if (mode === "ui_synthesize") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Synthesize up to 16 non-overlapping Qt<T> UI widgets and valid CQNL native sensor/actuator partIds for: "${prompt}".
+Every interactive button, sensor, and readout must have a concise readable label and non-overlapping coordinates strictly inside display bounds.
+For board/grid games (e.g. tic-tac-toe), ALWAYS emit: 1 status QLabel (turn/player), 9 QPushButton grid cells arranged in 3x3 rows\xD7cols labeled X/O/\xB7 with distinct actions (emit 1)..(emit 9), plus Dial/Place/Reset controls.
+Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${UI_SYNTH_SCHEMA_HINT}`;
+  }
+  if (mode === "logic_synthesize") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Synthesize runnable integer CQNL Lisp loop and reactive handlers grounded in the Spec and UI widgets for: "${prompt}".
+Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${LOGIC_SYNTH_SCHEMA_HINT}`;
+  }
+  if (mode === "ux_post_tidy") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}You are the Qt<T> Designer/UX Expert running AFTER Lisp & Handlers synthesis.
+Perform a final tidy-up on the working UI+UX model for: "${prompt}".
+Fix overlapping coordinates, edge clipping, cramped touch targets, inconsistent accents, verbose labels, and flag unwired controls.
+Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${UX_POST_TIDY_SCHEMA_HINT}`;
+  }
+  if (mode === "visual_verify") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}You are the /dev/fb1 visual verifier LLM inspecting an ESP32 framebuffer UI exposed over HTTP.
+Task: "${prompt}".
+Framebuffer & widget telemetry: ${ctxSummary}
+Check clipping, round-bezel margins, widget overlaps, legibility, label truncation, and touch-target sizing. Provide concrete widgetFixes with clamped integer coordinates when needed.
+Respond with JSON only matching this shape:
+${VISUAL_VERIFY_SCHEMA_HINT}`;
+  }
+  if (mode === "multimedia_architect") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}You are the Multimedia & Framebuffer Architect designing the /dev/fb1, display DMA/PPA, camera/codec, and PSRAM pipeline for: "${prompt}".
+Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${MULTIMEDIA_ARCHITECT_SCHEMA_HINT}`;
+  }
+  if (mode === "edge_compute_architect") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}You are the EPOC & Edge Compute Architect allocating 44:16:4 specialist bus slots, core assignments (Core0/Core1 or HP0/HP1/LP0), PSRAM arenas, and pinout lockouts for: "${prompt}".
+Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT}`;
+  }
+  return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}Generate 4 to 8 normalized 6NF atomic tuples for: "${prompt}".
+Current context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${ATOMS_6NF_SCHEMA_HINT}`;
+}
+
+// server/webSearch.ts
+var WEB_SEARCH_QUERY_MAX_CHARS = 180;
+var WEB_SEARCH_MAX_RESULTS = 6;
+var WEB_SEARCH_DEFAULT_TIMEOUT_MS = 6500;
+var OLLAMA_WEB_SEARCH_TOOL = {
+  type: "function",
+  function: {
+    name: "web_search",
+    description: "Search the web to refine technical definitions, ESP32/sensor/display datasheets, pinout constraints, protocol specifications, or Qt/C++17/Lisp/6NF domain concepts before producing your final JSON output.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Focused technical search query (max 180 characters)."
+        }
+      },
+      required: ["query"]
+    }
+  }
+};
+function sanitizeSearchQuery(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned.length > WEB_SEARCH_QUERY_MAX_CHARS ? cleaned.slice(0, WEB_SEARCH_QUERY_MAX_CHARS).trim() : cleaned;
+}
+function isSafeHttpUrl(raw) {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+function stripHtmlToPlainText(raw) {
+  if (!raw) return "";
+  return raw.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
+}
+function buildStageResearchQuery(mode, prompt, ctx) {
+  const chip = typeof ctx.chip === "string" && ctx.chip.trim() ? ctx.chip.replace(/_/g, "-") : "ESP32-S3";
+  const appName = typeof ctx.appName === "string" ? ctx.appName.trim() : "";
+  const cleanPrompt = sanitizeSearchQuery(prompt).replace(/["'()[\]{}]/g, " ").replace(/\s+/g, " ").trim();
+  const hwTokens = cleanPrompt.match(
+    /\b(?:ESP32[-_ ]?(?:P4|S3|C6|C3)|N16R8|N32R16V|BME280|BMP280|DHT22|DHT11|SHT31|SHT40|DS18B20|SGP30|ENS160|CCS811|MPU6050|VL53L0X|ST7789|GC9A01|ILI9341|SSD1306|MIPI[- ]?DSI|MIPI[- ]?CSI|H\.?264|Q16\.16|6NF|Qt|RISC-V|I2C|SPI|PID|PWM|thermostat|oscilloscope|rotary|ultrasonic|HC-SR04)\b/gi
+  );
+  const uniqueHw = Array.from(new Set((hwTokens ?? []).map((t) => t.trim()))).slice(0, 4);
+  if (mode === "edge_compute_architect") {
+    return sanitizeSearchQuery(`${chip} ${uniqueHw.join(" ")} PSRAM dual core architecture specifications`);
+  }
+  if (mode === "multimedia_architect") {
+    return sanitizeSearchQuery(`${chip} ${uniqueHw.join(" ")} display framebuffer DMA codec specification`);
+  }
+  if (mode === "ui_synthesize" || mode === "ux_pre_layout") {
+    const subject = uniqueHw.length > 0 ? uniqueHw.join(" ") : appName || cleanPrompt.slice(0, 70);
+    return sanitizeSearchQuery(`${chip} ${subject} embedded UI sensor pinout layout`);
+  }
+  if (mode === "logic_synthesize" || mode === "lisp_loop" || mode === "handler") {
+    const subject = uniqueHw.length > 0 ? uniqueHw.join(" ") : appName || cleanPrompt.slice(0, 70);
+    return sanitizeSearchQuery(`${subject} deterministic state machine fixed point Q16 control algorithm`);
+  }
+  if (mode === "data_synthesize" || mode === "6nf") {
+    return sanitizeSearchQuery(`Sixth normal form 6NF atomic tuple embedded NVS persistence ${appName}`.trim());
+  }
+  const coreTopic = uniqueHw.length > 0 ? `${chip} ${uniqueHw.join(" ")} specification` : `${chip} ${appName || cleanPrompt.slice(0, 85)} embedded specification`;
+  return sanitizeSearchQuery(coreTopic);
+}
+async function queryDuckDuckGoInstant(query, maxResults, timeoutMs) {
+  const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": "CQNL-Programmers-Lab/0.1 (local-research-grounding)" },
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  const hits = [];
+  if (data.AbstractText && isSafeHttpUrl(data.AbstractURL)) {
+    hits.push({
+      title: stripHtmlToPlainText(data.Heading || query).slice(0, 120),
+      url: data.AbstractURL,
+      snippet: stripHtmlToPlainText(data.AbstractText).slice(0, 320),
+      source: "duckduckgo"
+    });
+  }
+  const topics = Array.isArray(data.RelatedTopics) ? data.RelatedTopics : [];
+  for (const t of topics) {
+    if (hits.length >= maxResults) break;
+    if (t.Text && isSafeHttpUrl(t.FirstURL)) {
+      const clean = stripHtmlToPlainText(t.Text);
+      hits.push({
+        title: clean.split(" - ")[0]?.slice(0, 100) || query,
+        url: t.FirstURL,
+        snippet: clean.slice(0, 280),
+        source: "duckduckgo"
+      });
+    } else if (Array.isArray(t.Topics)) {
+      for (const sub of t.Topics) {
+        if (hits.length >= maxResults) break;
+        if (sub.Text && isSafeHttpUrl(sub.FirstURL)) {
+          const clean = stripHtmlToPlainText(sub.Text);
+          hits.push({
+            title: clean.split(" - ")[0]?.slice(0, 100) || query,
+            url: sub.FirstURL,
+            snippet: clean.slice(0, 280),
+            source: "duckduckgo"
+          });
+        }
+      }
+    }
+  }
+  return hits;
+}
+async function queryWikipediaSearch(query, maxResults, timeoutMs) {
+  const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=${Math.min(maxResults, 4)}&srsearch=${encodeURIComponent(query)}`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": "CQNL-Programmers-Lab/0.1 (local-research-grounding)" },
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  const items = Array.isArray(data.query?.search) ? data.query.search : [];
+  const hits = [];
+  for (const item of items) {
+    if (hits.length >= maxResults) break;
+    const title = stripHtmlToPlainText(item.title ?? "");
+    const snippet = stripHtmlToPlainText(item.snippet ?? "");
+    if (!title || !snippet) continue;
+    const pageUrl = `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, "_"))}`;
+    hits.push({
+      title: title.slice(0, 120),
+      url: pageUrl,
+      snippet: snippet.slice(0, 280),
+      source: "wikipedia"
+    });
+  }
+  return hits;
+}
+async function performSafeWebSearch(rawQuery, opts) {
+  const t0 = Date.now();
+  const query = sanitizeSearchQuery(rawQuery);
+  const maxResults = Math.max(1, Math.min(WEB_SEARCH_MAX_RESULTS, opts?.maxResults ?? 4));
+  const timeoutMs = Math.max(1e3, Math.min(12e3, opts?.timeoutMs ?? WEB_SEARCH_DEFAULT_TIMEOUT_MS));
+  if (!query) {
+    return {
+      query: "",
+      results: [],
+      source: "none",
+      elapsedMs: Date.now() - t0,
+      error: "Empty search query."
+    };
+  }
+  const hits = [];
+  const errors = [];
+  const sources = [];
+  const [ddgRes, wikiRes] = await Promise.allSettled([
+    queryDuckDuckGoInstant(query, maxResults, timeoutMs),
+    queryWikipediaSearch(query, maxResults, timeoutMs)
+  ]);
+  if (ddgRes.status === "fulfilled" && ddgRes.value.length > 0) {
+    sources.push("duckduckgo");
+    hits.push(...ddgRes.value);
+  } else if (ddgRes.status === "rejected") {
+    errors.push(`ddg: ${ddgRes.reason instanceof Error ? ddgRes.reason.message : "unavailable"}`);
+  }
+  if (wikiRes.status === "fulfilled" && wikiRes.value.length > 0) {
+    sources.push("wikipedia");
+    hits.push(...wikiRes.value);
+  } else if (wikiRes.status === "rejected") {
+    errors.push(`wiki: ${wikiRes.reason instanceof Error ? wikiRes.reason.message : "unavailable"}`);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const deduped = [];
+  for (const h of hits) {
+    if (!isSafeHttpUrl(h.url)) continue;
+    const key = h.url.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(h);
+    if (deduped.length >= maxResults) break;
+  }
+  return {
+    query,
+    results: deduped,
+    source: sources.length > 0 ? sources.join("+") : "offline_fallback",
+    elapsedMs: Date.now() - t0,
+    ...deduped.length === 0 && errors.length > 0 ? { error: errors.join("; ").slice(0, 220) } : {}
+  };
+}
+function formatWebSearchFindingsForPrompt(searches) {
+  const blocks = [];
+  for (const s of searches) {
+    if (!s.results.length) continue;
+    const lines = s.results.map(
+      (r, idx) => `  [${idx + 1}] ${r.title} (${r.source}) \u2014 ${r.snippet} [ref: ${r.url}]`
+    );
+    blocks.push(`Query: "${s.query}"
+${lines.join("\n")}`);
+  }
+  if (blocks.length === 0) return "";
+  return [
+    "=== LIVE WEB RESEARCH FINDINGS (USE TO REFINE DEFINITIONS & SPECS) ===",
+    ...blocks,
+    "=== END LIVE WEB RESEARCH FINDINGS ==="
+  ].join("\n\n").slice(0, 3200);
 }
 
 // src/engine/cqnl.ts
@@ -5429,9 +6093,182 @@ function renderComponentsLlmPromptDigest(kb = buildComponentsKnowledgeBase(), op
   return [...header, ...qtLines, ...hwLines].join("\n");
 }
 
+// src/engine/team_member_datasets.ts
+var MEMBER_DATASET_PROMPT_BUDGET = 14e3;
+var TEAM_KNOWLEDGE_DOMAINS = [
+  {
+    id: "cqnl",
+    shortLabel: "CQNL",
+    title: "CQNL Core Semantics, Wire Protocol & 6NF Store",
+    summary: "Origin (), Q16.16 fixed-point, CRC32 sealing, Humanist Datum/Factum/Qualia, and irreducible 6NF tuples.",
+    referenceText: [
+      "=== DOMAIN PACK: CQNL (Closed Quantum-Normal Language) ===",
+      "- Axiom: self := student. The AI specialist is * (carrier) and proposes only; the human student seals contracts. Never claim self.",
+      "- Bedrock Origin (): every program, FSM, and 5D flow anchors at () and degrades fail-closed toward a safe resting state on fault.",
+      "- Determinism Law: zero floating-point drift, zero nondeterministic RNG in control logic. All continuous ratios and sensor scales use signed 32-bit Q16.16 fixed-point (1.0 = 65536, 0.5 = 32768, 0.01 = 655).",
+      '- Wire Frame & Integrity: Magic 0x43514E4C ("CQNL"), little-endian framed header + payload + IEEE CRC32 seal. Sealed SpecificationDocuments carry immutable crc32; any edit reopens to open_spec and increments version.',
+      "- Humanist UML Decomposition (Datum / Factum / Qualia):",
+      "  * Datum  = raw sensor / physical / external input observations (e.g., ADC counts, button press, I2C reading).",
+      "  * Factum = deterministic state, guards, Corriveau invariants, and physical/logical laws (e.g., (>= temp_q16 0), fail-closed cutoff).",
+      "  * Qualia = experiential feedback felt by the operator (visual clarity, haptic/buzzer cadence, legible turn status).",
+      "  * Never collapse Datum + Factum into one tangled sentence; split cleanly.",
+      "- Irreducible 6NF Datastore: every persisted fact is ONE atomic tuple { entityType, entityId, attr, value, valueType } where valueType is strictly one of int | q16 | text | bool.",
+      '- Virgin Boot State Law: every app with persistence MUST specify explicit virgin boot defaults (e.g., entityType="boot_state", entityId="virgin", attr="setup_location", value="nvs:/cqnl/virgin_boot") so cold flash boots cleanly without uninitialized memory.'
+    ].join("\n")
+  },
+  {
+    id: "ebbe",
+    shortLabel: "EBBE",
+    title: "EBBE 44:16:4 Bus, Workspace Isolation & Quorum",
+    summary: "44:16:4 specialist bus framing, strict isolated workspaces, handoff blackboard, and dual Human-AI quorum.",
+    referenceText: [
+      "=== DOMAIN PACK: EBBE (Embedded Blackboard & Bus Engine) ===",
+      "- 44:16:4 Bus Framing (64-bit deterministic word):",
+      "  * Bits [63:20] (44 bits): Typed payload / fixed-point datum / packed quadbit coordinate / compact symbol handle.",
+      "  * Bits [19:4]  (16 bits): Channel ID, specialist source/dest tag, sequence nonce, and artifact kind mask.",
+      "  * Bits [3:0]   (4 bits):  Routing class, priority, fail-closed fault flag, and quorum vote bit.",
+      "- Strict Specialist Workspace Isolation:",
+      "  * Each specialist owns an isolated scratch arena and NEVER mutates another specialist workspace directly.",
+      "  * Cross-specialist coordination occurs ONLY via immutable typed handoff artifacts on the blackboard (uml_model, spec_digest, critique_notes, ux_plan, widgets, lisp_loop, handlers, ux_tidy, atoms_6nf, fb_frame, visual_report, media_pipeline, edge_compute_plan).",
+      "- Dual Human-AI Quorum:",
+      "  * Ratification requires BOTH aiApproved (score >= 80, zero openQuestions, Corriveau invariants intact) AND explicit humanApproved signature.",
+      "  * If a safety invariant fails, emit a fail-closed state transition (e.g. ACTIVE -> FAULT_SAFE with actuator output = 0) instead of silently ignoring invalid input.",
+      "- Peer Handoff Discipline: always read upstream peerHandoffBlock and specDigest first so downstream UI, Logic, and 6NF remain strictly synchronized with ratified names, IDs, and bounds."
+    ].join("\n")
+  },
+  {
+    id: "4dos",
+    shortLabel: "4dOS",
+    title: "4dOS Quadbit Folding, HWA Cons Chain & Dual /dev/fb",
+    summary: "5D\u21921D quadbit Hilbert/Morton folding, HWA := (. HWA HWA[]), /dev/fb0 vs /dev/fb1, and bezel geometries.",
+    referenceText: [
+      "=== DOMAIN PACK: 4dOS (4D/5D Spatial Embedded OS) ===",
+      "- HWA Recursive Cons Law: HWA := (. HWA HWA[]) \u2014 every hardware abstraction node, widget tree, and sub-space folds recursively into an immutable cons spine without dynamic heap fragmentation.",
+      "- 5D -> 1D Quadbit Folding: Studio 5D layers (Origin (), UI/Qt<T>, Logic/Lisp+ASM, Data/6NF, Hardware/EPOC) fold deterministically into a 1D quadbit address stream so visual topology, memory layout, and bytecode stay isomorphic.",
+      "- Dual Framebuffer Architecture:",
+      "  * /dev/fb0 = Diagnostic / kernel / serial telemetry plane (boot banner, bus counters, fault traces).",
+      "  * /dev/fb1 = Primary interactive Qt<T> application surface (rasterized and mirrored over HTTP /api/devfb for visual verification).",
+      "- Display & Bezel Geometry Rules:",
+      "  * Round bezels (e.g. GC9A01 240x240): keep all interactive hitboxes strictly inside the inscribed safe circle chord (margin >= 18px near top/bottom rows) so corners are never clipped.",
+      "  * Rectangular SPI TFTs (240x240, 320x240 ILI9341, 480x320): snap to 4px grid, >= 8px safe outer margin, zero overlapping hitboxes.",
+      "  * ESP32-P4 MIPI-DSI panels (800x480, 1024x600, 1280x800, 1920x1080): use double-buffered PSRAM /dev/fb1 with PPA 2D-DMA blitting for tear-free updates.",
+      "- Real-Time Tick Budget: non-blocking cooperative tick loop; never call busy-wait delays inside UI or event handlers."
+    ].join("\n")
+  },
+  {
+    id: "qt_t",
+    shortLabel: "Qt<T>",
+    title: "Qt<T> Closed Typemap & Zero-MOC C++17 Widget Spine",
+    summary: "Closed CqnlPrimitiveT (nil|bool|int|q16|text|event|ratio|enum), full widget catalog, and touch ergonomics.",
+    referenceText: [
+      "=== DOMAIN PACK: Qt<T> (Zero-MOC Embedded Qt Spine) ===",
+      "- CLOSED CqnlPrimitiveT LAW (INVARIANT \u2014 NEVER VIOLATE):",
+      "  * Every widget value and signal MUST map strictly to one of the 8 closed primitives:",
+      "    nil | bool | int | q16 | text | event | ratio | enum",
+      "  * NEVER invent custom types outside CqnlPrimitiveT (no float, double, QVariantMap, arbitrary JS objects).",
+      "- Compilation Spine: Qt<T> -> 6NF atomic state -> Quadbit table -> mocless C++17 structs -> /dev/fb1 rasterizer.",
+      "- Supported Input & Display Widgets (QtElementClass):",
+      "  * Readouts/Display: QLabel (text), QLCDNumber (int|q16), QProgressBar (ratio), QLedIndicator (bool), QChartView (q16), QListWidget (enum|text), QTableWidget (text).",
+      "  * Buttons/Selection: QPushButton (event), QToolButton (event), QCommandLinkButton (event), QCheckBox (bool), QSwitch (bool), QRadioButton (enum), QComboBox (enum).",
+      "  * Continuous/Numeric Inputs: QSlider (int|ratio), QDial (int|ratio), QSpinBox (int), QDoubleSpinBox (q16), QLineEdit (text).",
+      "  * Containers/Layouts: QFrame (nil), QGroupBox (nil), QTabWidget (enum) for multi-page consoles.",
+      "- Native Hardware partId Catalog (examples): potentiometer, push_button, rotary_encoder, thermistor_ntc, dht22, bme280, sht31, ds18b20, sgp30, photoresistor_ldr, ultrasonic_hcsr04, mpu6050, pir_hc_sr501, rgb_led, neopixel_strip, active_buzzer, relay_module, servo_sg90, dc_motor_pwm, seg7_display, ssd1306_oled, st7789_240, gc9a01_round, ili9341_320.",
+      "- Touch & Visual Ergonomics: minimum interactive button height >= 28px (32px+ on touch TFT), crisp 1-2 word labels, semantic accents (sky/emerald/violet/amber/rose/slate), zero overlap, zero clipping, every interactive control wired to a handler."
+    ].join("\n")
+  },
+  {
+    id: "asm",
+    shortLabel: "ASM",
+    title: "CQNL Register Machine ASM ISA & Hardware Execution",
+    summary: "Deterministic 16-register Q16.16 ISA, 9 normative opcodes, saturation math, zero-heap WCET bounds.",
+    referenceText: [
+      "=== DOMAIN PACK: ASM (CQNL Deterministic Register Machine & Target ISAs) ===",
+      "- Register File: R0..R15 (signed 32-bit integer / Q16.16 fixed-point words), R0 = accumulator/return, R14 = frame link, R15 = program counter, FLAGS = { Z, N, C, OVF }.",
+      "- 9 Normative Opcodes:",
+      "  1. NOP                  \u2014 deterministic 1-cycle alignment / pipeline bubble",
+      "  2. LOAD  Rd, [addr/#k]  \u2014 load immediate 32-bit constant or 6NF slot register",
+      "  3. STORE Rs, [addr]     \u2014 commit atomic word to bounded 6NF state slot",
+      "  4. ADD   Rd, Ra, Rb     \u2014 saturating signed 32-bit addition",
+      "  5. SUB   Rd, Ra, Rb     \u2014 saturating signed 32-bit subtraction",
+      "  6. MUL   Rd, Ra, Rb     \u2014 64-bit intermediate signed multiply (pair with ASR #16 for Q16.16)",
+      "  7. ASR   Rd, Ra, #imm   \u2014 arithmetic right shift (Q16.16 rescaling & sign-preserving division by 2^n)",
+      "  8. CMP/JMP/JZ/JNZ       \u2014 bounded forward/FSM branch; never emit unbounded back-edge loops",
+      "  9. EMIT  Rs / HALT      \u2014 publish typed 44:16:4 bus event and yield tick cleanly",
+      "- Q16.16 Arithmetic Idiom: product_q16 = (a_q16 * b_q16) >> 16 using 64-bit intermediate so 16.16 * 16.16 never overflows 32-bit prematurely.",
+      "- Zero-Heap & WCET Law: NO malloc/free, NO recursion stack growth, NO divide-by-zero (guard divisor != 0 before division/mod).",
+      "- Target Silicon Notes: ESP32-S3 = dual Xtensa LX7 240 MHz + vector DSP instructions; ESP32-P4 = dual RISC-V HP 400 MHz (RV32IMAFC + PIE SIMD) + LP RISC-V core 40 MHz."
+    ].join("\n")
+  },
+  {
+    id: "lisp",
+    shortLabel: "LISP",
+    title: "CQNL Pure-Integer Lisp & Reactive FSM Handlers",
+    summary: "Exact runnable S-expression subset, Q16.16 idioms, reactive event hooks, and forbidden patterns.",
+    referenceText: [
+      "=== DOMAIN PACK: LISP (Runnable CQNL S-Expression Dialect) ===",
+      "- Exact Runnable Forms:",
+      "  * Bindings:    (define sym expr), (let ((a 1) (b 2)) body)",
+      "  * Sequencing:  (begin expr1 expr2 ...)",
+      "  * Branching:   (if cond then-expr else-expr)",
+      "  * Arithmetic:  (+ a b), (- a b), (* a b), (/ a b), (mod a b), (min a b), (max a b), (abs x), (clamp x lo hi)",
+      "  * Comparison:  (= a b), (< a b), (<= a b), (> a b), (>= a b), (and a b), (or a b), (not a)",
+      "  * Bus Output:  (emit expr) \u2014 emits integer/Q16.16 signal to the active 44:16:4 bus & bound widget/actuator",
+      "- Reactive Handler Lifecycle Events:",
+      "  * onClick (buttons), onChange (sliders/dials/sensors/spinboxes), onToggle (checkbox/switch), onTick (periodic FSM step), onBoot (virgin/warm init), onDbCommit (6NF write hook).",
+      "- Worked Idiom (Hysteresis Thermostat in Q16.16 / scaled ints):",
+      "  (define temp_c 24)",
+      "  (define target_c 22)",
+      "  (define hyst 1)",
+      "  (if (> temp_c (+ target_c hyst)) (emit 1) (if (< temp_c (- target_c hyst)) (emit 0) (emit 0)))",
+      "- Worked Idiom (3x3 Grid Cell Action):",
+      "  Each cell button emits its 1-based cell index (emit 1)..(emit 9), while Reset emits (emit 0) and transitions state back to IDLE/X_TURN.",
+      "- STRICTLY FORBIDDEN in CQNL Lisp: floating-point decimals (use scaled integers or Q16.16), infinite recursion, eval, set! on undeclared globals, sleep/delay, or raw JS/C syntax inside rawExpr."
+    ].join("\n")
+  },
+  {
+    id: "epoc",
+    shortLabel: "EPOC",
+    title: "EPOC Multi-Core Planet & ESP32-S3 / N16R8 / N32R16V / P4 Hardware",
+    summary: "4-slot classic, S3 N16R8 6-slot, S3 N32R16V 8-slot 1.8V OPI, and ESP32-P4 8-slot HP0/HP1/LP0 Hex PSRAM.",
+    referenceText: [
+      "=== DOMAIN PACK: EPOC (Embedded Planet of Cores & Board Profiles) ===",
+      "- EPOC Architecture: each specialist runs in a bounded core/memory slot wired onto the 44:16:4 bus with deterministic scheduling and isolated PSRAM/SRAM arenas.",
+      "- Hardware Board Tiers & Pin/Memory Laws:",
+      "  1. Classic ESP32 / ESP32-S3 (4-8 MB Flash):",
+      "     * EPOC preset: quad_planet (4 slots, bind4), dual-core 240 MHz, ~512 KB SRAM.",
+      "  2. ESP32-S3 N16R8 (16 MB QIO Flash, 8 MB Octal PSRAM, memory_type = qio_opi):",
+      "     * EPOC preset: s3_n16r8_planet (6 slots, bind6). Supports richer Qt<T> framebuffers, 6NF ring logs, and SPI TFT DMA.",
+      "     * Reserved PSRAM pins: GPIO35, GPIO36, GPIO37 (Octal PSRAM) \u2014 NEVER assign user sensors/LEDs to GPIO35-37!",
+      "  3. ESP32-S3 N32R16V (32 MB OPI Flash 1.8V, 16 MB Octal PSRAM, memory_type = opi_opi):",
+      "     * EPOC preset: s3_n32r16v_planet (8 slots, bind8). Double-buffered PSRAM /dev/fb1 + deep 6NF history.",
+      "     * CRITICAL 1.8V VDD_SPI & Pin Lockout: GPIO33, GPIO34, GPIO35, GPIO36, GPIO37 are permanently reserved for Octal Flash/PSRAM. NEVER wire peripherals to GPIO33-37.",
+      "  4. ESP32-P4 (16-32 MB Flash, 16-32 MB Hex/Octal PSRAM, Dual RISC-V HP 400 MHz HP0/HP1 + LP RISC-V LP0):",
+      "     * EPOC preset: p4_edge_compute_planet (8 slots, bind8) across 3 logical cores (HP0 UI/MIPI-DSI/PPA, HP1 Compute/PIE SIMD/H.264/JPEG, LP0 Low-Power Always-On Sensor/Watchdog).",
+      "     * Accelerators: MIPI-DSI (up to 1080p), MIPI-CSI + ISP, PPA 2D-DMA, H.264/JPEG codecs, PIE SIMD, USB 2.0 HS OTG, Ethernet MAC, SDMMC.",
+      "     * Wireless Topology Law: ESP32-P4 has NO integrated Wi-Fi or BLE radio! Wireless features require an external ESP32-C6 companion co-processor over SDIO (esp-hosted). Never assume built-in Wi-Fi on P4."
+    ].join("\n")
+  }
+];
+var DOMAIN_PACK_BY_ID = Object.fromEntries(TEAM_KNOWLEDGE_DOMAINS.map((d) => [d.id, d]));
+var WEB_SEARCH_INSISTENCE_DIRECTIVE = [
+  "=== WEB RESEARCH & DEFINITION REFINEMENT MANDATE ===",
+  "- You MUST insist on verifying technical definitions, sensor/display datasheets, pin constraints, protocols, and domain semantics using web search whenever you are capable of invoking the `web_search` tool or when live web search findings are attached below.",
+  "- If `web_search` tool is available to you, call `web_search` FIRST (1-2 focused queries) to refine ambiguous hardware specs, protocol registers, or domain definitions before emitting your final JSON.",
+  "- Cross-check every retrieved web fact against the closed CQNL / EBBE / 4dOS / Qt<T> / ASM / LISP / EPOC invariants above \u2014 never violate closed CqnlPrimitiveT or ESP32 pin lockouts even if a web snippet suggests float or reserved GPIO pins.",
+  "- Still return ONE valid JSON object as your final assistant reply (no markdown fences or commentary outside JSON).",
+  "=== END WEB RESEARCH MANDATE ==="
+].join("\n");
+var THINKING_BUFFER_DIRECTIVE = [
+  "=== REASONING / THINKING BUFFER GUIDANCE ===",
+  "- Use your internal thinking/reasoning buffer thoroughly to verify invariants, check pinouts/bounds, cross-check domain definitions, and plan every field before emitting JSON.",
+  "- Your thinking trace is saved alongside your JSON output so the team engineer can inspect and tune your prompt and dataset.",
+  "- Keep the final assistant message strictly a single valid JSON object.",
+  "=== END REASONING GUIDANCE ==="
+].join("\n");
+
 // src/engine/cqnl_llm_spec.ts
 var CQNL_SPEC_VERSION = "CQNL-1.0/4dOS";
-var CQNL_CUSTOM_CONTEXT_MAX_CHARS = 4e3;
+var CQNL_CUSTOM_CONTEXT_MAX_CHARS = 12e3;
 var CQNL_STAGE_META = {
   idea: {
     label: "Idea Brainstorm",
@@ -5667,6 +6504,18 @@ function buildCqnlStageSystemPrompt(mode, baseSystemPrompt, opts) {
     const targetStage = normalizeCqnlSpecStage(opts?.selectedSpecStage, mode);
     parts.push(getCqnlStageSpec(targetStage).text);
   }
+  if (typeof opts?.memberDatasetBlock === "string") {
+    const cleanedMember = opts.memberDatasetBlock.replace(/\u0000/g, "").replace(/\r\n?/g, "\n").trim().slice(0, MEMBER_DATASET_PROMPT_BUDGET);
+    if (cleanedMember) {
+      parts.push(cleanedMember);
+    }
+  }
+  if (opts?.insistWebSearch) {
+    parts.push(WEB_SEARCH_INSISTENCE_DIRECTIVE);
+  }
+  if (opts?.enableThinking !== false) {
+    parts.push(THINKING_BUFFER_DIRECTIVE);
+  }
   const custom = sanitizeCustomContextBlock(opts?.customContextBlock);
   if (custom) {
     parts.push(`=== USER CUSTOM CONTEXT ===
@@ -5676,418 +6525,352 @@ ${custom}
   return parts.filter(Boolean).join("\n\n");
 }
 
-// server/prompts.ts
-var ALLOWED_AI_MODES = /* @__PURE__ */ new Set([
-  "idea",
-  "handler",
-  "lisp_loop",
-  "6nf",
-  "uml_draft",
-  "uml_critique",
-  "ux_pre_layout",
-  "ui_synthesize",
-  "logic_synthesize",
-  "ux_post_tidy",
-  "data_synthesize",
-  "visual_verify",
-  "spec_review"
-]);
-var SYSTEM_BASE = "You are the CQNL co-author assistant for an ESP32-S3 Studio. You speak in precise, runnable CQNL Lisp and structured JSON only. CRITICAL: Reply with ONE JSON object only. No markdown. No code fences. No preamble, no commentary, no trailing text. First character must be { or [.";
-var IDEA_SCHEMA_HINT = `Axiom: self := student. You are * (carrier). Propose only; the student seals. Never claim self. {
-  "appName": "string (2-4 words)",
-  "summary": "one sentence",
-  "lispLoop": "runnable CQNL Lisp with (define ...) (emit ...)",
-  "widgets": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|...", "label": "", "value": "", "x":0, "y":0, "w":0, "h":0, "action": "", "partId": "" }],
-  "handlers": [{ "label": "", "widgetIndex": 0, "event": "onClick|onChange|onTick", "fromState": "", "targetState": "", "rawExpr": "(emit ...)" }],
-  "atoms6nf": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }]
-}`;
-var HANDLER_SCHEMA_HINT = `{
-  "label": "",
-  "event": "onClick|onChange|onToggle|onTick|onBoot|onDbCommit",
-  "fromState": "",
-  "targetState": "",
-  "rawExpr": "(emit ...)",
-  "explanation": ""
-}`;
-var LISP_LOOP_SCHEMA_HINT = `{
-  "lispCode": "runnable CQNL Lisp with (define ...) (if ...) (emit ...)",
-  "explanation": ""
-}`;
-var ATOMS_6NF_SCHEMA_HINT = `{
-  "atoms": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }],
-  "explanation": ""
-}`;
-var UML_DRAFT_SCHEMA_HINT = `{
-  "name": "ShortAppName",
-  "description": "one concise sentence",
-  "classes": [{
-    "name": "ClassName",
-    "stereotype": "boundary|state-machine|specialist|entity|contract|actor",
-    "attributes": [{ "name": "reading", "type": "int32", "initialValue": "0" }],
-    "operations": [{ "name": "step", "params": "", "returnType": "int32", "schemeExpr": "(emit 1)" }],
-    "invariants": ["(>= reading 0)"],
-    "states": [{ "from": "IDLE", "event": "onTick", "guard": "1", "to": "ACTIVE", "action": "(emit 1)" }]
-  }],
-  "relations": [{ "from": "ClassA", "to": "ClassB", "kind": "message|composition|association|dependency", "label": "signal" }],
-  "userStories": [{ "actor": "operator", "targetClass": "ClassA", "text": "As an operator, when ... it ... so it feels ..." }]
-}`;
-var UML_CRITIQUE_SCHEMA_HINT = `{
-  "score": 85,
-  "ratified": true,
-  "summary": "one sentence summarizing refinement",
-  "invariantsToAdd": [{ "className": "ClassName", "invariant": "(>= reading 0)" }],
-  "statesToAdd": [{ "className": "CtrlClass", "from": "ACTIVE", "event": "onFault", "guard": "1", "to": "FAULT_SAFE", "action": "(emit 0)" }],
-  "storiesToAdd": [{ "actor": "operator", "text": "clean separated user story" }],
-  "resolvedIssues": ["what was tightened"],
-  "openQuestions": []
-}`;
-var UI_SYNTH_SCHEMA_HINT = `{
-  "appName": "string",
-  "summary": "one sentence",
-  "widgets": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|QProgressBar", "label": "", "value": "", "x": 10, "y": 40, "w": 100, "h": 44, "action": "(emit 1)", "partId": "potentiometer|push_button|thermistor_ntc|photoresistor_ldr|ultrasonic_hcsr04|rgb_led|active_buzzer|seg7_display|st7789_240|" }]
-}`;
-var LOGIC_SYNTH_SCHEMA_HINT = `{
-  "lispLoop": "runnable integer CQNL Lisp with (define ...) (if ...) (emit ...)",
-  "handlers": [{ "label": "", "widgetIndex": 0, "event": "onClick|onChange|onTick", "fromState": "IDLE", "targetState": "ACTIVE", "rawExpr": "(emit 1)" }],
-  "explanation": ""
-}`;
-var UX_PRE_LAYOUT_SCHEMA_HINT = `{
-  "theme": "compact_hud|instrument|multipage_console|round_dial",
-  "density": "airy|balanced|dense",
-  "useTabs": false,
-  "recommendedTabs": ["Live", "Controls"],
-  "gridUnit": 4,
-  "safeMarginPx": 8,
-  "minTouchHeight": 28,
-  "baseFontSize": 10,
-  "rationale": "one crisp UX sentence",
-  "zones": [{ "id": "header|primary|controls|status", "label": "", "purpose": "", "yRatio": 0, "heightRatio": 0.2 }],
-  "elements": [{ "qtClass": "QLabel|QLCDNumber|QPushButton|QSlider|QDial|QProgressBar|QSwitch|QComboBox", "label": "", "role": "readout|control|status|nav|action", "priority": 1, "partId": "", "accent": "sky|emerald|violet|amber|rose|slate" }]
-}`;
-var UX_POST_TIDY_SCHEMA_HINT = `{
-  "summary": "one crisp sentence describing UX tidy-up changes",
-  "uxScore": 92,
-  "notes": ["concise tidy action taken"],
-  "widgetUpdates": [{ "id": "existing_widget_id", "label": "optional concise label", "color": "sky|emerald|violet|amber|rose|slate", "x": 12, "y": 24, "w": 100, "h": 32, "fontSize": 10 }],
-  "flaggedUnwiredIds": ["optional widget id with no handler"]
-}`;
-var VISUAL_VERIFY_SCHEMA_HINT = `{
-  "verdict": "pass|warn|fail",
-  "score": 88,
-  "summary": "one crisp sentence describing /dev/fb1 visual quality",
-  "reasoning": "concise layout/contrast/legibility observations",
-  "issues": [{ "severity": "error|warn|info", "widgetId": "optional", "message": "", "fixHint": "" }],
-  "widgetFixes": [{ "widgetId": "", "x": 12, "y": 28, "w": 120, "h": 32, "label": "optional" }]
-}`;
-var SPEC_REVIEW_SCHEMA_HINT = `{
-  "cqnlQuery": "concise, precise CQNL-grounded instruction rewritten for the target specialist",
-  "specSummary": "one sentence reviewing how the existing spec governs this step",
-  "targetSpecialist": "ui_ux_sensors|logic_handlers|core_logic_control|datastore_virgin_boot|full_pipeline_revision",
-  "invariantsToHonor": ["(>= reading 0)"],
-  "relevantBindings": ["partId or widget/entity reference"],
-  "openQuestions": [],
-  "rationale": "why this rewrite keeps the step faithful to the spec"
-}`;
-function buildAiUserPrompt(mode, prompt, ctx) {
-  const specDigest = typeof ctx.specDigest === "string" ? ctx.specDigest.trim().slice(0, 1400) : "";
-  const peerHandoffBlock = typeof ctx.peerHandoffBlock === "string" ? ctx.peerHandoffBlock.trim().slice(0, 1800) : "";
-  const existingSpecBlock = typeof ctx.existingSpecBlock === "string" ? ctx.existingSpecBlock.trim().slice(0, 1800) : "";
-  const rewrittenQuery = typeof ctx.rewrittenQuery === "string" ? ctx.rewrittenQuery.trim().slice(0, 1e3) : "";
-  const blockCtx = ctx.selectedBlock && typeof ctx.selectedBlock === "object" ? JSON.stringify(ctx.selectedBlock).slice(0, 420) : "";
-  const safeCtx = { ...ctx };
-  delete safeCtx.fbImageBase64;
-  delete safeCtx.peerHandoffBlock;
-  delete safeCtx.peerArtifacts;
-  delete safeCtx.existingSpecBlock;
-  delete safeCtx.rewrittenQuery;
-  const ctxSummary = JSON.stringify(safeCtx).slice(0, 1600);
-  const groundingPrefix = [
-    rewrittenQuery ? `CQNL REWRITTEN QUERY (from Spec Review):
-${rewrittenQuery}` : "",
-    peerHandoffBlock ? `${peerHandoffBlock}` : "",
-    existingSpecBlock ? `EXISTING PROJECT SPEC (revise & build upon this):
-${existingSpecBlock}` : "",
-    specDigest ? `RATIFIED SPEC DOCUMENT:
-${specDigest}` : "",
-    blockCtx ? `FOCUSED 5D BLOCK CONTEXT:
-${blockCtx}` : ""
-  ].filter(Boolean).join("\n\n");
-  if (mode === "spec_review") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Review the existing Specification Document and rewrite the human query into a precise CQNL specialist query for: "${prompt}".
-Target specialist role: ${String(ctx.targetSpecialist ?? "full_pipeline_revision")} (${String(ctx.targetScope ?? "full project")}).
-Context: ${ctxSummary}
-Respond with JSON only matching this shape:
-${SPEC_REVIEW_SCHEMA_HINT}`;
-  }
-  if (mode === "idea") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Design a complete CQNL ESP32 app idea for: "${prompt}".
-Current context: ${ctxSummary}
-Wire widgets, handlers, lispLoop, and 6NF atoms.
-Respond with JSON only matching this shape:
-${IDEA_SCHEMA_HINT}`;
-  }
-  if (mode === "handler") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Design one reactive CQNL Lisp handler for: "${prompt}".
-Current context: ${ctxSummary}
-Keep rawExpr clean and runnable, e.g. (emit (+ 20 22)).
-Respond with JSON only matching this shape:
-${HANDLER_SCHEMA_HINT}`;
-  }
-  if (mode === "lisp_loop") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Design a concise runnable CQNL Lisp logic loop for: "${prompt}".
-Current context: ${ctxSummary}
-Use (define ...) (if ...) arithmetic and (emit ...).
-Respond with JSON only matching this shape:
-${LISP_LOOP_SCHEMA_HINT}`;
-  }
-  if (mode === "uml_draft") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Draft an executable UML 2.x specification model with humanist user stories (datum, factum, qualia) for: "${prompt}".
-Hardware & EPOC context: ${ctxSummary}
-Keep schemeExpr pure integer Lisp. Include safety invariants and state transitions.
-Respond with JSON only matching this shape:
-${UML_DRAFT_SCHEMA_HINT}`;
-  }
-  if (mode === "uml_critique") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Critique and refine this UML Specification Document: "${prompt}".
-Current UML & open questions: ${ctxSummary}
-Split compounded datum/factum clauses, add missing invariants or fail-closed states, and set ratified=true only when ready (score >= 80 and openQuestions empty).
-Respond with JSON only matching this shape:
-${UML_CRITIQUE_SCHEMA_HINT}`;
-  }
-  if (mode === "ux_pre_layout") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}You are the Qt<T> Designer/UX Expert running BEFORE UI & Sensors synthesis.
-Plan the layout architecture, visual hierarchy, touch targets, safe margins, and ordered element/sensor list (up to 16 widgets) for: "${prompt}".
-For board/grid games (e.g. tic-tac-toe), explicitly plan a turn-status QLabel, all 9 labeled 3x3 QPushButton cells (X/O/\xB7), and action controls (Dial/Place/Reset).
-Context: ${ctxSummary}
-Respond with JSON only matching this shape:
-${UX_PRE_LAYOUT_SCHEMA_HINT}`;
-  }
-  if (mode === "ui_synthesize") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Synthesize up to 16 non-overlapping Qt<T> UI widgets and valid CQNL native sensor/actuator partIds for: "${prompt}".
-Every interactive button, sensor, and readout must have a concise readable label and non-overlapping coordinates strictly inside display bounds.
-For board/grid games (e.g. tic-tac-toe), ALWAYS emit: 1 status QLabel (turn/player), 9 QPushButton grid cells arranged in 3x3 rows\xD7cols labeled X/O/\xB7 with distinct actions (emit 1)..(emit 9), plus Dial/Place/Reset controls.
-Context: ${ctxSummary}
-Respond with JSON only matching this shape:
-${UI_SYNTH_SCHEMA_HINT}`;
-  }
-  if (mode === "logic_synthesize") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Synthesize runnable integer CQNL Lisp loop and reactive handlers grounded in the Spec and UI widgets for: "${prompt}".
-Context: ${ctxSummary}
-Respond with JSON only matching this shape:
-${LOGIC_SYNTH_SCHEMA_HINT}`;
-  }
-  if (mode === "ux_post_tidy") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}You are the Qt<T> Designer/UX Expert running AFTER Lisp & Handlers synthesis.
-Perform a final tidy-up on the working UI+UX model for: "${prompt}".
-Fix overlapping coordinates, edge clipping, cramped touch targets, inconsistent accents, verbose labels, and flag unwired controls.
-Context: ${ctxSummary}
-Respond with JSON only matching this shape:
-${UX_POST_TIDY_SCHEMA_HINT}`;
-  }
-  if (mode === "visual_verify") {
-    return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}You are the /dev/fb1 visual verifier LLM inspecting an ESP32 framebuffer UI exposed over HTTP.
-Task: "${prompt}".
-Framebuffer & widget telemetry: ${ctxSummary}
-Check clipping, round-bezel margins, widget overlaps, legibility, label truncation, and touch-target sizing. Provide concrete widgetFixes with clamped integer coordinates when needed.
-Respond with JSON only matching this shape:
-${VISUAL_VERIFY_SCHEMA_HINT}`;
-  }
-  return `${groundingPrefix ? `${groundingPrefix}
-
-` : ""}Generate 4 to 8 normalized 6NF atomic tuples for: "${prompt}".
-Current context: ${ctxSummary}
-Respond with JSON only matching this shape:
-${ATOMS_6NF_SCHEMA_HINT}`;
-}
-
 // server/routes/mc5dAi.ts
+var MAX_TOOL_SEARCH_CALLS = 2;
+async function tryOllamaToolWebSearch(opts) {
+  const { ollamaBase, model, keepAlive, system, userPrompt, emitSearch, emitThinking } = opts;
+  const searches = [];
+  let extraThinking = "";
+  const toolDirective = `${userPrompt}
+
+[RESEARCH CHECKPOINT]: Before producing your final JSON, if any sensor/display protocol, ESP32 pinout, Qt<T> widget mapping, or technical definition benefits from verification, call the \`web_search\` tool now (1-2 focused queries). Otherwise briefly state that no external search is needed.`;
+  try {
+    const res = await fetch(`${ollamaBase}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        stream: false,
+        keep_alive: keepAlive,
+        tools: [OLLAMA_WEB_SEARCH_TOOL],
+        options: { temperature: 0.1, num_predict: 512 },
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: toolDirective }
+        ]
+      }),
+      signal: AbortSignal.timeout(2e4)
+    });
+    if (!res.ok) {
+      return { supported: false, searches: [], extraThinking: "" };
+    }
+    const payload = await res.json();
+    const nativeThought = extractChunkThinking(payload);
+    if (nativeThought) {
+      extraThinking = nativeThought.slice(0, 4e3);
+      emitThinking?.(`[tool-research] ${extraThinking}
+`);
+    }
+    const calls = Array.isArray(payload.message?.tool_calls) ? payload.message.tool_calls : [];
+    for (const call of calls.slice(0, MAX_TOOL_SEARCH_CALLS)) {
+      if (call.function?.name !== "web_search") continue;
+      let queryArg = "";
+      const rawArgs = call.function.arguments;
+      if (typeof rawArgs === "string") {
+        try {
+          const parsed = JSON.parse(rawArgs);
+          queryArg = sanitizeSearchQuery(parsed.query);
+        } catch {
+          queryArg = sanitizeSearchQuery(rawArgs);
+        }
+      } else if (rawArgs && typeof rawArgs === "object") {
+        queryArg = sanitizeSearchQuery(rawArgs.query);
+      }
+      if (!queryArg) continue;
+      const result = await performSafeWebSearch(queryArg, { maxResults: 4 });
+      searches.push(result);
+      emitSearch(result);
+    }
+    return { supported: true, searches, extraThinking };
+  } catch {
+    return { supported: false, searches: [], extraThinking: "" };
+  }
+}
 function registerMc5dAiRoutes(app) {
-  app.post("/api/mc5d/ai-assist", async (req, res) => {
-    req.setTimeout(0);
-    res.setTimeout(0);
+  app.post("/api/mc5d/web-search", async (req, res) => {
     const body = req.body ?? {};
-    const mode = typeof body.mode === "string" && ALLOWED_AI_MODES.has(body.mode) ? body.mode : "idea";
+    const query = sanitizeSearchQuery(body.query);
+    if (!query) {
+      res.status(400).json({ ok: false, error: "A non-empty search query (max 180 chars) is required." });
+      return;
+    }
+    const maxResults = typeof body.maxResults === "number" && Number.isFinite(body.maxResults) ? Math.max(1, Math.min(6, Math.round(body.maxResults))) : 4;
+    const result = await performSafeWebSearch(query, { maxResults });
+    res.json({ ok: true, ...result });
+  });
+  app.post("/api/mc5d/ai-assist", async (req, res) => {
+    const body = req.body ?? {};
+    const mode = typeof body.mode === "string" ? body.mode : "idea";
+    if (!ALLOWED_AI_MODES.has(mode)) {
+      res.status(400).json({ ok: false, error: "Invalid AI assist mode." });
+      return;
+    }
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-    if (!prompt) {
-      res.status(400).json({ error: "prompt is required" });
+    if (!prompt || prompt.length > 2400) {
+      res.status(400).json({ ok: false, error: "Prompt is required (max 2400 chars)." });
       return;
     }
-    const reqBase = parseSafeOllamaBase(body.ollama?.baseUrl);
-    if (!reqBase) {
-      res.status(400).json({ error: "Invalid Ollama base URL." });
+    const ollamaBase = parseSafeOllamaBase(body.ollamaBaseUrl);
+    if (!ollamaBase) {
+      res.status(400).json({ ok: false, error: "Invalid Ollama base URL." });
       return;
     }
-    const rawModel = body.ollama?.model ?? OLLAMA_MODEL;
-    if (!isValidModelTag(rawModel)) {
-      res.status(400).json({ error: "Invalid Ollama model tag." });
+    const requestedModel = body.model !== void 0 && body.model !== null && String(body.model).trim() !== "" ? String(body.model).trim() : OLLAMA_MODEL;
+    if (!isValidModelTag(requestedModel)) {
+      res.status(400).json({ ok: false, error: "Invalid Ollama model tag." });
       return;
     }
-    const reqModel = rawModel.trim();
-    const reqKeepAlive = typeof body.ollama?.keepAlive === "string" && body.ollama.keepAlive.trim() ? body.ollama.keepAlive.trim() : process.env.OLLAMA_KEEP_ALIVE || "24h";
-    const reqNumPredict = typeof body.ollama?.numPredict === "number" && body.ollama.numPredict > 0 ? Math.floor(body.ollama.numPredict) : Number(process.env.OLLAMA_NUM_PREDICT || 4096);
-    if (!await ollamaAvailable(reqBase)) {
+    if (!await ollamaAvailable(ollamaBase)) {
       res.status(503).json({
-        error: `Ollama is not reachable at ${reqBase}. Start it with: ollama serve`
+        ok: false,
+        error: `Ollama is not reachable at ${ollamaBase}. Start Ollama (e.g. \`ollama serve\`) and ensure model \`${requestedModel}\` is pulled.`
       });
       return;
     }
-    const specMode = normalizeCqnlSpecMode(body.ollama?.specMode, body.ollama?.sendCqnlSpec);
-    const selectedSpecStage = normalizeCqnlSpecStage(body.ollama?.selectedSpecStage, mode);
-    const customContextBlock = sanitizeCustomContextBlock(body.ollama?.customContextBlock);
+    const ctx = body.context && typeof body.context === "object" ? { ...body.context } : {};
+    const enableWebSearch = body.enableWebSearch === true;
+    const enableThinking = body.enableThinking !== false;
+    const webSearches = [];
+    if (enableWebSearch) {
+      const q = buildStageResearchQuery(mode, prompt, ctx);
+      if (q) {
+        const searchRes = await performSafeWebSearch(q, { maxResults: 4 });
+        webSearches.push(searchRes);
+        const formatted = formatWebSearchFindingsForPrompt(webSearches);
+        if (formatted) {
+          ctx.webSearchBlock = formatted;
+        }
+      }
+    }
+    const userPrompt = buildAiUserPrompt(mode, prompt, ctx);
+    const specMode = normalizeCqnlSpecMode(
+      body.specMode,
+      typeof body.sendCqnlSpec === "boolean" ? body.sendCqnlSpec : void 0
+    );
+    const selectedSpecStage = normalizeCqnlSpecStage(body.selectedSpecStage, mode);
     const systemPrompt = buildCqnlStageSystemPrompt(mode, SYSTEM_BASE, {
       specMode,
       selectedSpecStage,
-      sendCqnlSpec: specMode !== "none",
-      customContextBlock
+      customContextBlock: body.customContextBlock,
+      memberDatasetBlock: body.memberDatasetBlock,
+      insistWebSearch: enableWebSearch,
+      enableThinking
     });
-    const ctx = body.context ?? {};
-    const userInput = buildAiUserPrompt(mode, prompt, ctx);
     try {
-      const text = await callOllama(systemPrompt, userInput, {
-        base: reqBase,
-        model: reqModel,
-        keepAlive: reqKeepAlive,
-        numPredict: reqNumPredict
+      const result = await callOllamaWithThinking(systemPrompt, userPrompt, {
+        base: ollamaBase,
+        model: requestedModel,
+        enableThinking
       });
-      let parsed;
-      try {
-        parsed = extractJson(text);
-      } catch (e) {
-        res.status(502).json({
-          error: "Ollama returned non-JSON output.",
-          raw: text.slice(0, 800),
-          detail: e instanceof Error ? e.message : String(e),
-          hint: "Try a stronger instruct model (e.g. qwen2.5-coder:7b, llama3.2) or re-run; local models sometimes add prose."
-        });
-        return;
-      }
-      res.json({ ok: true, mode, model: reqModel, data: parsed });
+      const parsed = extractJson(result.text);
+      res.json({
+        ok: true,
+        mode,
+        model: requestedModel,
+        data: parsed,
+        raw: result.text.slice(0, 16e3),
+        thinking: result.thinking,
+        thinkingStatus: result.thinkingStatus,
+        webSearches
+      });
     } catch (err) {
-      const e = err;
-      const status = typeof e.status === "number" ? e.status : 502;
-      res.status(status).json({
-        error: e.message || "Ollama request failed."
-      });
+      const status = typeof err?.status === "number" ? err.status : 500;
+      const message = err instanceof Error ? err.message : "Local AI request failed.";
+      res.status(status).json({ ok: false, error: message, webSearches });
     }
   });
   app.post("/api/mc5d/ai-stream", async (req, res) => {
-    req.setTimeout(0);
-    res.setTimeout(0);
     const body = req.body ?? {};
-    const mode = typeof body.mode === "string" && ALLOWED_AI_MODES.has(body.mode) ? body.mode : "idea";
+    const mode = typeof body.mode === "string" ? body.mode : "idea";
+    if (!ALLOWED_AI_MODES.has(mode)) {
+      res.status(400).json({ ok: false, error: "Invalid AI assist mode." });
+      return;
+    }
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-    if (!prompt) {
-      res.status(400).json({ error: "prompt is required" });
+    if (!prompt || prompt.length > 2400) {
+      res.status(400).json({ ok: false, error: "Prompt is required (max 2400 chars)." });
       return;
     }
-    const reqBase = parseSafeOllamaBase(body.ollama?.baseUrl);
-    if (!reqBase) {
-      res.status(400).json({ error: "Invalid Ollama base URL." });
+    const ollamaBase = parseSafeOllamaBase(body.ollamaBaseUrl);
+    if (!ollamaBase) {
+      res.status(400).json({ ok: false, error: "Invalid Ollama base URL." });
       return;
     }
-    const rawModel = body.ollama?.model ?? OLLAMA_MODEL;
-    if (!isValidModelTag(rawModel)) {
-      res.status(400).json({ error: "Invalid Ollama model tag." });
+    const requestedModel = body.model !== void 0 && body.model !== null && String(body.model).trim() !== "" ? String(body.model).trim() : OLLAMA_MODEL;
+    if (!isValidModelTag(requestedModel)) {
+      res.status(400).json({ ok: false, error: "Invalid Ollama model tag." });
       return;
     }
-    const reqModel = rawModel.trim();
-    const reqKeepAlive = typeof body.ollama?.keepAlive === "string" && body.ollama.keepAlive.trim() ? body.ollama.keepAlive.trim() : process.env.OLLAMA_KEEP_ALIVE || "24h";
-    const reqNumPredict = typeof body.ollama?.numPredict === "number" && body.ollama.numPredict > 0 ? Math.floor(body.ollama.numPredict) : Number(process.env.OLLAMA_NUM_PREDICT || 4096);
-    if (!await ollamaAvailable(reqBase)) {
+    if (!await ollamaAvailable(ollamaBase)) {
       res.status(503).json({
-        error: `Ollama is not reachable at ${reqBase}. Start it with: ollama serve`
+        ok: false,
+        error: `Ollama is not reachable at ${ollamaBase}. Start Ollama and pull \`${requestedModel}\`.`
       });
       return;
     }
-    const specMode = normalizeCqnlSpecMode(body.ollama?.specMode, body.ollama?.sendCqnlSpec);
-    const selectedSpecStage = normalizeCqnlSpecStage(body.ollama?.selectedSpecStage, mode);
-    const customContextBlock = sanitizeCustomContextBlock(body.ollama?.customContextBlock);
+    const ctx = body.context && typeof body.context === "object" ? { ...body.context } : {};
+    const imageB64 = sanitizeBase64Image(ctx.fbImageBase64);
+    const wantThinking = body.enableThinking !== false;
+    const enableWebSearch = body.enableWebSearch === true;
+    const numPredict = Number(process.env.OLLAMA_NUM_PREDICT || 4096);
+    const keepAlive = process.env.OLLAMA_KEEP_ALIVE || "24h";
+    const specMode = normalizeCqnlSpecMode(
+      body.specMode,
+      typeof body.sendCqnlSpec === "boolean" ? body.sendCqnlSpec : void 0
+    );
+    const selectedSpecStage = normalizeCqnlSpecStage(body.selectedSpecStage, mode);
     const systemPrompt = buildCqnlStageSystemPrompt(mode, SYSTEM_BASE, {
       specMode,
       selectedSpecStage,
-      sendCqnlSpec: specMode !== "none",
-      customContextBlock
+      customContextBlock: body.customContextBlock,
+      memberDatasetBlock: body.memberDatasetBlock,
+      insistWebSearch: enableWebSearch,
+      enableThinking: wantThinking
     });
-    const ctx = body.context ?? {};
-    const userInput = buildAiUserPrompt(mode, prompt, ctx);
-    const visionImg = mode === "visual_verify" ? sanitizeBase64Image(ctx.fbImageBase64) : null;
-    const wantThink = body.think !== false;
     res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
-    const writeEvt = (obj) => {
-      if (!res.writableEnded) res.write(`${JSON.stringify(obj)}
+    const writeEvent = (evt) => {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify(evt)}
 `);
+      }
     };
-    const controller = new AbortController();
+    const ac = new AbortController();
     req.on("close", () => {
-      if (!res.writableEnded) controller.abort();
+      if (!res.writableEnded) ac.abort();
     });
-    const t0 = Date.now();
-    writeEvt({ type: "start", mode, model: reqModel, base: reqBase });
-    const doFetch = async (includeThink) => {
-      const userMsg = { role: "user", content: userInput };
-      if (visionImg) userMsg.images = [visionImg];
+    writeEvent({
+      type: "start",
+      mode,
+      model: requestedModel,
+      hasImage: Boolean(imageB64),
+      webSearchEnabled: enableWebSearch,
+      thinkingEnabled: wantThinking
+    });
+    const webSearches = [];
+    let thinkingAcc = "";
+    if (enableWebSearch && !ac.signal.aborted) {
+      const basePromptForSearch = buildAiUserPrompt(mode, prompt, ctx);
+      if (!imageB64) {
+        const toolProbe = await tryOllamaToolWebSearch({
+          ollamaBase,
+          model: requestedModel,
+          keepAlive,
+          system: systemPrompt,
+          userPrompt: basePromptForSearch,
+          emitSearch: (searchRes) => {
+            writeEvent({
+              type: "search",
+              query: searchRes.query,
+              results: searchRes.results,
+              source: searchRes.source,
+              elapsedMs: searchRes.elapsedMs,
+              via: "ollama_tool",
+              ...searchRes.error ? { error: searchRes.error } : {}
+            });
+          },
+          emitThinking: (text) => {
+            if (thinkingAcc.length < MAX_THINKING_BUFFER_CHARS) {
+              thinkingAcc += text;
+            }
+            writeEvent({ type: "thinking", text });
+          }
+        });
+        webSearches.push(...toolProbe.searches);
+      }
+      if (webSearches.length === 0 && !ac.signal.aborted) {
+        const derivedQuery = buildStageResearchQuery(mode, prompt, ctx);
+        if (derivedQuery) {
+          const searchRes = await performSafeWebSearch(derivedQuery, { maxResults: 4 });
+          webSearches.push(searchRes);
+          writeEvent({
+            type: "search",
+            query: searchRes.query,
+            results: searchRes.results,
+            source: searchRes.source,
+            elapsedMs: searchRes.elapsedMs,
+            via: "preflight_grounding",
+            ...searchRes.error ? { error: searchRes.error } : {}
+          });
+          if (searchRes.results.length > 0) {
+            const digestNote = `[web-search] "${searchRes.query}" (${searchRes.results.length} hits via ${searchRes.source})
+`;
+            if (thinkingAcc.length < MAX_THINKING_BUFFER_CHARS) {
+              thinkingAcc += digestNote;
+            }
+            writeEvent({ type: "thinking", text: digestNote });
+          }
+        }
+      }
+      const formattedFindings = formatWebSearchFindingsForPrompt(webSearches);
+      if (formattedFindings) {
+        ctx.webSearchBlock = formattedFindings;
+      }
+    }
+    const userPrompt = buildAiUserPrompt(mode, prompt, ctx);
+    const buildPayload = (withThink, withImage) => {
+      const userMsg = { role: "user", content: userPrompt };
+      if (withImage && imageB64) {
+        userMsg.images = [imageB64];
+      }
       const payload = {
-        model: reqModel,
+        model: requestedModel,
         stream: true,
         format: "json",
-        keep_alive: reqKeepAlive,
+        keep_alive: keepAlive,
         options: {
           temperature: 0.2,
-          num_predict: Number.isFinite(reqNumPredict) && reqNumPredict > 0 ? reqNumPredict : 4096
+          num_predict: Number.isFinite(numPredict) && numPredict > 0 ? numPredict : 4096
         },
-        messages: [{ role: "system", content: systemPrompt }, userMsg]
+        messages: [
+          { role: "system", content: systemPrompt },
+          userMsg
+        ]
       };
-      if (includeThink) payload.think = true;
-      return fetch(`${reqBase}/api/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
+      if (withThink) {
+        payload.think = true;
+      }
+      return payload;
     };
     try {
-      let upstream = await doFetch(wantThink);
-      if (!upstream.ok && wantThink && upstream.status === 400) {
-        const errText = await upstream.text().catch(() => "");
-        if (/think/i.test(errText)) {
-          upstream = await doFetch(false);
+      let useThink = wantThinking;
+      let useImage = Boolean(imageB64);
+      let usedThinkFallback = false;
+      let upstream = await fetch(`${ollamaBase}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildPayload(useThink, useImage)),
+        signal: ac.signal
+      });
+      if (!upstream.ok && upstream.status === 400) {
+        const errBody = await upstream.text().catch(() => "");
+        if (useThink && /think/i.test(errBody)) {
+          useThink = false;
+          usedThinkFallback = true;
+        }
+        if (useImage && /image|vision|multimodal/i.test(errBody)) {
+          useImage = false;
+        }
+        if (!useThink || !useImage) {
+          upstream = await fetch(`${ollamaBase}/api/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(buildPayload(useThink, useImage)),
+            signal: ac.signal
+          });
         } else {
-          writeEvt({ type: "error", status: 400, error: errText.slice(0, 300) || "Ollama rejected request." });
+          writeEvent({ type: "error", error: `Ollama error 400: ${errBody.slice(0, 260)}` });
           res.end();
           return;
         }
       }
       if (!upstream.ok || !upstream.body) {
-        const errText = await upstream.text().catch(() => "");
-        writeEvt({
+        const errBody = await upstream.text().catch(() => "");
+        writeEvent({
           type: "error",
-          status: upstream.status,
-          error: `Ollama error ${upstream.status}: ${errText.slice(0, 300)}`
+          error: `Ollama error ${upstream.status}: ${errBody.slice(0, 260)}`
         });
         res.end();
         return;
@@ -6095,73 +6878,82 @@ function registerMc5dAiRoutes(app) {
       const reader = upstream.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
-      let thinkingAcc = "";
       let contentAcc = "";
+      let sawNativeThinking = false;
+      const inlineExtractor = createStreamingThinkExtractor();
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
-        const lines = buf.split("\n");
-        buf = lines.pop() ?? "";
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
+        let nl = buf.indexOf("\n");
+        while (nl >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          nl = buf.indexOf("\n");
+          if (!line) continue;
           try {
-            const chunk = JSON.parse(trimmed);
+            const chunk = JSON.parse(line);
             if (chunk.error) {
-              writeEvt({ type: "error", error: chunk.error });
+              writeEvent({ type: "error", error: chunk.error });
               res.end();
               return;
             }
-            const th = chunk.message?.thinking;
-            if (typeof th === "string" && th) {
-              thinkingAcc += th;
-              writeEvt({ type: "thinking", text: th });
+            const nativeThinking = extractChunkThinking(chunk);
+            if (nativeThinking) {
+              sawNativeThinking = true;
+              if (thinkingAcc.length < MAX_THINKING_BUFFER_CHARS) {
+                thinkingAcc += nativeThinking;
+              }
+              writeEvent({ type: "thinking", text: nativeThinking });
             }
-            const tok = chunk.message?.content ?? chunk.response;
-            if (typeof tok === "string" && tok) {
-              contentAcc += tok;
-              writeEvt({ type: "token", text: tok });
+            const rawToken = chunk.message?.content ?? chunk.response ?? "";
+            if (rawToken) {
+              const split = inlineExtractor.push(rawToken);
+              if (split.thinkingDelta) {
+                if (thinkingAcc.length < MAX_THINKING_BUFFER_CHARS) {
+                  thinkingAcc += split.thinkingDelta;
+                }
+                writeEvent({ type: "thinking", text: split.thinkingDelta });
+              }
+              if (split.contentDelta) {
+                contentAcc += split.contentDelta;
+                writeEvent({ type: "token", text: split.contentDelta });
+              }
             }
           } catch {
           }
         }
       }
-      if (controller.signal.aborted) {
-        res.end();
-        return;
+      const flushed = inlineExtractor.flush();
+      if (flushed.thinkingDelta) {
+        if (thinkingAcc.length < MAX_THINKING_BUFFER_CHARS) {
+          thinkingAcc += flushed.thinkingDelta;
+        }
+        writeEvent({ type: "thinking", text: flushed.thinkingDelta });
       }
-      let parsed;
-      try {
-        parsed = extractJson(contentAcc);
-      } catch (e) {
-        writeEvt({
-          type: "error",
-          status: 502,
-          error: `Ollama returned non-JSON output: ${e instanceof Error ? e.message : String(e)}`
-        });
-        res.end();
-        return;
+      if (flushed.contentDelta) {
+        contentAcc += flushed.contentDelta;
+        writeEvent({ type: "token", text: flushed.contentDelta });
       }
-      writeEvt({
+      const thinkingStatus = !wantThinking ? "disabled" : sawNativeThinking ? "native" : inlineExtractor.sawInlineTag() ? "inline_tag" : usedThinkFallback ? "unsupported_fallback" : "not_emitted";
+      const parsed = extractJson(contentAcc);
+      writeEvent({
         type: "done",
         mode,
-        model: reqModel,
+        model: requestedModel,
         data: parsed,
-        thinking: thinkingAcc.slice(0, 8e3),
-        raw: contentAcc.slice(0, 2e3),
-        durationMs: Date.now() - t0
+        raw: contentAcc.slice(0, 16e3),
+        thinking: thinkingAcc.slice(0, MAX_THINKING_BUFFER_CHARS),
+        thinkingStatus,
+        webSearches
       });
       res.end();
     } catch (err) {
-      if (!controller.signal.aborted) {
-        writeEvt({
-          type: "error",
-          status: 502,
-          error: err instanceof Error ? err.message : "Ollama stream failed."
-        });
+      if (!ac.signal.aborted) {
+        const message = err instanceof Error ? err.message : "Streaming AI request failed.";
+        writeEvent({ type: "error", error: message });
       }
-      if (!res.writableEnded) res.end();
+      res.end();
     }
   });
 }

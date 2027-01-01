@@ -3,6 +3,12 @@
  */
 import { execFileSync } from 'child_process';
 import os from 'os';
+import {
+  MAX_THINKING_BUFFER_CHARS,
+  extractChunkThinking,
+  extractInlineThinkingFromText,
+  type ThinkingCaptureStatus,
+} from '../src/engine/thinking_extract';
 
 export const PORT = Number(process.env.PORT || 3000);
 export const OLLAMA_BASE = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
@@ -141,7 +147,7 @@ export async function ollamaAvailable(base = OLLAMA_BASE): Promise<boolean> {
  * Peel layers until a parseable object/array remains.
  */
 export function extractJson(text: string): unknown {
-  let candidate = text.trim();
+  let candidate = extractInlineThinkingFromText(text).content.trim();
   if (!candidate) throw new Error('Empty model output.');
 
   const fenceMatch = candidate.match(/```(?:json|JSON)?\s*([\s\S]*?)```/);
@@ -223,24 +229,35 @@ export function extractJson(text: string): unknown {
   throw new Error(`Failed to parse JSON from model output (${hint}).`);
 }
 
+export interface OllamaCallResult {
+  text: string;
+  thinking: string;
+  thinkingStatus: ThinkingCaptureStatus;
+}
+
 /**
- * Local generation: wall-clock time is free.
- * No AbortSignal / fetch timeout — leave for the night, return to finished work.
+ * Local generation with universal thinking-buffer support and graceful fallback
+ * for Ollama models that reject `think: true` or emit inline `<think>` tags.
  */
-export async function callOllama(
+export async function callOllamaWithThinking(
   system: string,
   user: string,
-  opts?: { base?: string; model?: string; keepAlive?: string; numPredict?: number }
-): Promise<string> {
+  opts?: {
+    base?: string;
+    model?: string;
+    keepAlive?: string;
+    numPredict?: number;
+    enableThinking?: boolean;
+  }
+): Promise<OllamaCallResult> {
   const base = (opts?.base || OLLAMA_BASE).replace(/\/$/, '');
   const model = (opts?.model || OLLAMA_MODEL).trim() || OLLAMA_MODEL;
   const numPredict = opts?.numPredict ?? Number(process.env.OLLAMA_NUM_PREDICT || 4096);
   const keepAlive = opts?.keepAlive || process.env.OLLAMA_KEEP_ALIVE || '24h';
+  const wantThinking = opts?.enableThinking !== false;
 
-  const res = await fetch(`${base}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const postChat = (withThink: boolean) => {
+    const bodyObj: Record<string, unknown> = {
       model,
       stream: false,
       format: 'json',
@@ -253,8 +270,30 @@ export async function callOllama(
         { role: 'system', content: system },
         { role: 'user', content: user },
       ],
-    }),
-  });
+    };
+    if (withThink) {
+      bodyObj.think = true;
+    }
+    return fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyObj),
+    });
+  };
+
+  let usedThinkFallback = false;
+  let res = await postChat(wantThinking);
+  if (!res.ok && wantThinking && res.status === 400) {
+    const errText = await res.text().catch(() => '');
+    if (/think/i.test(errText)) {
+      usedThinkFallback = true;
+      res = await postChat(false);
+    } else {
+      throw Object.assign(new Error(`Ollama error ${res.status}: ${errText.slice(0, 300)}`), {
+        status: res.status,
+      });
+    }
+  }
 
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -264,12 +303,49 @@ export async function callOllama(
   }
 
   const payload = (await res.json()) as {
-    message?: { content?: string };
+    message?: { content?: string; thinking?: string; reasoning?: string; reasoning_content?: string };
     response?: string;
+    thinking?: string;
   };
-  const text = payload.message?.content ?? payload.response ?? '';
+  const nativeThinking = extractChunkThinking(payload);
+  const rawContent = payload.message?.content ?? payload.response ?? '';
+  const inlineParsed = extractInlineThinkingFromText(rawContent);
+  const combinedThinking = [nativeThinking, inlineParsed.thinking]
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(0, MAX_THINKING_BUFFER_CHARS);
+  const text = inlineParsed.content || rawContent;
+
   if (!text.trim()) {
     throw Object.assign(new Error('Ollama returned an empty response.'), { status: 502 });
   }
-  return text;
+
+  const thinkingStatus: ThinkingCaptureStatus = !wantThinking
+    ? 'disabled'
+    : nativeThinking
+      ? 'native'
+      : inlineParsed.foundInlineTag
+        ? 'inline_tag'
+        : usedThinkFallback
+          ? 'unsupported_fallback'
+          : 'not_emitted';
+
+  return {
+    text,
+    thinking: combinedThinking,
+    thinkingStatus,
+  };
+}
+
+/**
+ * Local generation: wall-clock time is free.
+ * No AbortSignal / fetch timeout — leave for the night, return to finished work.
+ */
+export async function callOllama(
+  system: string,
+  user: string,
+  opts?: { base?: string; model?: string; keepAlive?: string; numPredict?: number }
+): Promise<string> {
+  const res = await callOllamaWithThinking(system, user, opts);
+  return res.text;
 }

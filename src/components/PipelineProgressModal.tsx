@@ -10,6 +10,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowRight,
@@ -20,7 +21,9 @@ import {
   Copy,
   Download,
   Eye,
+  FileJson,
   FileText,
+  Globe,
   Loader2,
   Monitor,
   Network,
@@ -43,6 +46,13 @@ import {
   type PipelineDebugLogEntry,
   type PipelineDebugLogLevel,
 } from '../engine/pipeline_debug_log';
+import {
+  downloadAllStepsTuningBundleJson,
+  downloadAllStepsTuningMarkdown,
+  downloadSingleStepTuningJson,
+  formatSingleStepTuningJson,
+  type StepTuningRecord,
+} from '../engine/step_tuning_log';
 import type { SpecialistHandoff } from '../engine/specialist_bus';
 import type { SpecQueryRewriteResult } from '../engine/spec_query_rewrite';
 
@@ -75,6 +85,7 @@ export interface PipelineProgressModalProps {
   handoffs?: SpecialistHandoff[];
   debugLogEnabled?: boolean;
   debugLogEntries?: PipelineDebugLogEntry[];
+  stepTuningRecords?: StepTuningRecord[];
   startedAtMs: number;
   error?: string | null;
   onStop?: () => void;
@@ -137,6 +148,7 @@ export function PipelineProgressModal({
   handoffs = [],
   debugLogEnabled = false,
   debugLogEntries = [],
+  stepTuningRecords = [],
   startedAtMs,
   error,
   onStop,
@@ -144,11 +156,13 @@ export function PipelineProgressModal({
   onOpenResult,
   openResultLabel = 'Open in Studio 5D',
 }: PipelineProgressModalProps) {
-  const [tab, setTab] = useState<'thinking' | 'tokens' | 'visual' | 'handoffs' | 'debug'>('thinking');
+  const [tab, setTab] = useState<'thinking' | 'tokens' | 'tuning' | 'visual' | 'handoffs' | 'debug'>('thinking');
+  const [selectedTuningSlotId, setSelectedTuningSlotId] = useState<string | null>(null);
   const [debugFilter, setDebugFilter] = useState<PipelineDebugLogLevel | 'all'>('all');
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
   const [savedLogName, setSavedLogName] = useState<string | null>(null);
+  const [savedTuningNotice, setSavedTuningNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const bufRef = useRef<HTMLPreElement | null>(null);
 
@@ -325,17 +339,77 @@ export function PipelineProgressModal({
     [chip, idea, modelLabel, profile, startedAtMs, stepsSummary]
   );
 
+  const tuningBySlotId = useMemo(() => {
+    const map = new Map<string, StepTuningRecord>();
+    for (const r of stepTuningRecords) {
+      map.set(r.slotId, r);
+    }
+    return map;
+  }, [stepTuningRecords]);
+
+  const selectedTuningRecord = useMemo(() => {
+    if (stepTuningRecords.length === 0) return null;
+    if (selectedTuningSlotId && tuningBySlotId.has(selectedTuningSlotId)) {
+      return tuningBySlotId.get(selectedTuningSlotId) ?? null;
+    }
+    return stepTuningRecords[stepTuningRecords.length - 1] ?? null;
+  }, [selectedTuningSlotId, stepTuningRecords, tuningBySlotId]);
+
+  const tuningExportMeta = useMemo(
+    () => ({
+      title: title || 'CQNL Pipeline Run',
+      idea: idea || 'Interactive ESP32 Studio App',
+      chip,
+      profile,
+      modelLabel,
+    }),
+    [chip, idea, modelLabel, profile, title]
+  );
+
   const activeBuffer =
     tab === 'thinking'
       ? thinkingLog
       : tab === 'debug'
         ? formatDebugLogText(filteredDebugEntries, debugLogMeta)
-        : tokenLog;
+        : tab === 'tuning' && selectedTuningRecord
+          ? formatSingleStepTuningJson(selectedTuningRecord, tuningExportMeta)
+          : tokenLog;
 
   const handleSaveLog = () => {
     const filename = downloadDebugLogFile(debugLogEntries, debugLogMeta);
     setSavedLogName(filename);
     window.setTimeout(() => setSavedLogName(null), 2500);
+  };
+
+  const flashTuningNotice = (msg: string) => {
+    setSavedTuningNotice(msg);
+    window.setTimeout(() => setSavedTuningNotice(null), 2500);
+  };
+
+  const handleSaveAllTuningJson = () => {
+    if (stepTuningRecords.length === 0) return;
+    const filename = downloadAllStepsTuningBundleJson(stepTuningRecords, tuningExportMeta);
+    flashTuningNotice(`Saved ${filename}`);
+  };
+
+  const handleSaveAllTuningMarkdown = () => {
+    if (stepTuningRecords.length === 0) return;
+    const filename = downloadAllStepsTuningMarkdown(stepTuningRecords, tuningExportMeta);
+    flashTuningNotice(`Saved ${filename}`);
+  };
+
+  const handleSaveSingleStep = (rec: StepTuningRecord) => {
+    const filename = downloadSingleStepTuningJson(rec, tuningExportMeta);
+    flashTuningNotice(`Saved ${filename}`);
+  };
+
+  const isSafeExternalUrl = (raw: string): boolean => {
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch {
+      return false;
+    }
   };
 
   const handleCopy = async () => {
@@ -350,12 +424,12 @@ export function PipelineProgressModal({
 
   if (!open) return null;
 
-  return (
+  const modalNode = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Recursive LLM generation progress"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 p-1.5 backdrop-blur-xs sm:p-2"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/85 p-1.5 sm:p-2"
     >
       <div className="flex h-[96vh] max-h-[96vh] w-[98vw] max-w-none flex-col overflow-hidden rounded-xl border border-slate-700 bg-[#0B0F17] text-slate-100 shadow-2xl">
         {/* Header */}
@@ -396,7 +470,32 @@ export function PipelineProgressModal({
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {stepTuningRecords.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleSaveAllTuningJson}
+                  title={
+                    savedTuningNotice ||
+                    'Save all steps (thinking logs + JSON outputs + web searches) as a .json team tuning bundle'
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/50 bg-sky-500/15 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                >
+                  <FileJson className="h-3.5 w-3.5" />
+                  {savedTuningNotice ? 'Saved!' : 'Save Tuning JSON'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAllTuningMarkdown}
+                  title="Save readable Markdown tuning dossier pairing every step's thinking log and JSON output"
+                  className="inline-flex items-center gap-1 rounded-md border border-violet-500/45 bg-violet-500/15 px-2 py-1.5 font-mono text-[11px] font-semibold text-violet-200 hover:bg-violet-500/25"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  .md
+                </button>
+              </>
+            )}
             {debugLogEnabled && (
               <button
                 type="button"
@@ -468,26 +567,41 @@ export function PipelineProgressModal({
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[290px_minmax(0,1fr)]">
           {/* Left: Stage stepper */}
           <aside className="overflow-y-auto border-b border-slate-800 bg-[#0D121B] p-3 md:border-b-0 md:border-r">
-            <div className="mb-2 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Staged Execution
+            <div className="mb-2 flex items-center justify-between font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <span>Staged Execution</span>
+              {stepTuningRecords.length > 0 && (
+                <span className="font-normal normal-case text-slate-500">Click step to inspect</span>
+              )}
             </div>
             <div className="space-y-1.5">
               {stageSummary.map((st) => {
                 const state = st.latest?.state;
                 const isActive = state === 'running' || state === 'streaming';
+                const stepRec = tuningBySlotId.get(st.key);
+                const isSelected = tab === 'tuning' && selectedTuningRecord?.slotId === st.key;
                 return (
                   <div
                     key={st.key}
+                    onClick={() => {
+                      if (stepRec) {
+                        setSelectedTuningSlotId(stepRec.slotId);
+                        setTab('tuning');
+                      }
+                    }}
                     className={`rounded-lg border px-2.5 py-2 transition-colors ${
-                      isActive
-                        ? 'border-sky-500/60 bg-sky-500/10'
-                        : state === 'done'
-                          ? 'border-emerald-500/30 bg-emerald-500/5'
-                          : state === 'fallback'
-                            ? 'border-amber-500/30 bg-amber-500/5'
-                            : state === 'aborted'
-                              ? 'border-rose-500/30 bg-rose-500/5'
-                              : 'border-slate-800 bg-[#0B0F17]/60'
+                      stepRec ? 'cursor-pointer' : ''
+                    } ${
+                      isSelected
+                        ? 'border-sky-400 bg-sky-500/15 ring-1 ring-sky-400/50'
+                        : isActive
+                          ? 'border-sky-500/60 bg-sky-500/10'
+                          : state === 'done'
+                            ? 'border-emerald-500/30 bg-emerald-500/5 hover:border-emerald-400/60'
+                            : state === 'fallback'
+                              ? 'border-amber-500/30 bg-amber-500/5 hover:border-amber-400/60'
+                              : state === 'aborted'
+                                ? 'border-rose-500/30 bg-rose-500/5'
+                                : 'border-slate-800 bg-[#0B0F17]/60'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -511,11 +625,52 @@ export function PipelineProgressModal({
                         {st.stepDone}/{st.totalPlanned}
                       </span>
                     </div>
-                    {st.assignedModel && (
-                      <div className="mt-0.5 flex items-center gap-1">
-                        <span className="truncate rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-violet-300">
-                          {st.assignedModel}
-                        </span>
+                    {(st.assignedModel || stepRec) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {st.assignedModel && (
+                          <span className="truncate rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-violet-300">
+                            {st.assignedModel}
+                          </span>
+                        )}
+                        {stepRec && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
+                              stepRec.thinkingStatus === 'native' || stepRec.thinkingStatus === 'inline_tag'
+                                ? 'bg-sky-500/20 text-sky-300'
+                                : stepRec.thinkingStatus === 'fallback_note'
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {stepRec.thinkingStatus === 'native'
+                              ? 'think:native'
+                              : stepRec.thinkingStatus === 'inline_tag'
+                                ? 'think:tag'
+                                : stepRec.thinkingStatus === 'fallback_note'
+                                  ? 'note'
+                                  : 'think:none'}
+                          </span>
+                        )}
+                        {stepRec && stepRec.webSearches.length > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1 py-0.5 font-mono text-[9px] font-semibold text-emerald-300">
+                            <Globe className="h-2.5 w-2.5" />
+                            {stepRec.webSearches.length}
+                          </span>
+                        )}
+                        {stepRec && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSaveSingleStep(stepRec);
+                            }}
+                            title={`Save ${st.title} thinking log + JSON output`}
+                            className="ml-auto inline-flex items-center gap-0.5 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-sky-300 hover:border-sky-500/60 hover:bg-sky-500/15"
+                          >
+                            <Download className="h-2.5 w-2.5" />
+                            JSON
+                          </button>
+                        )}
                       </div>
                     )}
                     <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
@@ -618,6 +773,23 @@ export function PipelineProgressModal({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setTab('tuning')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold ${
+                    tab === 'tuning'
+                      ? 'bg-sky-500/25 text-sky-200'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <FileJson className="h-3 w-3" />
+                  Step Tuning
+                  {stepTuningRecords.length > 0 && (
+                    <span className="ml-0.5 rounded bg-slate-800 px-1 text-[9.5px] tabular-nums">
+                      {stepTuningRecords.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setTab('handoffs')}
                   className={`inline-flex items-center gap-1 rounded px-2 py-1 font-semibold ${
                     tab === 'handoffs'
@@ -669,24 +841,26 @@ export function PipelineProgressModal({
                 )}
               </div>
 
-              {(tab === 'thinking' || tab === 'tokens' || tab === 'debug') && (
+              {(tab === 'thinking' || tab === 'tokens' || tab === 'debug' || tab === 'tuning') && (
                 <div className="flex items-center gap-2 font-mono text-[10px]">
-                  <label className="inline-flex cursor-pointer items-center gap-1 text-slate-400">
-                    <input
-                      type="checkbox"
-                      checked={autoScroll}
-                      onChange={(e) => setAutoScroll(e.target.checked)}
-                      className="h-3 w-3 accent-sky-400"
-                    />
-                    Auto-scroll
-                  </label>
+                  {tab !== 'tuning' && (
+                    <label className="inline-flex cursor-pointer items-center gap-1 text-slate-400">
+                      <input
+                        type="checkbox"
+                        checked={autoScroll}
+                        onChange={(e) => setAutoScroll(e.target.checked)}
+                        className="h-3 w-3 accent-sky-400"
+                      />
+                      Auto-scroll
+                    </label>
+                  )}
                   <button
                     type="button"
                     onClick={handleCopy}
                     className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
                   >
                     {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                    {copied ? 'Copied' : 'Copy'}
+                    {copied ? 'Copied' : tab === 'tuning' ? 'Copy Step JSON' : 'Copy'}
                   </button>
                 </div>
               )}
@@ -713,6 +887,137 @@ export function PipelineProgressModal({
                   <div className="border-t border-rose-500/40 bg-rose-500/10 px-3.5 py-2 font-mono text-[11px] text-rose-200">
                     {error}
                   </div>
+                )}
+              </div>
+            ) : tab === 'tuning' ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                {!selectedTuningRecord ? (
+                  <div className="m-3 rounded-lg border border-dashed border-slate-700 p-6 text-center font-mono text-xs text-slate-400">
+                    {running
+                      ? 'Per-step thinking logs and JSON outputs will appear here as each specialist completes…'
+                      : 'No per-step tuning records captured yet.'}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0B0F17] px-3 py-2 font-mono text-[10.5px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={selectedTuningRecord.slotId}
+                          aria-label="Select pipeline step to inspect"
+                          onChange={(e) => setSelectedTuningSlotId(e.target.value)}
+                          className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[10.5px] font-semibold text-slate-100 focus:border-sky-400 focus:outline-none"
+                        >
+                          {stepTuningRecords.map((rec) => (
+                            <option key={rec.slotId} value={rec.slotId}>
+                              #{rec.seq} {rec.label} ({rec.stage} {rec.step}/{rec.totalSteps})
+                            </option>
+                          ))}
+                        </select>
+                        <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-violet-300">
+                          {selectedTuningRecord.model}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                            selectedTuningRecord.thinkingStatus === 'native' ||
+                            selectedTuningRecord.thinkingStatus === 'inline_tag'
+                              ? 'bg-sky-500/20 text-sky-300'
+                              : selectedTuningRecord.thinkingStatus === 'fallback_note'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          thinking: {selectedTuningRecord.thinkingStatus}
+                        </span>
+                        {selectedTuningRecord.knowledgeDomains.length > 0 && (
+                          <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[9.5px] text-slate-300">
+                            {selectedTuningRecord.knowledgeDomains.map((d) => d.toUpperCase()).join(' · ')}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSaveSingleStep(selectedTuningRecord)}
+                        className="inline-flex items-center gap-1 rounded border border-sky-500/50 bg-sky-500/15 px-2 py-1 font-semibold text-sky-200 hover:bg-sky-500/25"
+                      >
+                        <Download className="h-3 w-3" />
+                        Save Step JSON
+                      </button>
+                    </div>
+
+                    {selectedTuningRecord.webSearches.length > 0 && (
+                      <div className="border-b border-emerald-500/25 bg-emerald-950/20 px-3 py-2 font-mono text-[10px]">
+                        <div className="mb-1 flex items-center gap-1.5 font-semibold text-emerald-300">
+                          <Globe className="h-3 w-3" />
+                          Web Research Grounding ({selectedTuningRecord.webSearches.length} search
+                          {selectedTuningRecord.webSearches.length === 1 ? '' : 'es'})
+                        </div>
+                        <div className="max-h-24 space-y-1 overflow-y-auto">
+                          {selectedTuningRecord.webSearches.map((ws, i) => (
+                            <div key={`${ws.query}-${i}`} className="rounded border border-emerald-500/20 bg-[#070B13] px-2 py-1">
+                              <div className="flex flex-wrap items-center gap-1.5 text-emerald-200">
+                                <span className="font-semibold">&ldquo;{ws.query}&rdquo;</span>
+                                <span className="text-[9px] text-slate-400">
+                                  ({ws.source}{ws.via ? ` · ${ws.via}` : ''} · {ws.results.length} hits)
+                                </span>
+                              </div>
+                              {ws.results.slice(0, 3).map((hit, hi) => (
+                                <div key={`${hit.url}-${hi}`} className="mt-0.5 truncate text-[9.5px] text-slate-300">
+                                  {isSafeExternalUrl(hit.url) ? (
+                                    <a
+                                      href={hit.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="font-semibold text-sky-300 hover:underline"
+                                    >
+                                      {hit.title}
+                                    </a>
+                                  ) : (
+                                    <span className="font-semibold text-slate-200">{hit.title}</span>
+                                  )}
+                                  {' — '}
+                                  <span className="text-slate-400">{hit.snippet}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-800 overflow-hidden lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+                      <div className="flex min-h-0 flex-col overflow-hidden">
+                        <div className="flex items-center justify-between border-b border-slate-800 bg-[#0C111B] px-3 py-1.5 font-mono text-[10px] font-semibold text-sky-300">
+                          <span className="inline-flex items-center gap-1">
+                            <Brain className="h-3 w-3" />
+                            Step Thinking Log
+                          </span>
+                          <span className="text-slate-500 tabular-nums">
+                            {selectedTuningRecord.thinking.length} chars
+                          </span>
+                        </div>
+                        <pre className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+                          {selectedTuningRecord.thinking.trim() ||
+                            '(Model did not return a thinking trace for this step; thinkingStatus=' +
+                              selectedTuningRecord.thinkingStatus +
+                              ')'}
+                        </pre>
+                      </div>
+                      <div className="flex min-h-0 flex-col overflow-hidden">
+                        <div className="flex items-center justify-between border-b border-slate-800 bg-[#0C111B] px-3 py-1.5 font-mono text-[10px] font-semibold text-violet-300">
+                          <span className="inline-flex items-center gap-1">
+                            <Code2 className="h-3 w-3" />
+                            Step JSON Output
+                          </span>
+                          <span className="text-slate-500">
+                            {selectedTuningRecord.source} · {selectedTuningRecord.status}
+                          </span>
+                        </div>
+                        <pre className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-emerald-200">
+                          {JSON.stringify(selectedTuningRecord.jsonOutput ?? null, null, 2)}
+                        </pre>
+                      </div>
+                    </div>
+                  </>
                 )}
               </div>
             ) : tab === 'handoffs' ? (
@@ -936,4 +1241,6 @@ export function PipelineProgressModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 }

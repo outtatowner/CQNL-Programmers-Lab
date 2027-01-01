@@ -60,6 +60,16 @@ import {
   renderFb1SnapshotDataUrl,
   type VisualVerificationResult,
 } from './visual_fb_verifier';
+import {
+  buildMemberDatasetPrompt,
+  getDefaultDomainsForStage,
+} from './team_member_datasets';
+import {
+  upsertStepTuningRecord,
+  type StepTuningRecord,
+  type StepWebSearchTrace,
+} from './step_tuning_log';
+import type { ThinkingCaptureStatus } from './thinking_extract';
 
 export type AiActionTarget = 'idea' | 'handler' | 'lisp_loop' | '6nf' | 'pipeline';
 
@@ -376,17 +386,36 @@ export async function runSpecReviewAndRewrite(opts: {
   selectedBlock?: SelectedBlockAiContext;
   useLlm?: boolean;
   streamThinking?: boolean;
+  enableWebSearch?: boolean;
+  enableThinking?: boolean;
+  memberDatasetBlock?: string;
   signal?: AbortSignal;
   onStreamEvent?: (evt: AiStreamEvent) => void;
-}): Promise<{ result: SpecQueryRewriteResult; errorMessage?: string }> {
+}): Promise<{
+  result: SpecQueryRewriteResult;
+  errorMessage?: string;
+  thinking?: string;
+  thinkingStatus?: ThinkingCaptureStatus;
+  webSearches?: StepWebSearchTrace[];
+  rawOutput?: string;
+  rawJson?: unknown;
+}> {
   const baseline = synthesizeDeterministicCqnlRewrite(opts);
   if (!opts.spec || !opts.useLlm || opts.signal?.aborted) {
-    return { result: baseline };
+    return { result: baseline, rawJson: baseline };
   }
 
   const meta = SPECIALIST_TARGET_META[opts.action];
   const existingSpecBlock = buildExistingSpecContextSummary(opts.spec);
   const specDigest = buildSpecGroundingDigest(opts.spec);
+  const compiledDataset = opts.memberDatasetBlock
+    ? { text: opts.memberDatasetBlock, webSearchEnabled: opts.enableWebSearch ?? true, thinkingEnabled: opts.enableThinking !== false }
+    : buildMemberDatasetPrompt({
+        stage: 'spec_review',
+        label: 'Spec Review & CQNL Rewrite',
+        enableWebSearch: opts.enableWebSearch ?? true,
+        enableThinking: opts.enableThinking ?? true,
+      });
 
   try {
     const prompt = `Review existing Spec "${opts.spec.title}" v${opts.spec.version} and rewrite the human query "${baseline.humanQuery}" into a crisp CQNL query for ${meta.roleTitle} (${meta.scopeDescription}).`;
@@ -405,13 +434,25 @@ export async function runSpecReviewAndRewrite(opts: {
     const resp = opts.streamThinking
       ? await requestMc5dAiStream('spec_review', prompt, ctx, {
           signal: opts.signal,
+          enableThinking: compiledDataset.thinkingEnabled,
+          enableWebSearch: compiledDataset.webSearchEnabled,
+          memberDatasetBlock: compiledDataset.text,
           onEvent: opts.onStreamEvent,
         })
       : await requestMc5dAiAssist('spec_review', prompt, ctx, {
           signal: opts.signal,
+          enableThinking: compiledDataset.thinkingEnabled,
+          enableWebSearch: compiledDataset.webSearchEnabled,
+          memberDatasetBlock: compiledDataset.text,
         });
+    const applied = applyLlmSpecQueryRewrite(resp.data, baseline, resp.model);
     return {
-      result: applyLlmSpecQueryRewrite(resp.data, baseline, resp.model),
+      result: applied,
+      thinking: resp.thinking,
+      thinkingStatus: resp.thinkingStatus,
+      webSearches: resp.webSearches ?? [],
+      rawOutput: resp.raw,
+      rawJson: resp.data ?? applied,
     };
   } catch (err) {
     if (opts.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
@@ -419,6 +460,7 @@ export async function runSpecReviewAndRewrite(opts: {
     }
     return {
       result: baseline,
+      rawJson: baseline,
       errorMessage: err instanceof Error ? err.message : String(err),
     };
   }
@@ -452,6 +494,7 @@ export interface SingleAiActionResult {
   handoffs: SpecialistHandoff[];
   debugLogEnabled: boolean;
   debugLogEntries: PipelineDebugLogEntry[];
+  stepTuningRecords: StepTuningRecord[];
   aborted?: boolean;
 }
 
@@ -635,6 +678,7 @@ export async function runSingleAiActionWithModal(opts: {
   onThinkingNote?: (stage: string, step: number, text: string) => void;
   onHandoff?: (handoff: SpecialistHandoff) => void;
   onDebugLog?: (entry: PipelineDebugLogEntry) => void;
+  onStepTuning?: (record: StepTuningRecord) => void;
 }): Promise<SingleAiActionResult> {
   const {
     action,
@@ -654,6 +698,7 @@ export async function runSingleAiActionWithModal(opts: {
     onThinkingNote,
     onHandoff,
     onDebugLog,
+    onStepTuning,
   } = opts;
 
   const savedCfg = typeof window !== 'undefined' ? loadOllamaConfig() : null;
@@ -667,9 +712,16 @@ export async function runSingleAiActionWithModal(opts: {
   const stages: SingleActionProgressStatus[] = [];
   const handoffs: SpecialistHandoff[] = [];
   let debugLogEntries: PipelineDebugLogEntry[] = [];
+  let stepTuningRecords: StepTuningRecord[] = [];
   let usedLlm = false;
   let modelLabel = 'deterministic-fallback';
   let aborted = false;
+
+  const recordStepTuning = (rec: Omit<StepTuningRecord, 'seq'>) => {
+    stepTuningRecords = upsertStepTuningRecord(stepTuningRecords, { ...rec, seq: 0 });
+    const latest = stepTuningRecords.find((r) => r.slotId === rec.slotId);
+    if (latest) onStepTuning?.(latest);
+  };
 
   const logDebug = (
     level: PipelineDebugLogLevel,
@@ -812,6 +864,27 @@ export async function runSingleAiActionWithModal(opts: {
         });
       }
       onThinkingNote?.('spec_review', 1, `[${rewrite.source}] ${rewrite.specSummary}\nCQNL → ${rewrite.cqnlQuery}`);
+      recordStepTuning({
+        slotId: '__spec_review__',
+        stage: 'spec_review',
+        label: 'Spec Review & CQNL Rewrite',
+        step: 1,
+        totalSteps: 1,
+        model: rewrite.model ?? savedCfg?.model ?? 'deterministic',
+        source: rewrite.source === 'llm' ? 'llm' : 'fallback',
+        status: rewrite.source === 'llm' ? 'done' : 'fallback',
+        startedAt: new Date(tReview).toISOString(),
+        completedAt: new Date().toISOString(),
+        durationMs: Date.now() - tReview,
+        thinkingStatus: reviewed.thinkingStatus ?? 'fallback_note',
+        thinking: reviewed.thinking || `[${rewrite.source}] ${rewrite.specSummary}\nCQNL → ${rewrite.cqnlQuery}`,
+        jsonOutput: reviewed.rawJson ?? rewrite,
+        rawOutput: reviewed.rawOutput,
+        webSearches: reviewed.webSearches ?? [],
+        knowledgeDomains: getDefaultDomainsForStage('spec_review'),
+        webSearchRequested: true,
+        ...(reviewed.errorMessage ? { error: reviewed.errorMessage } : {}),
+      });
       emit({
         slotId: '__spec_review__',
         slotIndex: 1,
@@ -844,6 +917,25 @@ export async function runSingleAiActionWithModal(opts: {
       detail: rewrite.cqnlQuery,
     });
     onThinkingNote?.('spec_review', 1, `[${rewrite.source}] ${rewrite.specSummary}\nCQNL → ${rewrite.cqnlQuery}`);
+    recordStepTuning({
+      slotId: '__spec_review__',
+      stage: 'spec_review',
+      label: 'Spec Review & CQNL Rewrite',
+      step: 1,
+      totalSteps: 1,
+      model: 'deterministic',
+      source: useLlm ? 'fallback' : 'offline',
+      status: spec ? 'fallback' : 'done',
+      startedAt: new Date(tReview).toISOString(),
+      completedAt: new Date().toISOString(),
+      durationMs: Date.now() - tReview,
+      thinkingStatus: 'fallback_note',
+      thinking: `[${rewrite.source}] ${rewrite.specSummary}\nCQNL → ${rewrite.cqnlQuery}`,
+      jsonOutput: rewrite,
+      webSearches: [],
+      knowledgeDomains: getDefaultDomainsForStage('spec_review'),
+      webSearchRequested: false,
+    });
     emit({
       slotId: '__spec_review__',
       slotIndex: 1,
@@ -933,6 +1025,20 @@ export async function runSingleAiActionWithModal(opts: {
         atomCount,
       };
 
+      const compiledDataset = buildMemberDatasetPrompt({
+        stage: teamSlot?.stage ?? action,
+        label: stepLabel,
+        knowledgeDomains: teamSlot?.knowledgeDomains,
+        customDataset: teamSlot?.customDataset,
+        notes: memberNotes,
+        enableWebSearch: teamSlot?.enableWebSearch,
+        enableThinking: teamSlot?.enableThinking ?? true,
+      });
+      const stepStartedIso = new Date(tTarget).toISOString();
+      let liveThinking = memberNotes ? `[notes] ${memberNotes}\n` : '';
+      const liveSearches: StepWebSearchTrace[] = [];
+      let iterError: string | undefined;
+
       if (useLlm && !signal?.aborted) {
         logDebug('info', action, `Requesting ${meta.roleTitle} (pass ${iter}/${totalIterations})`, {
           slotId,
@@ -945,11 +1051,24 @@ export async function runSingleAiActionWithModal(opts: {
             ? await requestMc5dAiStream(action, iterationPrompt, ctx, {
                 signal,
                 modelOverride: slotModelOverride,
-                enableThinking: savedCfg?.enableThinkingStream !== false,
+                enableThinking: compiledDataset.thinkingEnabled && savedCfg?.enableThinkingStream !== false,
+                enableWebSearch: compiledDataset.webSearchEnabled,
+                memberDatasetBlock: compiledDataset.text,
                 onEvent: (evt) => {
                   onStreamEvent?.(action, iter, evt);
                   if (evt.type === 'token') tokenBuf += evt.text;
-                  if (evt.type === 'thinking' || evt.type === 'token') {
+                  if (evt.type === 'thinking') liveThinking += evt.text;
+                  if (evt.type === 'search') {
+                    liveSearches.push({
+                      query: evt.query,
+                      source: evt.source,
+                      via: evt.via,
+                      elapsedMs: evt.elapsedMs,
+                      error: evt.error,
+                      results: evt.results,
+                    });
+                  }
+                  if (evt.type === 'thinking' || evt.type === 'token' || evt.type === 'search') {
                     emit({
                       slotId,
                       slotIndex,
@@ -961,9 +1080,11 @@ export async function runSingleAiActionWithModal(opts: {
                       model: effectiveModel,
                       durationMs: Date.now() - tTarget,
                       detail:
-                        evt.type === 'thinking'
-                          ? `Thinking in ${meta.roleTitle} (${iter}/${totalIterations})…`
-                          : `Streaming ${action} JSON (${iter}/${totalIterations})…`,
+                        evt.type === 'search'
+                          ? `Searching web: "${evt.query.slice(0, 48)}" (${evt.results.length} hits)…`
+                          : evt.type === 'thinking'
+                            ? `Thinking in ${meta.roleTitle} (${iter}/${totalIterations})…`
+                            : `Streaming ${action} JSON (${iter}/${totalIterations})…`,
                     });
                   }
                 },
@@ -971,6 +1092,9 @@ export async function runSingleAiActionWithModal(opts: {
             : await requestMc5dAiAssist(action, iterationPrompt, ctx, {
                 signal,
                 modelOverride: slotModelOverride,
+                enableThinking: compiledDataset.thinkingEnabled && savedCfg?.enableThinkingStream !== false,
+                enableWebSearch: compiledDataset.webSearchEnabled,
+                memberDatasetBlock: compiledDataset.text,
               });
 
           const data = (resp.data ?? {}) as Record<string, unknown>;
@@ -982,6 +1106,28 @@ export async function runSingleAiActionWithModal(opts: {
             slotId,
             model: resp.model,
             detail: (tokenBuf || JSON.stringify(data)).slice(0, 500),
+          });
+          recordStepTuning({
+            slotId,
+            stage: targetStageId,
+            label: stepLabel,
+            step: iter,
+            totalSteps: totalIterations,
+            model: resp.model,
+            source: 'llm',
+            status: 'done',
+            startedAt: stepStartedIso,
+            completedAt: new Date().toISOString(),
+            durationMs: Date.now() - tTarget,
+            thinkingStatus: resp.thinkingStatus ?? (resp.thinking ? 'native' : 'not_emitted'),
+            thinking: resp.thinking || liveThinking,
+            jsonOutput: resp.data ?? data,
+            rawOutput: resp.raw ?? (tokenBuf || undefined),
+            webSearches: resp.webSearches && resp.webSearches.length > 0 ? resp.webSearches : liveSearches,
+            knowledgeDomains: compiledDataset.domains,
+            memberNotes,
+            customDatasetChars: teamSlot?.customDataset?.length ?? 0,
+            webSearchRequested: compiledDataset.webSearchEnabled,
           });
 
           if (action === 'idea') {
@@ -1064,6 +1210,7 @@ export async function runSingleAiActionWithModal(opts: {
             });
           } else {
             const msg = err instanceof Error ? err.message : String(err);
+            iterError = msg;
             logDebug('error', action, `${meta.roleTitle} pass ${iter}/${totalIterations} LLM failed; using deterministic synthesis: ${msg}`, {
               slotId,
               model: effectiveModel,
@@ -1074,9 +1221,11 @@ export async function runSingleAiActionWithModal(opts: {
       }
 
       if (!aborted && iterSource === 'fallback') {
+        let fallbackJson: unknown = null;
         if (action === 'idea') {
           bundle = buildFallbackBundle(cleanHumanQuery, config, currentWidgetsDraft, spec);
           currentWidgetsDraft = bundle.widgets;
+          fallbackJson = bundle;
           emit({
             slotId,
             slotIndex,
@@ -1091,6 +1240,7 @@ export async function runSingleAiActionWithModal(opts: {
           });
         } else if (action === 'handler') {
           handler = buildFallbackHandler(cleanHumanQuery, rewrite, currentWidgetsDraft);
+          fallbackJson = handler;
           emit({
             slotId,
             slotIndex,
@@ -1106,6 +1256,7 @@ export async function runSingleAiActionWithModal(opts: {
         } else if (action === 'lisp_loop') {
           nextLispCode = buildFallbackLisp(cleanHumanQuery, currentLispDraft, spec);
           currentLispDraft = nextLispCode;
+          fallbackJson = { lispCode: nextLispCode };
           emit({
             slotId,
             slotIndex,
@@ -1120,6 +1271,7 @@ export async function runSingleAiActionWithModal(opts: {
           });
         } else {
           atoms = buildFallback6nfAtoms(cleanHumanQuery, spec);
+          fallbackJson = { atoms };
           emit({
             slotId,
             slotIndex,
@@ -1133,6 +1285,28 @@ export async function runSingleAiActionWithModal(opts: {
             detail: `${atoms.length} 6NF tuples + virgin boot setup (deterministic)`,
           });
         }
+        recordStepTuning({
+          slotId,
+          stage: targetStageId,
+          label: stepLabel,
+          step: iter,
+          totalSteps: totalIterations,
+          model: effectiveModel ?? 'deterministic',
+          source: useLlm ? 'fallback' : 'offline',
+          status: 'fallback',
+          startedAt: stepStartedIso,
+          completedAt: new Date().toISOString(),
+          durationMs: Date.now() - tTarget,
+          thinkingStatus: 'fallback_note',
+          thinking: `${liveThinking}${iterError ? `[fallback] ${iterError}` : `[deterministic] Synthesized ${action} output offline.`}`.trim(),
+          jsonOutput: fallbackJson,
+          webSearches: liveSearches,
+          knowledgeDomains: compiledDataset.domains,
+          memberNotes,
+          customDatasetChars: teamSlot?.customDataset?.length ?? 0,
+          webSearchRequested: compiledDataset.webSearchEnabled,
+          ...(iterError ? { error: iterError } : {}),
+        });
         logDebug('out', action, `Deterministic fallback produced output for ${meta.roleTitle} (pass ${iter}/${totalIterations}).`, {
           slotId,
           model: effectiveModel,
@@ -1213,6 +1387,7 @@ export async function runSingleAiActionWithModal(opts: {
     handoffs,
     debugLogEnabled,
     debugLogEntries,
+    stepTuningRecords,
     aborted,
   };
 }

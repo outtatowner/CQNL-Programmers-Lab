@@ -105,6 +105,16 @@ import {
   runSpecReviewAndRewrite,
   type SpecQueryRewriteResult,
 } from './spec_query_rewrite';
+import {
+  buildMemberDatasetPrompt,
+  getDefaultDomainsForStage,
+} from './team_member_datasets';
+import {
+  upsertStepTuningRecord,
+  type StepTuningRecord,
+  type StepWebSearchTrace,
+} from './step_tuning_log';
+import type { ThinkingCaptureStatus } from './thinking_extract';
 
 export type PipelineStageId =
   | 'init'
@@ -165,6 +175,7 @@ export interface RecursivePipelineOptions {
   onThinkingNote?: (stage: PipelineStageId, step: number, text: string) => void;
   onHandoff?: (handoff: SpecialistHandoff) => void;
   onDebugLog?: (entry: PipelineDebugLogEntry) => void;
+  onStepTuning?: (record: StepTuningRecord) => void;
 }
 
 export interface RecursivePipelineResult {
@@ -178,6 +189,7 @@ export interface RecursivePipelineResult {
   handoffs: SpecialistHandoff[];
   debugLogEnabled: boolean;
   debugLogEntries: PipelineDebugLogEntry[];
+  stepTuningRecords: StepTuningRecord[];
   stages: PipelineStageStatus[];
   stageSteps: StageRecursionConfig;
   pipelineSteps: PipelineStepSlot[];
@@ -190,6 +202,11 @@ export interface SingleRefineResult {
   model: UmlModel;
   spec: SpecificationDocument;
   roundLog: SpecRefinementRound;
+  thinking?: string;
+  thinkingStatus?: ThinkingCaptureStatus;
+  webSearches?: StepWebSearchTrace[];
+  rawOutput?: string;
+  rawJson?: unknown;
 }
 
 const DEFAULT_STAGE_DISPLAY: Record<ConfigurableStageKey, string> = {
@@ -288,6 +305,10 @@ export async function runSpecRefinementRound(opts: {
   peerArtifacts?: Record<string, unknown>;
   useLlm?: boolean;
   streamThinking?: boolean;
+  enableWebSearch?: boolean;
+  enableThinking?: boolean;
+  memberDatasetBlock?: string;
+  stepNotes?: string;
   signal?: AbortSignal;
   onStreamEvent?: (evt: AiStreamEvent) => void;
 }): Promise<SingleRefineResult> {
@@ -304,6 +325,10 @@ export async function runSpecRefinementRound(opts: {
     peerArtifacts,
     useLlm = true,
     streamThinking = false,
+    enableWebSearch,
+    enableThinking = true,
+    memberDatasetBlock,
+    stepNotes,
     signal,
     onStreamEvent,
   } = opts;
@@ -316,10 +341,25 @@ export async function runSpecRefinementRound(opts: {
 
   let nextModel = model;
   let roundLog: SpecRefinementRound;
+  let capturedThinking: string | undefined;
+  let capturedThinkingStatus: ThinkingCaptureStatus | undefined;
+  let capturedWebSearches: StepWebSearchTrace[] = [];
+  let capturedRawOutput: string | undefined;
+  let capturedRawJson: unknown;
 
   if (useLlm && !signal?.aborted) {
     try {
-      const prompt = `Audit and refine UML Specification "${model.name}" (round ${round}${opts.totalSteps ? `/${opts.totalSteps}` : ''}). Split compounded datum+factum user stories, add missing safety/fail-closed transitions and Corriveau invariants, and rate readiness 0-100.`;
+      const basePrompt = `Audit and refine UML Specification "${model.name}" (round ${round}${opts.totalSteps ? `/${opts.totalSteps}` : ''}). Split compounded datum+factum user stories, add missing safety/fail-closed transitions and Corriveau invariants, and rate readiness 0-100.`;
+      const prompt = stepNotes ? `${basePrompt}\n\n[MEMBER NOTES — Spec Critique]: ${stepNotes}` : basePrompt;
+      const compiledDataset = memberDatasetBlock
+        ? { text: memberDatasetBlock, webSearchEnabled: enableWebSearch ?? true, thinkingEnabled: enableThinking !== false }
+        : buildMemberDatasetPrompt({
+            stage: 'uml_critique',
+            label: `Spec Critique #${round}`,
+            notes: stepNotes,
+            enableWebSearch: enableWebSearch ?? true,
+            enableThinking: enableThinking !== false,
+          });
       const ctx = {
         appName: model.name,
         chip: config.chip,
@@ -334,30 +374,44 @@ export async function runSpecRefinementRound(opts: {
         ...(existingSpecBlock ? { existingSpecBlock } : {}),
         ...(peerHandoffBlock ? { peerHandoffBlock } : {}),
         ...(peerArtifacts ? { peerArtifacts } : {}),
+        ...(stepNotes ? { stepNotes } : {}),
       };
       const resp = streamThinking
         ? await requestMc5dAiStream('uml_critique', prompt, ctx, {
             signal,
             modelOverride,
+            enableThinking: compiledDataset.thinkingEnabled,
+            enableWebSearch: compiledDataset.webSearchEnabled,
+            memberDatasetBlock: compiledDataset.text,
             onEvent: onStreamEvent,
           })
         : await requestMc5dAiAssist('uml_critique', prompt, ctx, {
             signal,
             modelOverride,
+            enableThinking: compiledDataset.thinkingEnabled,
+            enableWebSearch: compiledDataset.webSearchEnabled,
+            memberDatasetBlock: compiledDataset.text,
           });
       const applied = applyLlmUmlCritique(resp.data, model, compiledBefore, round, resp.model);
       nextModel = applied.model;
       roundLog = applied.roundLog;
+      capturedThinking = resp.thinking;
+      capturedThinkingStatus = resp.thinkingStatus;
+      capturedWebSearches = resp.webSearches ?? [];
+      capturedRawOutput = resp.raw;
+      capturedRawJson = resp.data ?? roundLog;
     } catch (err) {
       if (isAbortError(err, signal)) throw err;
       const fallback = deterministicCritiqueAndRefine(model, compiledBefore, round);
       nextModel = fallback.model;
       roundLog = fallback.roundLog;
+      capturedRawJson = roundLog;
     }
   } else {
     const fallback = deterministicCritiqueAndRefine(model, compiledBefore, round);
     nextModel = fallback.model;
     roundLog = fallback.roundLog;
+    capturedRawJson = roundLog;
   }
 
   const compiledAfter = compileUmlToScheme(nextModel, config);
@@ -401,7 +455,16 @@ export async function runSpecRefinementRound(opts: {
     },
   });
 
-  return { model: nextModel, spec, roundLog };
+  return {
+    model: nextModel,
+    spec,
+    roundLog,
+    thinking: capturedThinking,
+    thinkingStatus: capturedThinkingStatus,
+    webSearches: capturedWebSearches,
+    rawOutput: capturedRawOutput,
+    rawJson: capturedRawJson ?? roundLog,
+  };
 }
 
 /**
@@ -426,6 +489,7 @@ export async function runRecursiveAppPipeline(
     onThinkingNote,
     onHandoff,
     onDebugLog,
+    onStepTuning,
   } = opts;
 
   const savedCfg = typeof window !== 'undefined' ? loadOllamaConfig() : null;
@@ -457,12 +521,19 @@ export async function runRecursiveAppPipeline(
 
   const stages: PipelineStageStatus[] = [];
   let debugLogEntries: PipelineDebugLogEntry[] = [];
+  let stepTuningRecords: StepTuningRecord[] = [];
   let specGenerationLogs: SpecGenerationLogEntry[] = existingSpec?.generationLogs
     ? [...existingSpec.generationLogs]
     : [];
   let usedLlmStages = 0;
   let lastModelLabel = 'deterministic-fallback';
   let aborted = false;
+
+  const recordStepTuning = (rec: Omit<StepTuningRecord, 'seq'>) => {
+    stepTuningRecords = upsertStepTuningRecord(stepTuningRecords, { ...rec, seq: 0 });
+    const saved = stepTuningRecords.find((r) => r.slotId === rec.slotId);
+    if (saved) onStepTuning?.(saved);
+  };
 
   const logDebug = (
     level: PipelineDebugLogLevel,
@@ -509,8 +580,18 @@ export async function runRecursiveAppPipeline(
     modelOverride?: string
   ) => {
     const t0 = Date.now();
-    const activeModel = modelOverride ?? savedCfg?.model;
+    const startedIso = new Date(t0).toISOString();
+    const activeModel = modelOverride ?? savedCfg?.model ?? 'local-ollama';
     const slotNotes = slot.notes?.trim();
+    const compiledDataset = buildMemberDatasetPrompt({
+      stage: slot.stage,
+      label,
+      knowledgeDomains: slot.knowledgeDomains,
+      customDataset: slot.customDataset,
+      notes: slotNotes,
+      enableWebSearch: slot.enableWebSearch,
+      enableThinking: slot.enableThinking ?? true,
+    });
     const effectivePrompt = slotNotes
       ? `${prompt}\n\n[MEMBER NOTES — ${label}]: ${slotNotes}`
       : prompt;
@@ -524,26 +605,47 @@ export async function runRecursiveAppPipeline(
         : {}),
       ...(slotNotes ? { stepNotes: slotNotes } : {}),
     };
+    const wantThinking = compiledDataset.thinkingEnabled && savedCfg?.enableThinkingStream !== false;
+
     logDebug('info', slot.stage, `Requesting LLM pass ${step}/${totalSteps}`, {
       slotId: slot.id,
       model: activeModel,
-      detail: slotNotes ? `[notes: ${slotNotes}] ${prompt.slice(0, 600)}` : prompt.slice(0, 600),
+      detail: `${slotNotes ? `[notes: ${slotNotes}] ` : ''}[domains: ${compiledDataset.domains.join(',')} · webSearch=${compiledDataset.webSearchEnabled} · think=${wantThinking}] ${prompt.slice(0, 500)}`,
     });
     if (slotNotes) {
       onThinkingNote?.(slot.stage, step, `[notes] ${slotNotes}`);
     }
+
+    let liveThinking = slotNotes ? `[notes] ${slotNotes}\n` : '';
+    const liveSearches: StepWebSearchTrace[] = [];
+
     if (streamThinking) {
       let tokenBuf = '';
       const resp = await requestMc5dAiStream(slot.stage, effectivePrompt, groundedContext, {
         signal,
         modelOverride,
-        enableThinking: savedCfg?.enableThinkingStream !== false,
+        enableThinking: wantThinking,
+        enableWebSearch: compiledDataset.webSearchEnabled,
+        memberDatasetBlock: compiledDataset.text,
         onEvent: (evt) => {
           onStreamEvent?.(slot.stage, step, evt);
           if (evt.type === 'token') {
             tokenBuf += evt.text;
           }
-          if (evt.type === 'thinking' || evt.type === 'token') {
+          if (evt.type === 'thinking') {
+            liveThinking += evt.text;
+          }
+          if (evt.type === 'search') {
+            liveSearches.push({
+              query: evt.query,
+              source: evt.source,
+              via: evt.via,
+              elapsedMs: evt.elapsedMs,
+              error: evt.error,
+              results: evt.results,
+            });
+          }
+          if (evt.type === 'thinking' || evt.type === 'token' || evt.type === 'search') {
             emit({
               slotId: slot.id,
               slotIndex,
@@ -555,15 +657,62 @@ export async function runRecursiveAppPipeline(
               round: slot.stage === 'uml_critique' ? step : undefined,
               model: activeModel,
               detail:
-                evt.type === 'thinking'
-                  ? `Thinking locally on pass ${step}/${totalSteps}…`
-                  : `Streaming JSON output (${step}/${totalSteps})…`,
+                evt.type === 'search'
+                  ? `Web search: "${evt.query.slice(0, 48)}" (${evt.results.length} hits)…`
+                  : evt.type === 'thinking'
+                    ? `Thinking locally on pass ${step}/${totalSteps}…`
+                    : `Streaming JSON output (${step}/${totalSteps})…`,
               durationMs: Date.now() - t0,
+            });
+            recordStepTuning({
+              slotId: slot.id,
+              stage: slot.stage,
+              label,
+              step,
+              totalSteps,
+              model: activeModel,
+              source: 'llm',
+              status: 'streaming',
+              startedAt: startedIso,
+              durationMs: Date.now() - t0,
+              thinkingStatus: liveThinking ? 'native' : 'not_emitted',
+              thinking: liveThinking,
+              jsonOutput: null,
+              rawOutput: tokenBuf || undefined,
+              webSearches: [...liveSearches],
+              knowledgeDomains: compiledDataset.domains,
+              memberNotes: slotNotes,
+              customDatasetChars: slot.customDataset?.length ?? 0,
+              webSearchRequested: compiledDataset.webSearchEnabled,
             });
           }
         },
       });
       const dur = Date.now() - t0;
+      const finalSearches =
+        resp.webSearches && resp.webSearches.length > 0 ? resp.webSearches : liveSearches;
+      recordStepTuning({
+        slotId: slot.id,
+        stage: slot.stage,
+        label,
+        step,
+        totalSteps,
+        model: resp.model,
+        source: 'llm',
+        status: 'done',
+        startedAt: startedIso,
+        completedAt: new Date().toISOString(),
+        durationMs: dur,
+        thinkingStatus: resp.thinkingStatus ?? (resp.thinking ? 'native' : 'not_emitted'),
+        thinking: resp.thinking || liveThinking,
+        jsonOutput: resp.data,
+        rawOutput: resp.raw ?? (tokenBuf || undefined),
+        webSearches: finalSearches,
+        knowledgeDomains: compiledDataset.domains,
+        memberNotes: slotNotes,
+        customDatasetChars: slot.customDataset?.length ?? 0,
+        webSearchRequested: compiledDataset.webSearchEnabled,
+      });
       logDebug('out', slot.stage, `LLM stream completed in ${dur}ms`, {
         slotId: slot.id,
         model: resp.model,
@@ -572,8 +721,36 @@ export async function runRecursiveAppPipeline(
       });
       return resp;
     }
-    const resp = await requestMc5dAiAssist(slot.stage, effectivePrompt, groundedContext, { signal, modelOverride });
+    const resp = await requestMc5dAiAssist(slot.stage, effectivePrompt, groundedContext, {
+      signal,
+      modelOverride,
+      enableThinking: wantThinking,
+      enableWebSearch: compiledDataset.webSearchEnabled,
+      memberDatasetBlock: compiledDataset.text,
+    });
     const dur = Date.now() - t0;
+    recordStepTuning({
+      slotId: slot.id,
+      stage: slot.stage,
+      label,
+      step,
+      totalSteps,
+      model: resp.model,
+      source: 'llm',
+      status: 'done',
+      startedAt: startedIso,
+      completedAt: new Date().toISOString(),
+      durationMs: dur,
+      thinkingStatus: resp.thinkingStatus ?? (resp.thinking ? 'native' : 'not_emitted'),
+      thinking: resp.thinking || liveThinking,
+      jsonOutput: resp.data,
+      rawOutput: resp.raw,
+      webSearches: resp.webSearches ?? [],
+      knowledgeDomains: compiledDataset.domains,
+      memberNotes: slotNotes,
+      customDatasetChars: slot.customDataset?.length ?? 0,
+      webSearchRequested: compiledDataset.webSearchEnabled,
+    });
     logDebug('out', slot.stage, `LLM response received in ${dur}ms`, {
       slotId: slot.id,
       model: resp.model,
@@ -777,6 +954,27 @@ export async function runRecursiveAppPipeline(
         }
         onThinkingNote?.('spec_review', 1, `[${reviewResp.result.source}] ${reviewResp.result.cqnlQuery}`);
       }
+      recordStepTuning({
+        slotId: '__spec_review__',
+        stage: 'spec_review',
+        label: 'Spec Review & CQNL',
+        step: 1,
+        totalSteps: 1,
+        model: reviewResp.result.model ?? savedCfg?.model ?? 'deterministic',
+        source: reviewResp.result.source === 'llm' ? 'llm' : useLlm ? 'fallback' : 'offline',
+        status: reviewResp.result.source === 'llm' ? 'done' : 'fallback',
+        startedAt: new Date(revStart).toISOString(),
+        completedAt: new Date().toISOString(),
+        durationMs: Date.now() - revStart,
+        thinkingStatus: reviewResp.thinkingStatus ?? 'fallback_note',
+        thinking: reviewResp.thinking || `[${reviewResp.result.source}] ${reviewResp.result.cqnlQuery}`,
+        jsonOutput: reviewResp.rawJson ?? reviewResp.result,
+        rawOutput: reviewResp.rawOutput,
+        webSearches: reviewResp.webSearches ?? [],
+        knowledgeDomains: getDefaultDomainsForStage('spec_review'),
+        webSearchRequested: true,
+        ...(reviewResp.errorMessage ? { error: reviewResp.errorMessage } : {}),
+      });
       emit({
         slotId: '__spec_review__',
         slotIndex: -1,
@@ -814,6 +1012,52 @@ export async function runRecursiveAppPipeline(
       }
     }
   }
+
+  const recordFallbackStep = (
+    slot: PipelineStepSlot,
+    label: string,
+    step: number,
+    totalSteps: number,
+    startedAtMs: number,
+    activeDisplayModel: string | undefined,
+    thinkingNote: string,
+    jsonOutput: unknown,
+    errorMessage?: string
+  ) => {
+    const compiledDataset = buildMemberDatasetPrompt({
+      stage: slot.stage,
+      label,
+      knowledgeDomains: slot.knowledgeDomains,
+      customDataset: slot.customDataset,
+      notes: slot.notes,
+      enableWebSearch: slot.enableWebSearch,
+      enableThinking: slot.enableThinking ?? true,
+    });
+    recordStepTuning({
+      slotId: slot.id,
+      stage: slot.stage,
+      label,
+      step,
+      totalSteps,
+      model: activeDisplayModel ?? 'deterministic',
+      source: useLlm ? 'fallback' : 'offline',
+      status: 'fallback',
+      startedAt: new Date(startedAtMs).toISOString(),
+      completedAt: new Date().toISOString(),
+      durationMs: Date.now() - startedAtMs,
+      thinkingStatus: 'fallback_note',
+      thinking: [slot.notes?.trim() ? `[notes] ${slot.notes.trim()}` : '', thinkingNote]
+        .filter(Boolean)
+        .join('\n'),
+      jsonOutput,
+      webSearches: [],
+      knowledgeDomains: compiledDataset.domains,
+      memberNotes: slot.notes?.trim(),
+      customDatasetChars: slot.customDataset?.length ?? 0,
+      webSearchRequested: compiledDataset.webSearchEnabled,
+      ...(errorMessage ? { error: errorMessage } : {}),
+    });
+  };
 
   // Execute every enabled specialist slot in the user's exact custom order
   for (let slotIndex = 0; slotIndex < activeSlots.length && !aborted; slotIndex += 1) {
@@ -923,12 +1167,11 @@ export async function runRecursiveAppPipeline(
             emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user; keeping current draft.' });
             break;
           }
-          logDebug('error', slot.stage, `LLM failed; using deterministic draft: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
-          onThinkingNote?.(
-            slot.stage,
-            step,
-            `[fallback] Ollama unavailable or returned invalid JSON — using deterministic qualia draft (${currentModel.classes.length} classes).`
-          );
+          const errStr = formatErr(err);
+          logDebug('error', slot.stage, `LLM failed; using deterministic draft: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
+          const note = `[fallback] Ollama unavailable or returned invalid JSON — using deterministic qualia draft (${currentModel.classes.length} classes).`;
+          onThinkingNote?.(slot.stage, step, note);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, note, currentModel, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -944,7 +1187,9 @@ export async function runRecursiveAppPipeline(
         }
       } else {
         logDebug('out', slot.stage, `Offline deterministic UML draft "${currentModel.name}" (${currentModel.classes.length} classes).`, { slotId: slot.id });
-        onThinkingNote?.(slot.stage, step, `[offline] Synthesized deterministic UML model "${currentModel.name}".`);
+        const note = `[offline] Synthesized deterministic UML model "${currentModel.name}".`;
+        onThinkingNote?.(slot.stage, step, note);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, note, currentModel);
         emit({
           slotId: slot.id,
           slotIndex,
@@ -978,6 +1223,17 @@ export async function runRecursiveAppPipeline(
       });
 
       try {
+        const critiqueDataset = buildMemberDatasetPrompt({
+          stage: slot.stage,
+          label,
+          knowledgeDomains: slot.knowledgeDomains,
+          customDataset: slot.customDataset,
+          notes: slot.notes,
+          enableWebSearch: slot.enableWebSearch,
+          enableThinking: slot.enableThinking ?? true,
+        });
+        let critiqueLiveThinking = slot.notes?.trim() ? `[notes] ${slot.notes.trim()}\n` : '';
+        const critiqueLiveSearches: StepWebSearchTrace[] = [];
         const refined = await runSpecRefinementRound({
           model: currentModel,
           config,
@@ -993,10 +1249,25 @@ export async function runRecursiveAppPipeline(
           peerArtifacts: peerCtx.structured,
           useLlm,
           streamThinking,
+          enableWebSearch: critiqueDataset.webSearchEnabled,
+          enableThinking: critiqueDataset.thinkingEnabled && savedCfg?.enableThinkingStream !== false,
+          memberDatasetBlock: critiqueDataset.text,
+          stepNotes: slot.notes?.trim(),
           signal,
           onStreamEvent: (evt) => {
             onStreamEvent?.('uml_critique', step, evt);
-            if (evt.type === 'thinking' || evt.type === 'token') {
+            if (evt.type === 'thinking') critiqueLiveThinking += evt.text;
+            if (evt.type === 'search') {
+              critiqueLiveSearches.push({
+                query: evt.query,
+                source: evt.source,
+                via: evt.via,
+                elapsedMs: evt.elapsedMs,
+                error: evt.error,
+                results: evt.results,
+              });
+            }
+            if (evt.type === 'thinking' || evt.type === 'token' || evt.type === 'search') {
               emit({
                 slotId: slot.id,
                 slotIndex,
@@ -1007,7 +1278,12 @@ export async function runRecursiveAppPipeline(
                 step,
                 totalSteps,
                 model: activeDisplayModel,
-                detail: evt.type === 'thinking' ? `Auditing invariants (pass ${step})…` : 'Streaming critique JSON…',
+                detail:
+                  evt.type === 'search'
+                    ? `Web search: "${evt.query.slice(0, 48)}" (${evt.results.length} hits)…`
+                    : evt.type === 'thinking'
+                      ? `Auditing invariants (pass ${step})…`
+                      : 'Streaming critique JSON…',
                 durationMs: Date.now() - t0,
               });
             }
@@ -1038,6 +1314,28 @@ export async function runRecursiveAppPipeline(
             model: refined.roundLog.model ?? activeDisplayModel,
             detail: refined.roundLog.summary,
           });
+          recordStepTuning({
+            slotId: slot.id,
+            stage: slot.stage,
+            label,
+            step,
+            totalSteps,
+            model: refined.roundLog.model ?? activeDisplayModel ?? 'local-ollama',
+            source: 'llm',
+            status: 'done',
+            startedAt: new Date(t0).toISOString(),
+            completedAt: new Date().toISOString(),
+            durationMs: Date.now() - t0,
+            thinkingStatus: refined.thinkingStatus ?? (refined.thinking ? 'native' : 'not_emitted'),
+            thinking: refined.thinking || critiqueLiveThinking,
+            jsonOutput: refined.rawJson ?? refined.roundLog,
+            rawOutput: refined.rawOutput,
+            webSearches: refined.webSearches && refined.webSearches.length > 0 ? refined.webSearches : critiqueLiveSearches,
+            knowledgeDomains: critiqueDataset.domains,
+            memberNotes: slot.notes?.trim(),
+            customDatasetChars: slot.customDataset?.length ?? 0,
+            webSearchRequested: critiqueDataset.webSearchEnabled,
+          });
         } else {
           if (useLlm) {
             logDebug('error', slot.stage, `Critique LLM unavailable; deterministic refiner used.`, {
@@ -1052,6 +1350,16 @@ export async function runRecursiveAppPipeline(
             });
           }
           onThinkingNote?.('uml_critique', step, `[fallback] ${refined.roundLog.summary}`);
+          recordFallbackStep(
+            slot,
+            label,
+            step,
+            totalSteps,
+            t0,
+            activeDisplayModel,
+            `[fallback] ${refined.roundLog.summary}`,
+            refined.roundLog
+          );
         }
 
         emit({
@@ -1150,8 +1458,10 @@ export async function runRecursiveAppPipeline(
             emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
             break;
           }
-          logDebug('error', slot.stage, `UX Pre Layout LLM failed; using deterministic plan: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          const errStr = formatErr(err);
+          logDebug('error', slot.stage, `UX Pre Layout LLM failed; using deterministic plan: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
           onThinkingNote?.('ux_pre_layout', step, `[fallback] ${uxPlan.rationale}`);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${uxPlan.rationale}`, uxPlan, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -1168,6 +1478,7 @@ export async function runRecursiveAppPipeline(
       } else {
         logDebug('out', slot.stage, `Offline deterministic UX plan (${uxPlan.theme}/${uxPlan.density}, ${uxPlan.elements.length} elements).`, { slotId: slot.id });
         onThinkingNote?.('ux_pre_layout', step, `[offline] ${uxPlan.rationale}`);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${uxPlan.rationale}`, uxPlan);
         emit({
           slotId: slot.id,
           slotIndex,
@@ -1276,8 +1587,11 @@ export async function runRecursiveAppPipeline(
             emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
             break;
           }
-          logDebug('error', slot.stage, `UI LLM failed; kept Spec-synthesized widgets: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
-          onThinkingNote?.('ui_synthesize', step, `[fallback] Kept ${finalWidgets.length} Spec-synthesized Qt<T> widgets.`);
+          const errStr = formatErr(err);
+          logDebug('error', slot.stage, `UI LLM failed; kept Spec-synthesized widgets: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
+          const note = `[fallback] Kept ${finalWidgets.length} Spec-synthesized Qt<T> widgets.`;
+          onThinkingNote?.('ui_synthesize', step, note);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, note, { appName: currentModel.name, widgets: finalWidgets }, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -1294,7 +1608,9 @@ export async function runRecursiveAppPipeline(
       } else {
         finalWidgets = ensureBoardWidgets(finalWidgets);
         logDebug('out', slot.stage, `Offline UI synthesis bound ${finalWidgets.length} widgets.`, { slotId: slot.id });
-        onThinkingNote?.('ui_synthesize', step, `[offline] Bound ${finalWidgets.length} widgets from Spec matrix.`);
+        const note = `[offline] Bound ${finalWidgets.length} widgets from Spec matrix.`;
+        onThinkingNote?.('ui_synthesize', step, note);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, note, { appName: currentModel.name, widgets: finalWidgets });
         emit({
           slotId: slot.id,
           slotIndex,
@@ -1384,8 +1700,11 @@ export async function runRecursiveAppPipeline(
             emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
             break;
           }
-          logDebug('error', slot.stage, `Logic LLM failed; kept deterministic Lisp & handlers: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
-          onThinkingNote?.('logic_synthesize', step, `[fallback] Retained ${finalHandlers.length} deterministic handlers and Lisp loop.`);
+          const errStr = formatErr(err);
+          logDebug('error', slot.stage, `Logic LLM failed; kept deterministic Lisp & handlers: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
+          const note = `[fallback] Retained ${finalHandlers.length} deterministic handlers and Lisp loop.`;
+          onThinkingNote?.('logic_synthesize', step, note);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, note, { lispLoop: finalLispLoop, handlers: finalHandlers }, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -1401,7 +1720,9 @@ export async function runRecursiveAppPipeline(
         }
       } else {
         logDebug('out', slot.stage, `Offline Lisp & Handlers synthesis (${finalHandlers.length} handlers).`, { slotId: slot.id });
-        onThinkingNote?.('logic_synthesize', step, `[offline] Compiled ${finalHandlers.length} reactive handlers + Lisp loop.`);
+        const note = `[offline] Compiled ${finalHandlers.length} reactive handlers + Lisp loop.`;
+        onThinkingNote?.('logic_synthesize', step, note);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, note, { lispLoop: finalLispLoop, handlers: finalHandlers });
         emit({
           slotId: slot.id,
           slotIndex,
@@ -1489,8 +1810,10 @@ export async function runRecursiveAppPipeline(
             emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
             break;
           }
-          logDebug('error', slot.stage, `UX Post Tidy LLM failed; kept deterministic tidy: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          const errStr = formatErr(err);
+          logDebug('error', slot.stage, `UX Post Tidy LLM failed; kept deterministic tidy: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
           onThinkingNote?.('ux_post_tidy', step, `[fallback] ${deterministicTidy.summary}`);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${deterministicTidy.summary}`, deterministicTidy, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -1507,6 +1830,7 @@ export async function runRecursiveAppPipeline(
       } else {
         logDebug('out', slot.stage, `Offline UX Post Tidy: ${deterministicTidy.scoreBefore}%->${deterministicTidy.scoreAfter}%`, { slotId: slot.id, detail: deterministicTidy.summary });
         onThinkingNote?.('ux_post_tidy', step, `[offline] ${deterministicTidy.summary}`);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${deterministicTidy.summary}`, deterministicTidy);
         emit({
           slotId: slot.id,
           slotIndex,
@@ -1591,8 +1915,11 @@ export async function runRecursiveAppPipeline(
             emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
             break;
           }
-          logDebug('error', slot.stage, `6NF Data LLM failed; kept deterministic atoms: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
-          onThinkingNote?.('data_synthesize', step, `[fallback] Kept ${finalAtoms.length} deterministic 6NF atoms.`);
+          const errStr = formatErr(err);
+          logDebug('error', slot.stage, `6NF Data LLM failed; kept deterministic atoms: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
+          const note = `[fallback] Kept ${finalAtoms.length} deterministic 6NF atoms.`;
+          onThinkingNote?.('data_synthesize', step, note);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, note, { atoms: finalAtoms }, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -1608,7 +1935,9 @@ export async function runRecursiveAppPipeline(
         }
       } else {
         logDebug('out', slot.stage, `Offline 6NF synthesis emitted ${finalAtoms.length} atoms.`, { slotId: slot.id });
-        onThinkingNote?.('data_synthesize', step, `[offline] Emitted ${finalAtoms.length} normalized 6NF atoms.`);
+        const note = `[offline] Emitted ${finalAtoms.length} normalized 6NF atoms.`;
+        onThinkingNote?.('data_synthesize', step, note);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, note, { atoms: finalAtoms });
         emit({
           slotId: slot.id,
           slotIndex,
@@ -1733,8 +2062,16 @@ export async function runRecursiveAppPipeline(
             finalWidgets = applyVisualWidgetFixes(finalWidgets, baseline.fixes, config);
             logDebug('info', 'visual_verify', `Applied ${baseline.fixes.length} deterministic /dev/fb fix(es) for downstream peer.`, { slotId: slot.id });
           }
-          logDebug('error', slot.stage, `Visual verifier LLM failed; used deterministic /dev/fb check: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
+          const errStr = formatErr(err);
+          logDebug('error', slot.stage, `Visual verifier LLM failed; used deterministic /dev/fb check: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
           onThinkingNote?.('visual_verify', step, `[fallback] ${baseline.summary}`);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${baseline.summary}`, {
+            verdict: baseline.verdict,
+            score: baseline.score,
+            summary: baseline.summary,
+            issues: baseline.issues,
+            fixes: baseline.fixes,
+          }, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -1755,6 +2092,13 @@ export async function runRecursiveAppPipeline(
         }
         logDebug('out', slot.stage, `Offline /dev/fb verify: ${baseline.verdict.toUpperCase()} (${baseline.score}%)`, { slotId: slot.id, detail: baseline.summary });
         onThinkingNote?.('visual_verify', step, `[offline] ${baseline.summary}`);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${baseline.summary}`, {
+          verdict: baseline.verdict,
+          score: baseline.score,
+          summary: baseline.summary,
+          issues: baseline.issues,
+          fixes: baseline.fixes,
+        });
         emit({
           slotId: slot.id,
           slotIndex,
@@ -1773,49 +2117,226 @@ export async function runRecursiveAppPipeline(
     }
 
     if (slot.stage === 'multimedia_architect') {
-      const t0 = Date.now();
-      const summary =
+      const deterministicSummary =
         config.chip === 'esp32_p4'
           ? `P4 media plan: ${config.profile} · double-buffered PSRAM /dev/fb1 (PPA 2D-DMA) · MIPI-CSI/ISP -> H.264/JPEG`
           : `Media plan (${config.chip ?? 'esp32_s3'}): ${config.profile} · software/strip DMA fallback (no P4 MIPI-CSI/H.264)`;
-      board.mediaPipelineSummary = summary;
-      logDebug('out', slot.stage, summary, { slotId: slot.id });
+      const deterministicPlan = {
+        summary: deterministicSummary,
+        framebufferMode: config.chip === 'esp32_p4' ? 'double_psram_dsi' : 'single_spi_strip',
+        displayProfile: config.profile,
+        accelerators: config.chip === 'esp32_p4' ? ['PPA_2D_DMA', 'MIPI_DSI', 'MIPI_CSI_ISP', 'H264_JPEG'] : ['SPI_DMA'],
+      };
       emit({
         slotId: slot.id,
         slotIndex,
         stage: slot.stage,
         label,
-        state: 'fallback',
+        state: 'running',
         step,
         totalSteps,
-        durationMs: Date.now() - t0,
-        detail: summary,
+        model: activeDisplayModel,
+        detail: 'Designing /dev/fb1 framebuffer, DMA/PPA, and multimedia codec pipeline…',
       });
+      if (useLlm) {
+        try {
+          const mResp = await callStage(
+            slot,
+            slotIndex,
+            step,
+            totalSteps,
+            label,
+            `Design the display, /dev/fb1 framebuffer, DMA/PPA, and camera/codec architecture for "${currentModel.name}" on ${config.chip ?? 'esp32_s3'} (${config.profile}).`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              specDigest,
+              widgets: finalWidgets,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              step,
+              totalSteps,
+            },
+            stepModel
+          );
+          const mObj = (mResp.data && typeof mResp.data === 'object' ? mResp.data : {}) as Record<string, unknown>;
+          const summary =
+            typeof mObj.summary === 'string' && mObj.summary.trim()
+              ? mObj.summary.trim().slice(0, 220)
+              : deterministicSummary;
+          board.mediaPipelineSummary = summary;
+          usedLlmStages += 1;
+          lastModelLabel = mResp.model;
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: mResp.model,
+            durationMs: Date.now() - t0,
+            detail: `${summary} via ${mResp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
+            break;
+          }
+          const errStr = formatErr(err);
+          board.mediaPipelineSummary = deterministicSummary;
+          logDebug('error', slot.stage, `Multimedia LLM failed; used deterministic plan: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.('multimedia_architect', step, `[fallback] ${deterministicSummary}`);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${deterministicSummary}`, deterministicPlan, errStr);
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: deterministicSummary,
+          });
+        }
+      } else {
+        board.mediaPipelineSummary = deterministicSummary;
+        logDebug('out', slot.stage, deterministicSummary, { slotId: slot.id });
+        onThinkingNote?.('multimedia_architect', step, `[offline] ${deterministicSummary}`);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${deterministicSummary}`, deterministicPlan);
+        emit({
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
+          label,
+          state: 'fallback',
+          step,
+          totalSteps,
+          durationMs: Date.now() - t0,
+          detail: deterministicSummary,
+        });
+      }
       syncBoard();
       markArtifactsProduced(board, slot.stage, ['media_pipeline']);
       lastProducer = slot.stage;
     }
 
     if (slot.stage === 'edge_compute_architect') {
-      const t0 = Date.now();
-      const summary =
+      const deterministicSummary =
         config.chip === 'esp32_p4'
           ? `P4 EPOC plan: 8-slot 44:16:4 bus · HP0/HP1/LP0 cores · PIE SIMD ×8 · PSRAM arenas isolated${config.companionC6 ? ' · C6 hosted SDIO' : ''}`
           : `EPOC plan (${config.chip ?? 'esp32_s3'}): classic 4-slot 44:16:4 bus`;
-      board.edgeComputeSummary = summary;
-      board.epocPlanetSummary = config.chip === 'esp32_p4' ? 'p4_edge_compute_planet (6 slots, bind8)' : 'quad_planet (4 slots, bind4)';
-      logDebug('out', slot.stage, summary, { slotId: slot.id });
+      const deterministicPlan = {
+        summary: deterministicSummary,
+        epocPreset: config.chip === 'esp32_p4' ? 'p4_edge_compute_planet' : 'quad_planet',
+        busSlots: config.chip === 'esp32_p4' ? 8 : 4,
+      };
       emit({
         slotId: slot.id,
         slotIndex,
         stage: slot.stage,
         label,
-        state: 'fallback',
+        state: 'running',
         step,
         totalSteps,
-        durationMs: Date.now() - t0,
-        detail: summary,
+        model: activeDisplayModel,
+        detail: 'Allocating EPOC 44:16:4 bus slots, core assignments & PSRAM arenas…',
       });
+      if (useLlm) {
+        try {
+          const eResp = await callStage(
+            slot,
+            slotIndex,
+            step,
+            totalSteps,
+            label,
+            `Design the EPOC multi-core slot allocation, 44:16:4 bus isolation, PSRAM arenas, and pin lockout guards for "${currentModel.name}" on ${config.chip ?? 'esp32_s3'}.`,
+            {
+              appName: currentModel.name,
+              chip: config.chip,
+              profile: config.profile,
+              specDigest,
+              peerHandoffBlock: peerCtx.promptBlock,
+              peerArtifacts: peerCtx.structured,
+              step,
+              totalSteps,
+            },
+            stepModel
+          );
+          const eObj = (eResp.data && typeof eResp.data === 'object' ? eResp.data : {}) as Record<string, unknown>;
+          const summary =
+            typeof eObj.summary === 'string' && eObj.summary.trim()
+              ? eObj.summary.trim().slice(0, 220)
+              : deterministicSummary;
+          board.edgeComputeSummary = summary;
+          board.epocPlanetSummary =
+            typeof eObj.epocPreset === 'string' && eObj.epocPreset.trim()
+              ? eObj.epocPreset.trim()
+              : config.chip === 'esp32_p4'
+                ? 'p4_edge_compute_planet (8 slots, bind8)'
+                : 'quad_planet (4 slots, bind4)';
+          usedLlmStages += 1;
+          lastModelLabel = eResp.model;
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'done',
+            step,
+            totalSteps,
+            model: eResp.model,
+            durationMs: Date.now() - t0,
+            detail: `${summary} via ${eResp.model}`,
+          });
+        } catch (err) {
+          if (isAbortError(err, signal)) {
+            aborted = true;
+            emit({ slotId: slot.id, slotIndex, stage: slot.stage, label, state: 'aborted', step, totalSteps, model: activeDisplayModel, detail: 'Stopped by user.' });
+            break;
+          }
+          const errStr = formatErr(err);
+          board.edgeComputeSummary = deterministicSummary;
+          board.epocPlanetSummary = config.chip === 'esp32_p4' ? 'p4_edge_compute_planet (6 slots, bind8)' : 'quad_planet (4 slots, bind4)';
+          logDebug('error', slot.stage, `Edge Compute LLM failed; used deterministic plan: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
+          onThinkingNote?.('edge_compute_architect', step, `[fallback] ${deterministicSummary}`);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${deterministicSummary}`, deterministicPlan, errStr);
+          emit({
+            slotId: slot.id,
+            slotIndex,
+            stage: slot.stage,
+            label,
+            state: 'fallback',
+            step,
+            totalSteps,
+            model: activeDisplayModel,
+            durationMs: Date.now() - t0,
+            detail: deterministicSummary,
+          });
+        }
+      } else {
+        board.edgeComputeSummary = deterministicSummary;
+        board.epocPlanetSummary = config.chip === 'esp32_p4' ? 'p4_edge_compute_planet (6 slots, bind8)' : 'quad_planet (4 slots, bind4)';
+        logDebug('out', slot.stage, deterministicSummary, { slotId: slot.id });
+        onThinkingNote?.('edge_compute_architect', step, `[offline] ${deterministicSummary}`);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${deterministicSummary}`, deterministicPlan);
+        emit({
+          slotId: slot.id,
+          slotIndex,
+          stage: slot.stage,
+          label,
+          state: 'fallback',
+          step,
+          totalSteps,
+          durationMs: Date.now() - t0,
+          detail: deterministicSummary,
+        });
+      }
       syncBoard();
       markArtifactsProduced(board, slot.stage, ['edge_compute_plan', 'epoc_planet_plan']);
       lastProducer = slot.stage;
@@ -1881,6 +2402,7 @@ export async function runRecursiveAppPipeline(
     handoffs: board.handoffs,
     debugLogEnabled,
     debugLogEntries,
+    stepTuningRecords,
     stages,
     stageSteps,
     pipelineSteps: activeSlots,

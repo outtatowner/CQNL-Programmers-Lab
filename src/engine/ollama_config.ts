@@ -16,6 +16,13 @@ import {
   type CqnlAiMode,
   type CqnlSpecMode,
 } from './cqnl_llm_spec';
+import {
+  getDefaultDomainsForStage,
+  getDefaultWebSearchForStage,
+  normalizeKnowledgeDomains,
+  sanitizeMemberCustomDataset,
+  type TeamKnowledgeDomainId,
+} from './team_member_datasets';
 
 export interface StageRecursionConfig {
   uml_draft: number;
@@ -95,6 +102,14 @@ export interface PipelineStepSlot {
   notes?: string;
   /** Number of sequential iterations (1–5) this member step executes. */
   iterations?: number;
+  /** Selected deep domain reference packs (CQNL/EBBE/4dOS/Qt<T>/ASM/LISP/EPOC) for this member. */
+  knowledgeDomains?: TeamKnowledgeDomainId[];
+  /** Expanded per-member custom dataset snippets/definitions (up to 8,000 chars). */
+  customDataset?: string;
+  /** Insist on live web searches to refine definitions & hardware specs when capable. */
+  enableWebSearch?: boolean;
+  /** Request thinking/reasoning buffer capture for this agent (defaults to true). */
+  enableThinking?: boolean;
 }
 
 export type StudioTeamId = 'research' | 'ux' | 'dev_test';
@@ -134,7 +149,7 @@ export const DEFAULT_ACTION_TEAM_MAP: ActionTeamMap = {
   '6nf': 'dev_test',
 };
 
-export const STEP_NOTES_MAX_CHARS = 400;
+export const STEP_NOTES_MAX_CHARS = 1200;
 
 export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
   {
@@ -149,16 +164,22 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
         stage: 'uml_draft',
         enabled: true,
         label: 'UML & Domain Draft',
-        notes: 'Capture classes, hardware bindings, datum/factum/qualia stories, and explicit invariants.',
+        notes: 'Capture classes, hardware bindings, datum/factum/qualia stories, and explicit invariants. Use web search to verify sensor/display protocols and edge cases.',
         iterations: 1,
+        knowledgeDomains: ['cqnl', 'ebbe', '4dos', 'epoc'],
+        enableWebSearch: true,
+        enableThinking: true,
       },
       {
         id: 'team_research_critique_1',
         stage: 'uml_critique',
         enabled: true,
         label: 'Spec Ratification',
-        notes: 'Stress-test invariants, edge cases, open questions, and Human-AI ratification readiness.',
+        notes: 'Stress-test invariants, edge cases, open questions, and Human-AI ratification readiness. Cross-check domain definitions via web search when uncertain.',
         iterations: 2,
+        knowledgeDomains: ['cqnl', 'ebbe', 'lisp', 'epoc'],
+        enableWebSearch: true,
+        enableThinking: true,
       },
     ],
   },
@@ -174,16 +195,22 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
         stage: 'ux_pre_layout',
         enabled: true,
         label: 'UX Hierarchy Plan',
-        notes: 'Define clear zones, readable labels, generous touch targets, and zero-overlap grids.',
+        notes: 'Define clear zones, readable labels, generous touch targets, and zero-overlap grids strictly adhering to closed Qt<T> CqnlPrimitiveT types.',
         iterations: 1,
+        knowledgeDomains: ['qt_t', '4dos', 'cqnl'],
+        enableWebSearch: true,
+        enableThinking: true,
       },
       {
         id: 'team_ux_ui_1',
         stage: 'ui_synthesize',
         enabled: true,
         label: 'Qt<T> & Sensors',
-        notes: 'Emit complete labeled Qt<T> widgets and native sensor/actuator partIds matching the display.',
+        notes: 'Emit complete labeled Qt<T> widgets and native sensor/actuator partIds matching the display and board pinout constraints.',
         iterations: 1,
+        knowledgeDomains: ['qt_t', '4dos', 'cqnl', 'epoc'],
+        enableWebSearch: true,
+        enableThinking: true,
       },
       {
         id: 'team_ux_post_1',
@@ -192,6 +219,9 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
         label: 'UX Post Tidy',
         notes: 'Audit alignment, contrast, label clipping, and flow after logic/handlers wire up.',
         iterations: 1,
+        knowledgeDomains: ['qt_t', '4dos', 'lisp'],
+        enableWebSearch: false,
+        enableThinking: true,
       },
       {
         id: 'team_ux_verify_1',
@@ -200,6 +230,9 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
         label: 'Visual Check (/dev/fb)',
         notes: 'Inspect the /dev/fb1 snapshot for missing grids, overlapping controls, or truncated text.',
         iterations: 1,
+        knowledgeDomains: ['qt_t', '4dos', 'cqnl'],
+        enableWebSearch: false,
+        enableThinking: true,
       },
     ],
   },
@@ -215,16 +248,22 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
         stage: 'logic_synthesize',
         enabled: true,
         label: 'Lisp & Handlers',
-        notes: 'Write pure-integer/Q16.16 control logic and reactive FSM handlers enforcing spec invariants.',
+        notes: 'Write pure-integer/Q16.16 control logic, ASM-compatible bounded ops, and reactive FSM handlers enforcing spec invariants.',
         iterations: 1,
+        knowledgeDomains: ['lisp', 'asm', 'cqnl', 'ebbe', 'qt_t'],
+        enableWebSearch: true,
+        enableThinking: true,
       },
       {
         id: 'team_dev_data_1',
         stage: 'data_synthesize',
         enabled: true,
         label: '6NF & Virgin Boot',
-        notes: 'Emit irreducible 6NF tuples and explicit virgin boot state setup location & defaults.',
+        notes: 'Emit irreducible 6NF tuples and explicit virgin boot state setup location & defaults respecting N16R8/N32R16V/P4 memory layouts.',
         iterations: 1,
+        knowledgeDomains: ['cqnl', '4dos', 'ebbe', 'epoc'],
+        enableWebSearch: true,
+        enableThinking: true,
       },
       {
         id: 'team_dev_verify_1',
@@ -233,6 +272,9 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
         label: 'End-to-End Verify',
         notes: 'Verify end-to-end framebuffer output, state transitions, and fail-closed safety.',
         iterations: 1,
+        knowledgeDomains: ['qt_t', '4dos', 'cqnl', 'ebbe'],
+        enableWebSearch: false,
+        enableThinking: true,
       },
     ],
   },
@@ -336,6 +378,9 @@ export function buildPipelineStepsFromStageSteps(
         stage,
         enabled: true,
         ...(n > 1 ? { label: `Pass ${i + 1}` } : {}),
+        knowledgeDomains: getDefaultDomainsForStage(stage),
+        enableWebSearch: getDefaultWebSearchForStage(stage),
+        enableThinking: true,
       });
     }
   }
@@ -356,6 +401,9 @@ export function buildPresetPipelineSteps(
       enabled: true,
       ...(s.label ? { label: s.label } : {}),
       ...(model ? { model } : {}),
+      knowledgeDomains: getDefaultDomainsForStage(s.stage),
+      enableWebSearch: getDefaultWebSearchForStage(s.stage),
+      enableThinking: true,
     };
   });
 }
@@ -399,6 +447,16 @@ export function normalizePipelineSteps(
         ? clampStageStep(obj.iterations, 1)
         : undefined;
     const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : true;
+    const knowledgeDomains =
+      obj.knowledgeDomains !== undefined
+        ? normalizeKnowledgeDomains(obj.knowledgeDomains, stage)
+        : getDefaultDomainsForStage(stage);
+    const customDataset = sanitizeMemberCustomDataset(obj.customDataset) || undefined;
+    const enableWebSearch =
+      typeof obj.enableWebSearch === 'boolean'
+        ? obj.enableWebSearch
+        : getDefaultWebSearchForStage(stage);
+    const enableThinking = typeof obj.enableThinking === 'boolean' ? obj.enableThinking : true;
     out.push({
       id,
       stage,
@@ -407,6 +465,10 @@ export function normalizePipelineSteps(
       ...(label ? { label } : {}),
       ...(notes ? { notes } : {}),
       ...(iterations && iterations > 1 ? { iterations } : {}),
+      knowledgeDomains,
+      ...(customDataset ? { customDataset } : {}),
+      enableWebSearch,
+      enableThinking,
     });
   }
   return out.length > 0
@@ -417,7 +479,10 @@ export function normalizePipelineSteps(
 export function cloneDefaultStudioTeams(): StudioTeam[] {
   return DEFAULT_STUDIO_TEAMS.map((t) => ({
     ...t,
-    steps: t.steps.map((s) => ({ ...s })),
+    steps: t.steps.map((s) => ({
+      ...s,
+      knowledgeDomains: s.knowledgeDomains ? [...s.knowledgeDomains] : getDefaultDomainsForStage(s.stage),
+    })),
   }));
 }
 

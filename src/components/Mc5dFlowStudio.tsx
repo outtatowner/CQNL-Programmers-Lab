@@ -116,6 +116,10 @@ import {
 import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
 import { PipelineProgressModal } from './PipelineProgressModal';
 import {
+  upsertStepTuningRecord,
+  type StepTuningRecord,
+} from '../engine/step_tuning_log';
+import {
   classifyVoxelBlock,
   type ExplodedBlockCoord,
   type NormalizedAiAppBundle,
@@ -495,6 +499,7 @@ export function Mc5dFlowStudio({
   const [pipelineHandoffs, setPipelineHandoffs] = useState<SpecialistHandoff[]>([]);
   const [pipelineDebugLogEnabled, setPipelineDebugLogEnabled] = useState(false);
   const [pipelineDebugLogEntries, setPipelineDebugLogEntries] = useState<PipelineDebugLogEntry[]>([]);
+  const [pipelineStepTuningRecords, setPipelineStepTuningRecords] = useState<StepTuningRecord[]>([]);
   const [pipelineStartedAt, setPipelineStartedAt] = useState(0);
   const [pipelineSteps, setPipelineSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
   const [pipelineRoster, setPipelineRoster] = useState<PipelineStepSlot[]>(() =>
@@ -1321,6 +1326,7 @@ export function Mc5dFlowStudio({
       setPipelineHandoffs([]);
       setPipelineDebugLogEnabled(ollamaCfg.enableDebugLog === true);
       setPipelineDebugLogEntries([]);
+      setPipelineStepTuningRecords([]);
       setPipelineModelLabel(ollamaCfg.model || 'local-ollama');
       setPipelineStartedAt(Date.now());
       setPipelineModalOpen(true);
@@ -1357,14 +1363,18 @@ export function Mc5dFlowStudio({
             if (evt.type === 'start') {
               setPipelineModelLabel(evt.model);
               setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}── [${stage} #${step}] ${evt.model} ──\n`);
+            } else if (evt.type === 'search') {
+              setPipelineThinkingLog((prev) =>
+                `${prev}${prev ? '\n' : ''}[web-search:${stage} #${step}] "${evt.query}" (${evt.results.length} hits via ${evt.source})\n`.slice(-48000)
+              );
             } else if (evt.type === 'thinking') {
-              setPipelineThinkingLog((prev) => (prev + evt.text).slice(-16000));
+              setPipelineThinkingLog((prev) => (prev + evt.text).slice(-48000));
             } else if (evt.type === 'token') {
-              setPipelineTokenLog((prev) => (prev + evt.text).slice(-16000));
+              setPipelineTokenLog((prev) => (prev + evt.text).slice(-48000));
             }
           },
           onThinkingNote: (stage, step, text) => {
-            setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
+            setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-48000));
           },
           onHandoff: (h) => {
             setPipelineHandoffs((prev) => [...prev, h]);
@@ -1372,12 +1382,16 @@ export function Mc5dFlowStudio({
           onDebugLog: (entry) => {
             setPipelineDebugLogEntries((prev) => [...prev, entry]);
           },
+          onStepTuning: (rec) => {
+            setPipelineStepTuningRecords((prev) => upsertStepTuningRecord(prev, rec));
+          },
         });
         setPipelineSpecReview(result.rewrite);
         setPipelineVisualReport(result.visualReport ?? null);
         setPipelineHandoffs(result.handoffs);
         setPipelineDebugLogEnabled(result.debugLogEnabled);
         setPipelineDebugLogEntries(result.debugLogEntries);
+        setPipelineStepTuningRecords(result.stepTuningRecords);
         setPipelineModelLabel(result.modelLabel);
 
         if (mode === 'idea' && result.bundle) {
@@ -1468,6 +1482,7 @@ export function Mc5dFlowStudio({
     setPipelineHandoffs([]);
     setPipelineDebugLogEnabled(ollamaCfg.enableDebugLog === true);
     setPipelineDebugLogEntries([]);
+    setPipelineStepTuningRecords([]);
     setPipelineSteps(steps);
     setPipelineRoster(roster);
     setPipelineModelLabel(ollamaCfg.model || 'local-ollama');
@@ -1513,14 +1528,18 @@ export function Mc5dFlowStudio({
           if (evt.type === 'start') {
             setPipelineModelLabel(evt.model);
             setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}── [${stage} #${step}] ${evt.model} ──\n`);
+          } else if (evt.type === 'search') {
+            setPipelineThinkingLog((prev) =>
+              `${prev}${prev ? '\n' : ''}[web-search:${stage} #${step}] "${evt.query}" (${evt.results.length} hits via ${evt.source})\n`.slice(-48000)
+            );
           } else if (evt.type === 'thinking') {
-            setPipelineThinkingLog((prev) => (prev + evt.text).slice(-16000));
+            setPipelineThinkingLog((prev) => (prev + evt.text).slice(-48000));
           } else if (evt.type === 'token') {
-            setPipelineTokenLog((prev) => (prev + evt.text).slice(-16000));
+            setPipelineTokenLog((prev) => (prev + evt.text).slice(-48000));
           }
         },
         onThinkingNote: (stage, step, text) => {
-          setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
+          setPipelineThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-48000));
         },
         onHandoff: (h) => {
           setPipelineHandoffs((prev) => [...prev, h]);
@@ -1528,12 +1547,16 @@ export function Mc5dFlowStudio({
         onDebugLog: (entry) => {
           setPipelineDebugLogEntries((prev) => [...prev, entry]);
         },
+        onStepTuning: (rec) => {
+          setPipelineStepTuningRecords((prev) => upsertStepTuningRecord(prev, rec));
+        },
       });
       setPipelineVisualReport(result.visualReport ?? null);
       setPipelineSpecReview(result.specReview ?? null);
       setPipelineHandoffs(result.handoffs);
       setPipelineDebugLogEnabled(result.debugLogEnabled);
       setPipelineDebugLogEntries(result.debugLogEntries);
+      setPipelineStepTuningRecords(result.stepTuningRecords);
       setPipelineModelLabel(result.modelLabel);
       setFlowPath([]);
       if (onApplyPipelineResult) {
@@ -3493,6 +3516,7 @@ export function Mc5dFlowStudio({
         handoffs={pipelineHandoffs}
         debugLogEnabled={pipelineDebugLogEnabled}
         debugLogEntries={pipelineDebugLogEntries}
+        stepTuningRecords={pipelineStepTuningRecords}
         startedAtMs={pipelineStartedAt}
         error={pipelineError}
         onStop={() => pipelineAbortRef.current?.abort()}

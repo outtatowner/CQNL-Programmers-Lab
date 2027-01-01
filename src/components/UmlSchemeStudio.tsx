@@ -78,6 +78,10 @@ import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
 import type { SpecQueryRewriteResult } from '../engine/spec_query_rewrite';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
 import { PipelineProgressModal } from './PipelineProgressModal';
+import {
+  upsertStepTuningRecord,
+  type StepTuningRecord,
+} from '../engine/step_tuning_log';
 import { SpecDocumentPanel } from './SpecDocumentPanel';
 
 interface UmlSchemeStudioProps {
@@ -178,6 +182,7 @@ export function UmlSchemeStudio({
   const [pipeHandoffs, setPipeHandoffs] = useState<SpecialistHandoff[]>([]);
   const [pipeDebugEnabled, setPipeDebugEnabled] = useState(false);
   const [pipeDebugEntries, setPipeDebugEntries] = useState<PipelineDebugLogEntry[]>([]);
+  const [pipeStepTuningRecords, setPipeStepTuningRecords] = useState<StepTuningRecord[]>([]);
   const [pipeStartedAt, setPipeStartedAt] = useState(0);
   const [pipeSteps, setPipeSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
   const [pipeRoster, setPipeRoster] = useState<PipelineStepSlot[]>(() =>
@@ -479,6 +484,7 @@ export function UmlSchemeStudio({
     setPipeHandoffs([]);
     setPipeDebugEnabled(ollamaCfg.enableDebugLog === true);
     setPipeDebugEntries([]);
+    setPipeStepTuningRecords([]);
     setPipeSteps(steps);
     setPipeRoster(roster);
     setPipeModel(ollamaCfg.model || 'local-ollama');
@@ -519,14 +525,18 @@ export function UmlSchemeStudio({
           if (evt.type === 'start') {
             setPipeModel(evt.model);
             setPipeThinking((prev) => `${prev}${prev ? '\n' : ''}── [${stage} #${step}] ${evt.model} ──\n`);
+          } else if (evt.type === 'search') {
+            setPipeThinking((prev) =>
+              `${prev}${prev ? '\n' : ''}[web-search:${stage} #${step}] "${evt.query}" (${evt.results.length} hits via ${evt.source})\n`.slice(-48000)
+            );
           } else if (evt.type === 'thinking') {
-            setPipeThinking((prev) => (prev + evt.text).slice(-16000));
+            setPipeThinking((prev) => (prev + evt.text).slice(-48000));
           } else if (evt.type === 'token') {
-            setPipeTokens((prev) => (prev + evt.text).slice(-16000));
+            setPipeTokens((prev) => (prev + evt.text).slice(-48000));
           }
         },
         onThinkingNote: (stage, step, text) => {
-          setPipeThinking((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
+          setPipeThinking((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-48000));
         },
         onHandoff: (h) => {
           setPipeHandoffs((prev) => [...prev, h]);
@@ -534,12 +544,16 @@ export function UmlSchemeStudio({
         onDebugLog: (entry) => {
           setPipeDebugEntries((prev) => [...prev, entry]);
         },
+        onStepTuning: (rec) => {
+          setPipeStepTuningRecords((prev) => upsertStepTuningRecord(prev, rec));
+        },
       });
       setPipeVisual(result.visualReport ?? null);
       setPipeSpecReview(result.specReview ?? null);
       setPipeHandoffs(result.handoffs);
       setPipeDebugEnabled(result.debugLogEnabled);
       setPipeDebugEntries(result.debugLogEntries);
+      setPipeStepTuningRecords(result.stepTuningRecords);
       setPipeModel(result.modelLabel);
       onChangeModel(result.model);
       setDslDraft(exportUmlToTextDsl(result.model));
@@ -2045,6 +2059,7 @@ export function UmlSchemeStudio({
         handoffs={pipeHandoffs}
         debugLogEnabled={pipeDebugEnabled}
         debugLogEntries={pipeDebugEntries}
+        stepTuningRecords={pipeStepTuningRecords}
         startedAtMs={pipeStartedAt}
         error={pipeErr}
         onStop={() => pipeAbortRef.current?.abort()}

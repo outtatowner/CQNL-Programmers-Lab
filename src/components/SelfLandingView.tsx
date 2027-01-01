@@ -48,6 +48,10 @@ import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
 import type { PipelineDebugLogEntry } from '../engine/pipeline_debug_log';
 import type { SpecialistHandoff } from '../engine/specialist_bus';
 import { PipelineProgressModal } from './PipelineProgressModal';
+import {
+  upsertStepTuningRecord,
+  type StepTuningRecord,
+} from '../engine/step_tuning_log';
 import { hex16, hex32, type EmitTargetLang } from '../engine/cqnl';
 import {
   LAYER_N_KEYS,
@@ -752,6 +756,7 @@ export function SelfLandingView({
   const [genHandoffs, setGenHandoffs] = useState<SpecialistHandoff[]>([]);
   const [genDebugLogEnabled, setGenDebugLogEnabled] = useState(false);
   const [genDebugLogEntries, setGenDebugLogEntries] = useState<PipelineDebugLogEntry[]>([]);
+  const [genStepTuningRecords, setGenStepTuningRecords] = useState<StepTuningRecord[]>([]);
   const [genStartedAt, setGenStartedAt] = useState(0);
   const [genSteps, setGenSteps] = useState<StageRecursionConfig>(() => ({ ...DEFAULT_STAGE_STEPS }));
   const [genRoster, setGenRoster] = useState<PipelineStepSlot[]>(() =>
@@ -1181,6 +1186,7 @@ export function SelfLandingView({
                   setGenHandoffs([]);
                   setGenDebugLogEnabled(ollamaCfg.enableDebugLog === true);
                   setGenDebugLogEntries([]);
+                  setGenStepTuningRecords([]);
                   setGenResult(null);
                   setGenSteps(steps);
                   setGenRoster(roster);
@@ -1226,14 +1232,18 @@ export function SelfLandingView({
                         if (evt.type === 'start') {
                           setGenModelLabel(evt.model);
                           setGenThinkingLog((prev) => `${prev}${prev ? '\n' : ''}── [${stage} #${step}] ${evt.model} ──\n`);
+                        } else if (evt.type === 'search') {
+                          setGenThinkingLog((prev) =>
+                            `${prev}${prev ? '\n' : ''}[web-search:${stage} #${step}] "${evt.query}" (${evt.results.length} hits via ${evt.source})\n`.slice(-48000)
+                          );
                         } else if (evt.type === 'thinking') {
-                          setGenThinkingLog((prev) => (prev + evt.text).slice(-16000));
+                          setGenThinkingLog((prev) => (prev + evt.text).slice(-48000));
                         } else if (evt.type === 'token') {
-                          setGenTokenLog((prev) => (prev + evt.text).slice(-16000));
+                          setGenTokenLog((prev) => (prev + evt.text).slice(-48000));
                         }
                       },
                       onThinkingNote: (stage, step, text) => {
-                        setGenThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-16000));
+                        setGenThinkingLog((prev) => `${prev}${prev ? '\n' : ''}[${stage} #${step}] ${text}\n`.slice(-48000));
                       },
                       onHandoff: (h) => {
                         setGenHandoffs((prev) => [...prev, h]);
@@ -1241,11 +1251,15 @@ export function SelfLandingView({
                       onDebugLog: (entry) => {
                         setGenDebugLogEntries((prev) => [...prev, entry]);
                       },
+                      onStepTuning: (rec) => {
+                        setGenStepTuningRecords((prev) => upsertStepTuningRecord(prev, rec));
+                      },
                     });
                     setGenVisualReport(result.visualReport ?? null);
                     setGenHandoffs(result.handoffs);
                     setGenDebugLogEnabled(result.debugLogEnabled);
                     setGenDebugLogEntries(result.debugLogEntries);
+                    setGenStepTuningRecords(result.stepTuningRecords);
                     setGenResult(result);
                     setGenModelLabel(result.modelLabel);
                   } catch (err) {
@@ -1706,6 +1720,7 @@ export function SelfLandingView({
         handoffs={genHandoffs}
         debugLogEnabled={genDebugLogEnabled}
         debugLogEntries={genDebugLogEntries}
+        stepTuningRecords={genStepTuningRecords}
         startedAtMs={genStartedAt}
         error={genErr}
         onStop={() => genAbortRef.current?.abort()}
