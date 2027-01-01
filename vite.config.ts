@@ -58,7 +58,7 @@ export default defineConfig(() => {
             /\.md$/i,
             /\.txt$/i,
           ],
-          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -91,7 +91,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.ENABLE_PWA_DEV === 'true',
           type: 'module',
         },
       }),
@@ -114,6 +114,32 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/three/') || id.includes('\\three\\')) {
+              return 'vendor-three';
+            }
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('/scheduler/') ||
+              id.includes('\\react\\') ||
+              id.includes('\\react-dom\\') ||
+              id.includes('\\scheduler\\')
+            ) {
+              return 'vendor-react';
+            }
+            if (id.includes('/lucide-react/') || id.includes('\\lucide-react\\')) {
+              return 'vendor-icons';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {

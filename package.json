@@ -1,15 +1,16 @@
 {
-  "name": "react-example",
+  "name": "cqnl-programmers-lab",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "node server.ts",
-    "build": "vite build",
+    "start": "node server.js",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist server.js dev-dist",
     "lint": "tsc --noEmit",
+    "test": "tsx --test src/engine/*.test.ts server/*.test.ts",
     "pack:source": "node scripts/pack-source.mjs",
     "release:verify": "node scripts/verify-release.mjs"
   },

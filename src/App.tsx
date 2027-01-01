@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Moon, RotateCcw, SkipBack, StepForward, Sun } from 'lucide-react';
 import { EXAMPLES } from './engine/examples';
 import { compileLispToAsm, formatValue } from './engine/lisp';
@@ -11,19 +11,41 @@ import { loadPreferences, savePreferences } from './engine/storage';
 import { assemble, createInitialVMState, runVM, stepBackVM, stepVM } from './engine/vm';
 import type { AssembledProgram, CompileError, ExampleProgram, ReplEntry, VMState } from './engine/types';
 import { AssemblyPane } from './components/AssemblyPane';
-import { BookView } from './components/BookView';
-import { Esp32IdeView, type IdeTab } from './components/Esp32IdeView';
-import { ExamplesView } from './components/ExamplesView';
-import { Fb0HwaView } from './components/Fb0HwaView';
-import { InstructionSetView } from './components/InstructionSetView';
-import { LabView } from './components/LabView';
+import type { IdeTab } from './components/esp32/esp32IdeHelpers';
 import { MachinePane } from './components/MachinePane';
-import { MemoryView } from './components/MemoryView';
-import { SelfLandingView } from './components/SelfLandingView';
 import { SourcePane } from './components/SourcePane';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import type { RecursivePipelineResult } from './engine/recursive_pipeline';
+
+const BookView = lazy(() => import('./components/BookView').then((m) => ({ default: m.BookView })));
+const Esp32IdeView = lazy(() =>
+  import('./components/Esp32IdeView').then((m) => ({ default: m.Esp32IdeView }))
+);
+const ExamplesView = lazy(() =>
+  import('./components/ExamplesView').then((m) => ({ default: m.ExamplesView }))
+);
+const Fb0HwaView = lazy(() =>
+  import('./components/Fb0HwaView').then((m) => ({ default: m.Fb0HwaView }))
+);
+const InstructionSetView = lazy(() =>
+  import('./components/InstructionSetView').then((m) => ({ default: m.InstructionSetView }))
+);
+const LabView = lazy(() => import('./components/LabView').then((m) => ({ default: m.LabView })));
+const MemoryView = lazy(() =>
+  import('./components/MemoryView').then((m) => ({ default: m.MemoryView }))
+);
+const SelfLandingView = lazy(() =>
+  import('./components/SelfLandingView').then((m) => ({ default: m.SelfLandingView }))
+);
+
+function ViewFallback({ label }: { label: string }) {
+  return (
+    <div className="flex min-h-[60vh] flex-1 items-center justify-center bg-[#F7F8FA] font-mono text-xs text-slate-500 dark:bg-[#0B0F17] dark:text-slate-400">
+      Loading {label}…
+    </div>
+  );
+}
 
 type RunSpeed = 'instant' | 'fast' | 'slow';
 
@@ -397,33 +419,37 @@ export default function App() {
 
   if (activeTab === 'landing') {
     return (
-      <SelfLandingView
-        onNavigate={(tab) => setActiveTab(tab)}
-        onLoadInWorkbench={handleLoadInWorkbench}
-        onLaunchGeneratedApp={handleLaunchGeneratedApp}
-      />
+      <Suspense fallback={<ViewFallback label="Overview" />}>
+        <SelfLandingView
+          onNavigate={(tab) => setActiveTab(tab)}
+          onLoadInWorkbench={handleLoadInWorkbench}
+          onLaunchGeneratedApp={handleLaunchGeneratedApp}
+        />
+      </Suspense>
     );
   }
 
   if (activeTab === 'esp32ide') {
     return (
       <>
-        <Esp32IdeView
-          key={ideMountKey}
-          theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-          initialIdeTab={ideInitialTab}
-          initialCqnlNetRole={ideCqnlNetRole}
-          initialGeneratedApp={pendingGeneratedApp}
-          onConsumeGeneratedApp={() => setPendingGeneratedApp(null)}
-          onNavigate={(tab) => setActiveTab(tab)}
-          onOpenBookChapter={handleOpenBookChapter}
-          completedGuideLabIds={completedGuideLabIds}
-          completedGuideSteps={completedGuideSteps}
-          onToggleGuideLab={handleToggleGuideLab}
-          onToggleGuideStep={handleToggleGuideStep}
-          onLoadInWorkbench={handleLoadInWorkbench}
-        />
+        <Suspense fallback={<ViewFallback label="ESP32 IDE & Studio 5D" />}>
+          <Esp32IdeView
+            key={ideMountKey}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            initialIdeTab={ideInitialTab}
+            initialCqnlNetRole={ideCqnlNetRole}
+            initialGeneratedApp={pendingGeneratedApp}
+            onConsumeGeneratedApp={() => setPendingGeneratedApp(null)}
+            onNavigate={(tab) => setActiveTab(tab)}
+            onOpenBookChapter={handleOpenBookChapter}
+            completedGuideLabIds={completedGuideLabIds}
+            completedGuideSteps={completedGuideSteps}
+            onToggleGuideLab={handleToggleGuideLab}
+            onToggleGuideStep={handleToggleGuideStep}
+            onLoadInWorkbench={handleLoadInWorkbench}
+          />
+        </Suspense>
         <OfflineIndicator />
       </>
     );
@@ -587,56 +613,68 @@ export default function App() {
       )}
 
       {activeTab === 'book' && (
-        <BookView
-          completedChapterIds={completedChapterIds}
-          legacyCalcReadIds={calcTextbookReadIds}
-          initialChapterId={bookChapterId}
-          onToggleChapterRead={handleToggleChapterRead}
-          onOpenIdeAtTab={handleOpenIdeAtTab}
-          onLoadCqnlNetPreset={handleLoadCqnlNetFromBook}
-          onOpenWorkbench={handleLoadInWorkbench}
-          onOpenLab={() => setActiveTab('lab')}
-          onOpenFb0={() => setActiveTab('fb0')}
-        />
+        <Suspense fallback={<ViewFallback label="Textbook" />}>
+          <BookView
+            completedChapterIds={completedChapterIds}
+            legacyCalcReadIds={calcTextbookReadIds}
+            initialChapterId={bookChapterId}
+            onToggleChapterRead={handleToggleChapterRead}
+            onOpenIdeAtTab={handleOpenIdeAtTab}
+            onLoadCqnlNetPreset={handleLoadCqnlNetFromBook}
+            onOpenWorkbench={handleLoadInWorkbench}
+            onOpenLab={() => setActiveTab('lab')}
+            onOpenFb0={() => setActiveTab('fb0')}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'lab' && (
         <main className="flex-1">
-          <LabView
-            theme={theme}
-            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            completedLessonIds={completedLessonIds}
-            onCompleteLesson={handleCompleteLesson}
-            onLoadInWorkbench={handleLoadInWorkbench}
-          />
+          <Suspense fallback={<ViewFallback label="Interactive Lab" />}>
+            <LabView
+              theme={theme}
+              onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+              completedLessonIds={completedLessonIds}
+              onCompleteLesson={handleCompleteLesson}
+              onLoadInWorkbench={handleLoadInWorkbench}
+            />
+          </Suspense>
         </main>
       )}
 
       {activeTab === 'fb0' && (
         <main className="flex-1">
-          <Fb0HwaView
-            theme={theme}
-            onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            onLoadInWorkbench={handleLoadInWorkbench}
-          />
+          <Suspense fallback={<ViewFallback label="Framebuffer Inspector" />}>
+            <Fb0HwaView
+              theme={theme}
+              onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+              onLoadInWorkbench={handleLoadInWorkbench}
+            />
+          </Suspense>
         </main>
       )}
 
       {activeTab === 'memory' && (
         <main className="flex-1">
-          <MemoryView vm={vm} program={program} />
+          <Suspense fallback={<ViewFallback label="Memory Inspector" />}>
+            <MemoryView vm={vm} program={program} />
+          </Suspense>
         </main>
       )}
 
       {activeTab === 'instructions' && (
         <main className="flex-1">
-          <InstructionSetView />
+          <Suspense fallback={<ViewFallback label="Instruction Set" />}>
+            <InstructionSetView />
+          </Suspense>
         </main>
       )}
 
       {activeTab === 'examples' && (
         <main className="flex-1">
-          <ExamplesView activeExampleId={activeExampleId} onLoadExample={handleLoadExample} />
+          <Suspense fallback={<ViewFallback label="Examples" />}>
+            <ExamplesView activeExampleId={activeExampleId} onLoadExample={handleLoadExample} />
+          </Suspense>
         </main>
       )}
       <OfflineIndicator />

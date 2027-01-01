@@ -57,8 +57,10 @@ test('normalizeStageSteps clamps per-stage recursion counts safely into 1..5', (
   assert.deepEqual(norm, {
     uml_draft: 1,
     uml_critique: 5,
+    ux_pre_layout: 1,
     ui_synthesize: 2,
     logic_synthesize: 1,
+    ux_post_tidy: 1,
     data_synthesize: 3,
     visual_verify: 4,
   });

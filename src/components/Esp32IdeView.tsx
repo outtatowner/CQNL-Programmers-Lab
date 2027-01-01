@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -126,8 +126,6 @@ import { LispHandlerEditor } from './LispHandlerEditor';
 import { QtAppSurface } from './QtAppSurface';
 import { QtWysiwygEditor } from './QtWysiwygEditor';
 import { SensorSimPanel } from './SensorSimPanel';
-import { Tensor5dView } from './Tensor5dView';
-import { UmlSchemeStudio } from './UmlSchemeStudio';
 import { OllamaModelConfig } from './OllamaModelConfig';
 import { TeamsPanel } from './TeamsPanel';
 import { ComponentsTextbookPanel } from './ComponentsTextbookPanel';
@@ -186,11 +184,8 @@ import {
 import { Esp32ProjectModal } from './Esp32ProjectModal';
 import { Esp32CqnlQtLibPanel } from './Esp32CqnlQtLibPanel';
 import { NapkinSketchPanel } from './NapkinSketchPanel';
-import { Narrative3dtView } from './Narrative3dtView';
 import { PWAInstallButton } from './PWAInstallButton';
 import { Quadbit5dIdePanel } from './Quadbit5dIdePanel';
-import { Mc5dFlowStudio } from './Mc5dFlowStudio';
-import { VoxelMinecraftIdePanel } from './VoxelMinecraftIdePanel';
 import { CLEAN_STUDIO_APP_NAME, CLEAN_STUDIO_LISP } from '../engine/mc5d_flow_studio';
 import {
   buildVoxelWorldFromAiApp,
@@ -267,32 +262,41 @@ import {
 import type { ActiveTab } from './TopBar';
 import type { GuideIdeTab } from '../engine/esp32_guide';
 
-export type IdeTab =
-  | 'studio'
-  | 'quadbit5d'
-  | 'narrative'
-  | 'oscilloscope'
-  | 'voxel'
-  | 'sketch'
-  | 'hwa'
-  | 'tensor'
-  | 'idea'
-  | 'kit'
-  | 'wysiwyg'
-  | 'handlers'
-  | 'logic'
-  | 'debug'
-  | 'trace'
-  | 'http'
-  | 'datastore'
-  | 'library'
-  | 'epoc'
-  | 'uml'
-  | 'cqnlnet'
-  | 'teams'
-  | 'components'
-  | 'package'
-  | 'guide';
+import {
+  EMPTY_APP_NAME,
+  EMPTY_UI_SPEC,
+  INITIAL_CALC,
+  downloadBytes,
+  filePathToLang,
+  type CalcState,
+  type IdeTab,
+} from './esp32/esp32IdeHelpers';
+
+export type { IdeTab };
+
+const Mc5dFlowStudio = lazy(() =>
+  import('./Mc5dFlowStudio').then((m) => ({ default: m.Mc5dFlowStudio }))
+);
+const VoxelMinecraftIdePanel = lazy(() =>
+  import('./VoxelMinecraftIdePanel').then((m) => ({ default: m.VoxelMinecraftIdePanel }))
+);
+const Tensor5dView = lazy(() =>
+  import('./Tensor5dView').then((m) => ({ default: m.Tensor5dView }))
+);
+const Narrative3dtView = lazy(() =>
+  import('./Narrative3dtView').then((m) => ({ default: m.Narrative3dtView }))
+);
+const UmlSchemeStudio = lazy(() =>
+  import('./UmlSchemeStudio').then((m) => ({ default: m.UmlSchemeStudio }))
+);
+
+function LensFallback({ label }: { label: string }) {
+  return (
+    <div className="flex min-h-[280px] flex-1 items-center justify-center rounded-lg border border-slate-200 bg-white/80 p-6 font-mono text-xs text-slate-500 dark:border-slate-800 dark:bg-[#0B0F17]/80 dark:text-slate-400">
+      Loading {label}…
+    </div>
+  );
+}
 
 interface Esp32IdeViewProps {
   theme: 'light' | 'dark';
@@ -308,73 +312,6 @@ interface Esp32IdeViewProps {
   onToggleGuideLab: (labId: string) => void;
   onToggleGuideStep: (labId: string, stepKey: string) => void;
   onLoadInWorkbench: (code: string, mode: 'lisp' | 'asm') => void;
-}
-
-function filePathToLang(path: string): CodeLang {
-  if (
-    path.endsWith('.cpp') ||
-    path.endsWith('.cc') ||
-    path.endsWith('.cxx') ||
-    path.endsWith('.c') ||
-    path.endsWith('.h') ||
-    path.endsWith('.hpp') ||
-    path.endsWith('.ino')
-  ) {
-    return 'cpp';
-  }
-  if (path.endsWith('.lisp')) return 'lisp';
-  if (path.endsWith('.asm')) return 'asm';
-  if (path.endsWith('.ini') || path.endsWith('.csv')) return 'ini';
-  if (path.endsWith('.json')) return 'json';
-  if (path.endsWith('.html')) return 'html';
-  return 'plain';
-}
-
-interface CalcState {
-  display: string;
-  acc: number | null;
-  op: CalcOp | null;
-  resetNext: boolean;
-  lastA: number;
-  lastB: number;
-  lastOp: CalcOp;
-  lastTrace: string;
-}
-
-const EMPTY_APP_NAME = CLEAN_STUDIO_APP_NAME;
-
-const EMPTY_UI_SPEC: UiHwaSpec = {
-  id: 'empty',
-  name: EMPTY_APP_NAME,
-  summary: 'Minimal () unit app waiting for Qt<T> widgets, Lisp logic, and 6NF datum rows.',
-  wrapWithQt: true,
-  includeFb0: true,
-  columns: 2,
-  widgets: [],
-};
-
-const INITIAL_CALC: CalcState = {
-  display: '0',
-  acc: null,
-  op: null,
-  resetNext: true,
-  lastA: 0,
-  lastB: 0,
-  lastOp: '+',
-  lastTrace: '() empty unit seed',
-};
-
-function downloadBytes(bytes: Uint8Array, filename: string, mime: string): void {
-  const safeCopy = new Uint8Array(bytes);
-  const blob = new Blob([safeCopy], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function Esp32IdeView({
@@ -2467,6 +2404,7 @@ export function Esp32IdeView({
     return (
       <>
         {recoveryBannerNode}
+        <Suspense fallback={<LensFallback label="Studio 5D" />}>
         <Mc5dFlowStudio
           theme={theme}
           config={config}
@@ -2591,6 +2529,7 @@ export function Esp32IdeView({
           onReverseEngineerCpp={handleReverseEngineerCpp}
           cppIntellisenseSymbols={cppIntellisenseSymbols}
         />
+        </Suspense>
         {projectModalTab && (
           <Esp32ProjectModal
             initialTab={projectModalTab}
@@ -3094,14 +3033,16 @@ export function Esp32IdeView({
 
       {/* 3D MODEL: 5D Code-Paths Tensor & Datum/Factum Traceability */}
       {ideTab === 'tensor' && (
-        <Tensor5dView
-          graph={trace5dGraph}
-          theme={theme}
-          epocPlanet={epocPlanet}
-          onOpenStage={(stage) => setIdeTab(stage)}
-          onQuickSeedTemplate={handleQuickSeedTemplate}
-          onDownloadFlashZip={handleDownloadZip}
-        />
+        <Suspense fallback={<LensFallback label="5D Tensor View" />}>
+          <Tensor5dView
+            graph={trace5dGraph}
+            theme={theme}
+            epocPlanet={epocPlanet}
+            onOpenStage={(stage) => setIdeTab(stage)}
+            onQuickSeedTemplate={handleQuickSeedTemplate}
+            onDownloadFlashZip={handleDownloadZip}
+          />
+        </Suspense>
       )}
 
       {/* STAGE 1: Idea (Brainstorm with BE <>) */}
@@ -3612,38 +3553,41 @@ export function Esp32IdeView({
           studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
           onOpenFbModal={() => setFbModalOpen(true)}
         >
-          <Narrative3dtView
-            input={{
-              appName: appliedAppName,
-              ideaPrompt,
-              config,
-              widgets: appliedWidgets,
-              handlers,
-              lispCode: effectiveLisp,
-              asmLines: liveSummary.asmLines,
-              cycles: logicExec.cycles,
-              heapCells: logicExec.heapCells,
-              vmOutput: logicExec.output,
-              disk: disk6nf,
-              quadbitLattice,
-              checksumHex: liveSummary.checksumHex,
-              flashFileCount: flashFiles.length,
-              fsmStateId,
-            }}
-            theme={theme}
-            onOpenStage={(stage) => setIdeTab(stage)}
-            onQuickSeedTemplate={(templateId) => {
-              const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
-              if (!tmpl) return;
-              const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
-              handleAcceptBlueprint(bp, 'narrative');
-            }}
-          />
+          <Suspense fallback={<LensFallback label="3D+t Narrative" />}>
+            <Narrative3dtView
+              input={{
+                appName: appliedAppName,
+                ideaPrompt,
+                config,
+                widgets: appliedWidgets,
+                handlers,
+                lispCode: effectiveLisp,
+                asmLines: liveSummary.asmLines,
+                cycles: logicExec.cycles,
+                heapCells: logicExec.heapCells,
+                vmOutput: logicExec.output,
+                disk: disk6nf,
+                quadbitLattice,
+                checksumHex: liveSummary.checksumHex,
+                flashFileCount: flashFiles.length,
+                fsmStateId,
+              }}
+              theme={theme}
+              onOpenStage={(stage) => setIdeTab(stage)}
+              onQuickSeedTemplate={(templateId) => {
+                const tmpl = BE_IDEA_TEMPLATES.find((t) => t.id === templateId);
+                if (!tmpl) return;
+                const bp = brainstormFromIdea(tmpl.prompt, config.profile, tmpl.title);
+                handleAcceptBlueprint(bp, 'narrative');
+              }}
+            />
+          </Suspense>
         </ScopePanelFrame>
       )}
 
       {/* TAB: Minecraft 3D+t over 4D Voxel IDE with 5D Physical & Tautological Resolution */}
       {ideTab === 'voxel' && (
+        <Suspense fallback={<LensFallback label="Voxel 5D World" />}>
         <VoxelMinecraftIdePanel
           config={config}
           world={voxelWorld}
@@ -3724,6 +3668,7 @@ export function Esp32IdeView({
           onLoadDataset={(datasetId) => updateDisk(() => createDiskFromDataset(datasetId))}
           onApplyAiApp={handleApplyAiApp}
         />
+        </Suspense>
       )}
 
       {/* TAB: EPOC Planet On a Chip */}
@@ -3762,15 +3707,17 @@ export function Esp32IdeView({
           studioStatsLabel={`${wysiwygWidgets.length}Qt · ${handlers.length}HDL · ${disk6nf.atoms.length}a`}
           onOpenFbModal={() => setFbModalOpen(true)}
         >
-          <UmlSchemeStudio
-            config={config}
-            model={umlModel}
-            onChangeModel={handleChangeUmlModel}
-            specDoc={specDoc}
-            onChangeSpecDoc={setSpecDoc}
-            onMaterializeToStudio={handleMaterializeUml}
-            onBackToStudio={() => setIdeTab('studio')}
-          />
+          <Suspense fallback={<LensFallback label="UML→Scheme Studio" />}>
+            <UmlSchemeStudio
+              config={config}
+              model={umlModel}
+              onChangeModel={handleChangeUmlModel}
+              specDoc={specDoc}
+              onChangeSpecDoc={setSpecDoc}
+              onMaterializeToStudio={handleMaterializeUml}
+              onBackToStudio={() => setIdeTab('studio')}
+            />
+          </Suspense>
         </ScopePanelFrame>
       )}
 
