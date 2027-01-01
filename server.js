@@ -1472,10 +1472,12 @@ var EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT = `{
 }`;
 function buildAiUserPrompt(mode, prompt, ctx) {
   const specDigest = typeof ctx.specDigest === "string" ? ctx.specDigest.trim().slice(0, 1400) : "";
-  const peerHandoffBlock = typeof ctx.peerHandoffBlock === "string" ? ctx.peerHandoffBlock.trim().slice(0, 1800) : "";
+  const peerHandoffBlock = typeof ctx.peerHandoffBlock === "string" ? ctx.peerHandoffBlock.trim().slice(0, 2200) : "";
   const existingSpecBlock = typeof ctx.existingSpecBlock === "string" ? ctx.existingSpecBlock.trim().slice(0, 1800) : "";
   const rewrittenQuery = typeof ctx.rewrittenQuery === "string" ? ctx.rewrittenQuery.trim().slice(0, 1e3) : "";
   const webSearchBlock = typeof ctx.webSearchBlock === "string" ? ctx.webSearchBlock.trim().slice(0, 3200) : "";
+  const cumulativeProjectJson = typeof ctx.cumulativeProjectJson === "string" ? ctx.cumulativeProjectJson.trim().slice(0, 6800) : "";
+  const stateRevision = typeof ctx.stateRevision === "number" && Number.isFinite(ctx.stateRevision) ? ctx.stateRevision : void 0;
   const blockCtx = ctx.selectedBlock && typeof ctx.selectedBlock === "object" ? JSON.stringify(ctx.selectedBlock).slice(0, 420) : "";
   const safeCtx = { ...ctx };
   delete safeCtx.fbImageBase64;
@@ -1484,9 +1486,21 @@ function buildAiUserPrompt(mode, prompt, ctx) {
   delete safeCtx.existingSpecBlock;
   delete safeCtx.rewrittenQuery;
   delete safeCtx.webSearchBlock;
+  delete safeCtx.cumulativeProjectJson;
   const ctxSummary = JSON.stringify(safeCtx).slice(0, 1600);
+  const additiveStateBlock = cumulativeProjectJson ? [
+    `=== END-TO-END CUMULATIVE PROJECT STATE (REVISION v${stateRevision ?? 0}) ===`,
+    "ADDITIVE & ITERATIVE CHAIN LAW (CRITICAL):",
+    "- You are iterating on a LIVE, SHARED project JSON built by prior specialists.",
+    "- PRESERVE all existing UML classes, invariants, states, widget IDs, handlers, Lisp (define ...) helpers, 6NF atoms (including virgin boot tuples), UX zones, and hardware plans unless you are explicitly fixing a documented defect.",
+    "- Reuse exact existing widget `id` values when updating widgets or binding handlers so downstream wiring never breaks.",
+    "- Add new items or refine existing ones iteratively; your output will be merged additively onto this state ledger.",
+    cumulativeProjectJson,
+    "=== END CUMULATIVE PROJECT STATE ==="
+  ].join("\n") : "";
   const groundingPrefix = [
     webSearchBlock ? `${webSearchBlock}` : "",
+    additiveStateBlock,
     rewrittenQuery ? `CQNL REWRITTEN QUERY (from Spec Review):
 ${rewrittenQuery}` : "",
     peerHandoffBlock ? `${peerHandoffBlock}` : "",

@@ -236,11 +236,16 @@ export function normalizeAiSingleHandler(
   const event: HandlerEventType = VALID_EVENTS.includes(rawEvent as HandlerEventType)
     ? (rawEvent as HandlerEventType)
     : 'onClick';
-  const id = `ai_hdl_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+  const rawId = typeof obj.id === 'string' ? sanitizeIdent(obj.id, '') : '';
+  const id = rawId || `ai_hdl_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
   const rawExpr = sanitizeSafeLisp(obj.rawExpr, '(emit (+ 20 22))');
-  const targetWidgetId =
-    preferredWidgetId && (preferredWidgetId === 'system' || widgets.some((w) => w.id === preferredWidgetId))
-      ? preferredWidgetId
+  const requestedWidgetId = typeof obj.widgetId === 'string' ? obj.widgetId.trim() : '';
+  const isValidWidgetRef = (wid: string | undefined): wid is string =>
+    Boolean(wid && (wid === 'system' || widgets.some((w) => w.id === wid)));
+  const targetWidgetId = isValidWidgetRef(preferredWidgetId)
+    ? preferredWidgetId
+    : isValidWidgetRef(requestedWidgetId)
+      ? requestedWidgetId
       : widgets[0]?.id ?? 'system';
 
   const handler: QtLispHandler = {
@@ -326,6 +331,7 @@ export function normalizeAiAppBundle(
 
   const rawWidgets = Array.isArray(obj.widgets) ? obj.widgets : [];
   const widgets: QtCanvasWidget[] = [];
+  const usedWidgetIds = new Set<string>();
 
   for (let i = 0; i < Math.min(rawWidgets.length, 16); i += 1) {
     const rw = rawWidgets[i] as Record<string, unknown> | null;
@@ -335,11 +341,19 @@ export function normalizeAiAppBundle(
     const partIdRaw = typeof rw.partId === 'string' ? rw.partId.trim() : '';
     const binding = partIdRaw ? resolveNativeBinding(partIdRaw) : undefined;
     const meta = getCatalogItem(qtClass);
-    const id = binding
+    const requestedId = typeof rw.id === 'string' ? sanitizeIdent(rw.id, '') : '';
+    const fallbackId = binding
       ? binding.hwKind === 'sensor'
         ? `sns_${i + 1}`
         : `hw_${i + 1}`
       : `qt_${i + 1}`;
+    let id = requestedId || fallbackId;
+    let suffix = 2;
+    while (usedWidgetIds.has(id)) {
+      id = `${requestedId || fallbackId}_${suffix}`;
+      suffix += 1;
+    }
+    usedWidgetIds.add(id);
     const yDefault = 14 + (i % 4) * 52;
     const xDefault = i < 4 ? 12 : 124;
 

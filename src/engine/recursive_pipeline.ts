@@ -114,6 +114,25 @@ import {
   type StepTuningRecord,
   type StepWebSearchTrace,
 } from './step_tuning_log';
+import {
+  diffProjectStates,
+  mergeAtoms6nfAdditive,
+  mergeEdgeComputeAdditive,
+  mergeHandlersAdditive,
+  mergeLispLoopAdditive,
+  mergeMediaPipelineAdditive,
+  mergeUmlModelAdditive,
+  mergeUxPlanAdditive,
+  mergeWidgetsAdditive,
+  serializeProjectStateForPrompt,
+  snapshotCumulativeProjectState,
+  type CumulativeProjectState,
+  type EdgeComputePlan,
+  type EdgeCoreAssignment,
+  type MediaPipelinePlan,
+  type StepMutationSummary,
+  type StepStateDiff,
+} from './pipeline_state';
 import type { ThinkingCaptureStatus } from './thinking_extract';
 
 export type PipelineStageId =
@@ -182,6 +201,8 @@ export interface RecursivePipelineResult {
   model: UmlModel;
   spec: SpecificationDocument;
   bundle: MaterializedUmlBundle;
+  /** Canonical end-to-end stateful project ledger accumulated across all steps. */
+  projectState: CumulativeProjectState;
   specReview?: SpecQueryRewriteResult;
   uxPlan?: UxLayoutPlan;
   uxTidyReport?: UxPostTidyResult;
@@ -303,6 +324,8 @@ export async function runSpecRefinementRound(opts: {
   existingSpecBlock?: string;
   peerHandoffBlock?: string;
   peerArtifacts?: Record<string, unknown>;
+  cumulativeProjectJson?: string;
+  stateRevision?: number;
   useLlm?: boolean;
   streamThinking?: boolean;
   enableWebSearch?: boolean;
@@ -323,6 +346,8 @@ export async function runSpecRefinementRound(opts: {
     existingSpecBlock,
     peerHandoffBlock,
     peerArtifacts,
+    cumulativeProjectJson,
+    stateRevision,
     useLlm = true,
     streamThinking = false,
     enableWebSearch,
@@ -374,6 +399,8 @@ export async function runSpecRefinementRound(opts: {
         ...(existingSpecBlock ? { existingSpecBlock } : {}),
         ...(peerHandoffBlock ? { peerHandoffBlock } : {}),
         ...(peerArtifacts ? { peerArtifacts } : {}),
+        ...(cumulativeProjectJson ? { cumulativeProjectJson } : {}),
+        ...(stateRevision !== undefined ? { stateRevision } : {}),
         ...(stepNotes ? { stepNotes } : {}),
       };
       const resp = streamThinking
@@ -569,6 +596,9 @@ export async function runRecursiveAppPipeline(
     onProgress?.(s);
   };
 
+  // Forward-declared canonical end-to-end project state populated before specialist loop
+  let projectState: CumulativeProjectState | undefined;
+
   const callStage = async (
     slot: PipelineStepSlot,
     slotIndex: number,
@@ -595,8 +625,14 @@ export async function runRecursiveAppPipeline(
     const effectivePrompt = slotNotes
       ? `${prompt}\n\n[MEMBER NOTES — ${label}]: ${slotNotes}`
       : prompt;
+    const serializedCumulative =
+      context?.cumulativeProjectJson ??
+      (projectState ? serializeProjectStateForPrompt(projectState, slot.stage) : undefined);
+    const activeRevision = context?.stateRevision ?? projectState?.revision;
     const groundedContext = {
       ...(context ?? {}),
+      ...(serializedCumulative ? { cumulativeProjectJson: serializedCumulative } : {}),
+      ...(activeRevision !== undefined ? { stateRevision: activeRevision } : {}),
       ...(specReview?.cqnlQuery && !context?.rewrittenQuery
         ? { rewrittenQuery: specReview.cqnlQuery }
         : {}),
@@ -785,10 +821,10 @@ export async function runRecursiveAppPipeline(
   });
 
   // Shared mutable state carried across ANY custom ordered / looping specialist sequence
-  let currentModel: UmlModel =
-    existingModel && existingModel.classes.length > 0
-      ? existingModel
-      : synthesizeUmlDraftFromIdea(trimmedIdea, config);
+  const hasExistingUserModel = Boolean(existingModel && existingModel.classes.length > 0);
+  let currentModel: UmlModel = hasExistingUserModel
+    ? existingModel!
+    : synthesizeUmlDraftFromIdea(trimmedIdea, config);
   let draftSource: 'llm' | 'fallback' = 'fallback';
   let compiled = compileUmlToScheme(currentModel, config);
   let spec = buildSpecificationDocument(currentModel, compiled, config, {
@@ -808,7 +844,10 @@ export async function runRecursiveAppPipeline(
     if (!boardGameMode) return widgets;
     const buttonCount = widgets.filter((w) => w.qtClass === 'QPushButton').length;
     if (widgets.length >= 9 && buttonCount >= 9) return widgets;
-    return buildGridBoardWidgets(config, `${currentModel.name} ${trimmedIdea}`);
+    return mergeWidgetsAdditive(
+      buildGridBoardWidgets(config, `${currentModel.name} ${trimmedIdea}`),
+      widgets
+    );
   };
 
   let uxPlan: UxLayoutPlan = buildDeterministicUxPrePlan(
@@ -823,6 +862,8 @@ export async function runRecursiveAppPipeline(
   let uxTidyReport: UxPostTidyResult | undefined;
   let finalAtoms: NormalizedAtom6nf[] = fallbackBundle.atoms6nf ?? [];
   let visualReport: VisualVerificationResult | undefined;
+  let mediaPipelinePlan: MediaPipelinePlan | undefined;
+  let edgeComputePlan: EdgeComputePlan | undefined;
 
   const refreshSpecGrounding = () => {
     compiled = compileUmlToScheme(currentModel, config);
@@ -841,12 +882,52 @@ export async function runRecursiveAppPipeline(
     specDigest = buildSpecGroundingDigest(spec);
   };
 
-  // Track whether any downstream model edits already ran so refreshing UML keeps them
+  // Track which domains have been customized so every subsequent step merges additively
+  let umlDraftCustomized = hasExistingUserModel;
+  let uxCustomized = false;
   let uiCustomized = false;
   let logicCustomized = false;
   let dataCustomized = false;
 
-  // Dedicated 8×7 specialist blackboard & handoff tracker
+  // Canonical end-to-end stateful project ledger (monotonically versioned v0 -> vN)
+  let stateRevision = 0;
+  const stateHistory: StepMutationSummary[] = [];
+  let lastStepDiff: StepStateDiff | undefined;
+
+  const buildCurrentStateSnapshot = (
+    revision: number,
+    lastUpdatedBy: CumulativeProjectState['lastUpdatedBy']
+  ): CumulativeProjectState =>
+    snapshotCumulativeProjectState({
+      revision,
+      idea: trimmedIdea,
+      config,
+      lastUpdatedBy,
+      uml: currentModel,
+      spec,
+      uxPlan,
+      widgets: finalWidgets,
+      lispLoop: finalLispLoop,
+      handlers: finalHandlers,
+      uxTidy: uxTidyReport,
+      atoms6nf: finalAtoms,
+      visualReport,
+      mediaPipeline: mediaPipelinePlan,
+      edgeCompute: edgeComputePlan,
+      history: stateHistory,
+    });
+
+  projectState = buildCurrentStateSnapshot(0, {
+    slotId: '__init__',
+    stage: 'init',
+    label: '() Preset',
+    step: 1,
+    model: 'deterministic-init',
+    source: 'init',
+    timestamp: new Date().toISOString(),
+  });
+
+  // Dedicated 10×9 specialist blackboard & handoff tracker
   const board: SpecialistBlackboard = createSpecialistBlackboard(trimmedIdea, config);
   const syncBoard = () => {
     board.umlModel = currentModel;
@@ -859,8 +940,68 @@ export async function runRecursiveAppPipeline(
     board.uxTidyReport = uxTidyReport;
     board.atoms6nf = finalAtoms;
     board.visualReport = visualReport;
+    board.mediaPipelinePlan = mediaPipelinePlan;
+    board.edgeComputePlan = edgeComputePlan;
+    board.projectState = projectState;
   };
   syncBoard();
+
+  const commitProjectStepState = (
+    slot: PipelineStepSlot,
+    label: string,
+    step: number,
+    model: string,
+    source: 'llm' | 'fallback' | 'offline'
+  ): StepStateDiff => {
+    const before = projectState!;
+    const nowIso = new Date().toISOString();
+    stateRevision += 1;
+    const after = buildCurrentStateSnapshot(stateRevision, {
+      slotId: slot.id,
+      stage: slot.stage,
+      label,
+      step,
+      model,
+      source,
+      timestamp: nowIso,
+    });
+    const diff = diffProjectStates(before, after);
+    stateHistory.push({
+      revision: stateRevision,
+      slotId: slot.id,
+      stage: slot.stage,
+      label,
+      model,
+      source,
+      timestamp: nowIso,
+      diffSummary: diff.summary,
+    });
+    projectState = {
+      ...after,
+      history: [...stateHistory],
+    };
+    lastStepDiff = diff;
+    syncBoard();
+
+    const existingRec = stepTuningRecords.find((r) => r.slotId === slot.id);
+    if (existingRec) {
+      const enriched: StepTuningRecord = {
+        ...existingRec,
+        revision: projectState.revision,
+        stateDiff: diff,
+        projectState,
+      };
+      stepTuningRecords = upsertStepTuningRecord(stepTuningRecords, enriched);
+      const saved = stepTuningRecords.find((r) => r.slotId === slot.id);
+      if (saved) onStepTuning?.(saved);
+    }
+
+    logDebug('info', slot.stage, `Stateful ledger committed: ${diff.summary}`, {
+      slotId: slot.id,
+      model,
+    });
+    return diff;
+  };
 
   let lastProducer: ConfigurableStageKey | 'init' = 'init';
   const emitHandoff = (
@@ -868,13 +1009,14 @@ export async function runRecursiveAppPipeline(
     to: ConfigurableStageKey | 'materialize',
     artifacts: SpecialistArtifactKind[],
     summary: string,
-    slotId?: string
+    slotId?: string,
+    stateMeta?: { stateRevision?: number; stateDiff?: StepStateDiff }
   ) => {
-    const h = recordHandoff(board, from, to, artifacts, summary, slotId);
+    const h = recordHandoff(board, from, to, artifacts, summary, slotId, stateMeta);
     onHandoff?.(h);
-    logDebug('info', to, `Handoff #${h.seq}: ${from} -> ${to}`, {
+    logDebug('info', to, `Handoff #${h.seq}: ${from} -> ${to}${h.stateRevision !== undefined ? ` (v${h.stateRevision})` : ''}`, {
       slotId,
-      detail: `artifacts=[${artifacts.join(', ')}] · ${summary}`,
+      detail: `artifacts=[${artifacts.join(', ')}]${h.stateDiffSummary ? ` · ${h.stateDiffSummary}` : ''} · ${summary}`,
     });
   };
 
@@ -1089,10 +1231,13 @@ export async function runRecursiveAppPipeline(
       slot.stage,
       incomingArtifacts,
       peerCtx.activePeers.length > 0
-        ? `Received context from ${peerCtx.activePeers.map((p) => p.from).join(', ')}`
-        : 'Lead pass bootstrapping from user idea & board config',
-      slot.id
+        ? `Received stateful ledger v${projectState!.revision} from ${peerCtx.activePeers.map((p) => p.from).join(', ')}`
+        : `Lead pass bootstrapping from stateful ledger v${projectState!.revision}`,
+      slot.id,
+      { stateRevision: projectState!.revision, stateDiff: lastStepDiff }
     );
+    let stepSource: 'llm' | 'fallback' | 'offline' = useLlm ? 'fallback' : 'offline';
+    let stepModelUsed = activeDisplayModel ?? 'deterministic';
 
     if (slot.stage === 'uml_draft') {
       emit({
@@ -1137,15 +1282,35 @@ export async function runRecursiveAppPipeline(
             },
             stepModel
           );
-          currentModel = applyLlmUmlDraft(resp.data, currentModel);
+          const drafted = applyLlmUmlDraft(resp.data, currentModel);
+          currentModel =
+            step > 1 || umlDraftCustomized || spec.rounds.length > 0
+              ? mergeUmlModelAdditive(currentModel, drafted)
+              : drafted;
+          umlDraftCustomized = true;
           refreshSpecGrounding();
-          if (!uiCustomized) finalWidgets = ensureBoardWidgets(fallbackBundle.widgets);
-          if (!logicCustomized) {
-            finalLispLoop = fallbackBundle.lispCode;
-            finalHandlers = fallbackBundle.handlers ?? [];
+          const additiveSeed = step > 1 || hasExistingUserModel;
+          if (!uiCustomized) {
+            finalWidgets = additiveSeed
+              ? mergeWidgetsAdditive(finalWidgets, ensureBoardWidgets(fallbackBundle.widgets))
+              : ensureBoardWidgets(fallbackBundle.widgets);
           }
-          if (!dataCustomized) finalAtoms = fallbackBundle.atoms6nf ?? [];
+          if (!logicCustomized) {
+            finalLispLoop = additiveSeed
+              ? mergeLispLoopAdditive(finalLispLoop, fallbackBundle.lispCode)
+              : fallbackBundle.lispCode;
+            finalHandlers = additiveSeed
+              ? mergeHandlersAdditive(finalHandlers, fallbackBundle.handlers ?? [], finalWidgets)
+              : (fallbackBundle.handlers ?? []);
+          }
+          if (!dataCustomized) {
+            finalAtoms = additiveSeed
+              ? mergeAtoms6nfAdditive(finalAtoms, fallbackBundle.atoms6nf ?? [])
+              : (fallbackBundle.atoms6nf ?? []);
+          }
           draftSource = 'llm';
+          stepSource = 'llm';
+          stepModelUsed = resp.model;
           usedLlmStages += 1;
           lastModelLabel = resp.model;
           emit({
@@ -1202,7 +1367,7 @@ export async function runRecursiveAppPipeline(
           detail: `${currentModel.classes.length} classes · ${currentModel.userStories?.length ?? 0} stories (offline draft)`,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['uml_model', 'spec_digest']);
       lastProducer = slot.stage;
       continue;
@@ -1247,6 +1412,8 @@ export async function runRecursiveAppPipeline(
           existingSpecBlock: existingSpecBlock || undefined,
           peerHandoffBlock: peerCtx.promptBlock,
           peerArtifacts: peerCtx.structured,
+          cumulativeProjectJson: peerCtx.cumulativeProjectJson,
+          stateRevision: projectState!.revision,
           useLlm,
           streamThinking,
           enableWebSearch: critiqueDataset.webSearchEnabled,
@@ -1289,14 +1456,16 @@ export async function runRecursiveAppPipeline(
             }
           },
         });
-        currentModel = refined.model;
+        currentModel = mergeUmlModelAdditive(currentModel, refined.model);
         spec = refined.spec;
         compiled = compileUmlToScheme(currentModel, config);
         baseBundle = materializeUmlToStudio5d(currentModel, config);
         aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
         fallbackBundle = synthesizeFallbackFromStories(currentModel, baseBundle, aggregated, config);
         specDigest = buildSpecGroundingDigest(spec);
-        if (!uiCustomized) finalWidgets = ensureBoardWidgets(fallbackBundle.widgets);
+        if (!uiCustomized) {
+          finalWidgets = mergeWidgetsAdditive(finalWidgets, ensureBoardWidgets(fallbackBundle.widgets));
+        }
 
         board.critiqueNotes = {
           score: spec.ratificationScore,
@@ -1307,6 +1476,8 @@ export async function runRecursiveAppPipeline(
         };
 
         if (refined.roundLog.source === 'llm') {
+          stepSource = 'llm';
+          stepModelUsed = refined.roundLog.model ?? activeDisplayModel ?? 'local-ollama';
           usedLlmStages += 1;
           if (refined.roundLog.model) lastModelLabel = refined.roundLog.model;
           logDebug('out', slot.stage, `Critique round ${step}: score ${spec.ratificationScore}% (${refined.roundLog.ratified ? 'ratified' : 'open'})`, {
@@ -1384,18 +1555,20 @@ export async function runRecursiveAppPipeline(
         }
         logDebug('error', slot.stage, `Spec Critique error: ${formatErr(err)}`, { slotId: slot.id, model: activeDisplayModel });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['uml_model', 'spec_digest', 'critique_notes']);
       lastProducer = slot.stage;
       continue;
     }
 
     if (slot.stage === 'ux_pre_layout') {
-      uxPlan = buildDeterministicUxPrePlan(
-        config,
-        `${currentModel.name} ${trimmedIdea}`,
-        finalWidgets
-      );
+      if (!uxCustomized) {
+        uxPlan = buildDeterministicUxPrePlan(
+          config,
+          `${currentModel.name} ${trimmedIdea}`,
+          finalWidgets
+        );
+      }
       uxPlanSummary = formatUxPlanSummary(uxPlan);
 
       emit({
@@ -1435,8 +1608,12 @@ export async function runRecursiveAppPipeline(
             },
             stepModel
           );
-          uxPlan = applyLlmUxPrePlan(preResp.data, uxPlan, preResp.model);
+          const llmUxPlan = applyLlmUxPrePlan(preResp.data, uxPlan, preResp.model);
+          uxPlan = uxCustomized ? mergeUxPlanAdditive(uxPlan, llmUxPlan) : llmUxPlan;
+          uxCustomized = true;
           uxPlanSummary = formatUxPlanSummary(uxPlan);
+          stepSource = 'llm';
+          stepModelUsed = preResp.model;
           usedLlmStages += 1;
           lastModelLabel = preResp.model;
           emit({
@@ -1491,7 +1668,7 @@ export async function runRecursiveAppPipeline(
           detail: `${uxPlan.theme} · ${uxPlan.density} · ${uxPlan.zones.length} zones`,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['ux_plan']);
       lastProducer = slot.stage;
       continue;
@@ -1553,19 +1730,22 @@ export async function runRecursiveAppPipeline(
               boardGameMode &&
               norm.widgets.filter((w) => w.qtClass === 'QPushButton').length < 9
             ) {
-              // Small local models occasionally omit the 3x3 board buttons — keep the guaranteed grid!
-              finalWidgets = ensureBoardWidgets(finalWidgets);
-              logDebug('info', 'ui_synthesize', `Board guard preserved 3x3 grid (${finalWidgets.length} widgets); LLM returned ${norm.widgets.length}.`, { slotId: slot.id, model: uiResp.model });
+              // Small local models occasionally omit the 3x3 board buttons — preserve the grid AND merge any extra widgets!
+              finalWidgets = ensureBoardWidgets(mergeWidgetsAdditive(finalWidgets, norm.widgets));
+              uiCustomized = true;
+              logDebug('info', 'ui_synthesize', `Board guard preserved 3x3 grid and merged ${norm.widgets.length} LLM widget(s) -> ${finalWidgets.length} total.`, { slotId: slot.id, model: uiResp.model });
               onThinkingNote?.(
                 'ui_synthesize',
                 step,
-                `[guard] ${uiResp.model} returned only ${norm.widgets.length} widget(s) without a 3×3 button grid — preserved complete 3×3 board layout.`
+                `[guard] ${uiResp.model} returned ${norm.widgets.length} widget(s) without a 3×3 button grid — preserved complete 3×3 board layout and merged additions.`
               );
             } else {
-              finalWidgets = norm.widgets;
+              finalWidgets = mergeWidgetsAdditive(finalWidgets, norm.widgets);
               uiCustomized = true;
             }
           }
+          stepSource = 'llm';
+          stepModelUsed = uiResp.model;
           usedLlmStages += 1;
           lastModelLabel = uiResp.model;
           emit({
@@ -1623,7 +1803,7 @@ export async function runRecursiveAppPipeline(
           detail: `${finalWidgets.length} widgets synthesized from Spec bindings`,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['widgets']);
       lastProducer = slot.stage;
       continue;
@@ -1668,17 +1848,25 @@ export async function runRecursiveAppPipeline(
             stepModel
           );
           const data = (logicResp.data ?? {}) as Record<string, unknown>;
-          if (typeof data.lispLoop === 'string' && data.lispLoop.trim()) {
-            finalLispLoop = data.lispLoop.trim();
-            logicCustomized = true;
-          } else if (typeof data.lispCode === 'string' && data.lispCode.trim()) {
-            finalLispLoop = data.lispCode.trim();
+          const incomingLisp =
+            typeof data.lispLoop === 'string' && data.lispLoop.trim()
+              ? data.lispLoop.trim()
+              : typeof data.lispCode === 'string' && data.lispCode.trim()
+                ? data.lispCode.trim()
+                : '';
+          if (incomingLisp) {
+            finalLispLoop = mergeLispLoopAdditive(finalLispLoop, incomingLisp);
             logicCustomized = true;
           }
           if (Array.isArray(data.handlers) && data.handlers.length > 0) {
-            finalHandlers = data.handlers.slice(0, 14).map((h) => normalizeAiSingleHandler(h, finalWidgets));
+            const parsedHandlers = data.handlers
+              .slice(0, 14)
+              .map((h) => normalizeAiSingleHandler(h, finalWidgets));
+            finalHandlers = mergeHandlersAdditive(finalHandlers, parsedHandlers, finalWidgets);
             logicCustomized = true;
           }
+          stepSource = 'llm';
+          stepModelUsed = logicResp.model;
           usedLlmStages += 1;
           lastModelLabel = logicResp.model;
           emit({
@@ -1735,7 +1923,7 @@ export async function runRecursiveAppPipeline(
           detail: `${finalHandlers.length} handlers + Lisp synthesized deterministically`,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['lisp_loop', 'handlers']);
       lastProducer = slot.stage;
       continue;
@@ -1788,7 +1976,10 @@ export async function runRecursiveAppPipeline(
             stepModel
           );
           uxTidyReport = applyLlmUxPostTidy(tidyResp.data, deterministicTidy, config, finalHandlers, tidyResp.model);
-          finalWidgets = uxTidyReport.widgets;
+          finalWidgets = mergeWidgetsAdditive(finalWidgets, uxTidyReport.widgets);
+          uiCustomized = true;
+          stepSource = 'llm';
+          stepModelUsed = tidyResp.model;
           usedLlmStages += 1;
           lastModelLabel = tidyResp.model;
           emit({
@@ -1843,7 +2034,7 @@ export async function runRecursiveAppPipeline(
           detail: `UX ${deterministicTidy.scoreBefore}%→${deterministicTidy.scoreAfter}% · ${deterministicTidy.changedCount} tidy fix(es)`,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['widgets', 'ux_tidy']);
       lastProducer = slot.stage;
       continue;
@@ -1891,9 +2082,11 @@ export async function runRecursiveAppPipeline(
           const dataObj = (dataResp.data ?? {}) as Record<string, unknown>;
           const parsed = normalizeAiAtoms(dataObj.atoms ?? dataObj.atoms6nf ?? dataResp.data);
           if (parsed.length > 0) {
-            finalAtoms = parsed;
+            finalAtoms = mergeAtoms6nfAdditive(finalAtoms, parsed);
             dataCustomized = true;
           }
+          stepSource = 'llm';
+          stepModelUsed = dataResp.model;
           usedLlmStages += 1;
           lastModelLabel = dataResp.model;
           emit({
@@ -1950,7 +2143,7 @@ export async function runRecursiveAppPipeline(
           detail: `${finalAtoms.length} 6NF atoms synthesized from Datum/Factum/Qualia`,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['atoms_6nf']);
       lastProducer = slot.stage;
       continue;
@@ -1985,7 +2178,6 @@ export async function runRecursiveAppPipeline(
         httpUrl,
       });
       board.fb1Summary = `${httpPayload.width}x${httpPayload.height} ${httpPayload.shape} (${httpPayload.driver}) · ${finalWidgets.length} widgets at ${httpUrl}`;
-      const hasDownstreamPeer = slotIndex < activeSlots.length - 1;
 
       if (useLlm) {
         try {
@@ -2027,15 +2219,18 @@ export async function runRecursiveAppPipeline(
             vResp.model,
             Boolean(stepModel && snap?.base64)
           );
+          stepSource = 'llm';
+          stepModelUsed = vResp.model;
           usedLlmStages += 1;
           lastModelLabel = vResp.model;
-          if (visualReport.fixes.length > 0 && hasDownstreamPeer) {
+          if (visualReport.fixes.length > 0) {
             finalWidgets = applyVisualWidgetFixes(finalWidgets, visualReport.fixes, config);
-            logDebug('info', 'visual_verify', `Applied ${visualReport.fixes.length} widget fix(es) for downstream peer.`, { slotId: slot.id, model: vResp.model });
+            uiCustomized = true;
+            logDebug('info', 'visual_verify', `Applied ${visualReport.fixes.length} widget fix(es) to canonical project state.`, { slotId: slot.id, model: vResp.model });
             onThinkingNote?.(
               'visual_verify',
               step,
-              `[auto-fix] Applied ${visualReport.fixes.length} widget coordinate/size fix(es) for downstream specialist.`
+              `[auto-fix] Applied ${visualReport.fixes.length} widget coordinate/size fix(es) onto cumulative layout.`
             );
           }
           emit({
@@ -2058,9 +2253,10 @@ export async function runRecursiveAppPipeline(
             break;
           }
           visualReport = baseline;
-          if (baseline.fixes.length > 0 && hasDownstreamPeer) {
+          if (baseline.fixes.length > 0) {
             finalWidgets = applyVisualWidgetFixes(finalWidgets, baseline.fixes, config);
-            logDebug('info', 'visual_verify', `Applied ${baseline.fixes.length} deterministic /dev/fb fix(es) for downstream peer.`, { slotId: slot.id });
+            uiCustomized = true;
+            logDebug('info', 'visual_verify', `Applied ${baseline.fixes.length} deterministic /dev/fb fix(es).`, { slotId: slot.id });
           }
           const errStr = formatErr(err);
           logDebug('error', slot.stage, `Visual verifier LLM failed; used deterministic /dev/fb check: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
@@ -2087,8 +2283,9 @@ export async function runRecursiveAppPipeline(
         }
       } else {
         visualReport = baseline;
-        if (baseline.fixes.length > 0 && hasDownstreamPeer) {
+        if (baseline.fixes.length > 0) {
           finalWidgets = applyVisualWidgetFixes(finalWidgets, baseline.fixes, config);
+          uiCustomized = true;
         }
         logDebug('out', slot.stage, `Offline /dev/fb verify: ${baseline.verdict.toUpperCase()} (${baseline.score}%)`, { slotId: slot.id, detail: baseline.summary });
         onThinkingNote?.('visual_verify', step, `[offline] ${baseline.summary}`);
@@ -2111,9 +2308,10 @@ export async function runRecursiveAppPipeline(
           detail: `${baseline.verdict.toUpperCase()} (${baseline.score}%) · ${baseline.issues.length} issue(s)`,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['fb_frame', 'visual_report']);
       lastProducer = slot.stage;
+      continue;
     }
 
     if (slot.stage === 'multimedia_architect') {
@@ -2121,11 +2319,12 @@ export async function runRecursiveAppPipeline(
         config.chip === 'esp32_p4'
           ? `P4 media plan: ${config.profile} · double-buffered PSRAM /dev/fb1 (PPA 2D-DMA) · MIPI-CSI/ISP -> H.264/JPEG`
           : `Media plan (${config.chip ?? 'esp32_s3'}): ${config.profile} · software/strip DMA fallback (no P4 MIPI-CSI/H.264)`;
-      const deterministicPlan = {
+      const deterministicPlan: MediaPipelinePlan = {
         summary: deterministicSummary,
         framebufferMode: config.chip === 'esp32_p4' ? 'double_psram_dsi' : 'single_spi_strip',
         displayProfile: config.profile,
         accelerators: config.chip === 'esp32_p4' ? ['PPA_2D_DMA', 'MIPI_DSI', 'MIPI_CSI_ISP', 'H264_JPEG'] : ['SPI_DMA'],
+        recommendations: [],
       };
       emit({
         slotId: slot.id,
@@ -2161,11 +2360,34 @@ export async function runRecursiveAppPipeline(
             stepModel
           );
           const mObj = (mResp.data && typeof mResp.data === 'object' ? mResp.data : {}) as Record<string, unknown>;
-          const summary =
-            typeof mObj.summary === 'string' && mObj.summary.trim()
-              ? mObj.summary.trim().slice(0, 220)
-              : deterministicSummary;
-          board.mediaPipelineSummary = summary;
+          const incomingMedia: Partial<MediaPipelinePlan> = {
+            summary:
+              typeof mObj.summary === 'string' && mObj.summary.trim()
+                ? mObj.summary.trim().slice(0, 260)
+                : deterministicSummary,
+            framebufferMode:
+              typeof mObj.framebufferMode === 'string' && mObj.framebufferMode.trim()
+                ? mObj.framebufferMode.trim()
+                : deterministicPlan.framebufferMode,
+            displayProfile:
+              typeof mObj.displayProfile === 'string' && mObj.displayProfile.trim()
+                ? mObj.displayProfile.trim()
+                : config.profile,
+            accelerators: Array.isArray(mObj.accelerators)
+              ? mObj.accelerators.map((a) => String(a ?? '').trim()).filter(Boolean)
+              : deterministicPlan.accelerators,
+            ...(typeof mObj.psramBudgetKb === 'number' && Number.isFinite(mObj.psramBudgetKb)
+              ? { psramBudgetKb: Math.max(0, Math.round(mObj.psramBudgetKb)) }
+              : {}),
+            recommendations: Array.isArray(mObj.recommendations)
+              ? mObj.recommendations.map((r) => String(r ?? '').trim()).filter(Boolean)
+              : [],
+          };
+          mediaPipelinePlan = mergeMediaPipelineAdditive(mediaPipelinePlan, incomingMedia);
+          board.mediaPipelinePlan = mediaPipelinePlan;
+          board.mediaPipelineSummary = mediaPipelinePlan.summary;
+          stepSource = 'llm';
+          stepModelUsed = mResp.model;
           usedLlmStages += 1;
           lastModelLabel = mResp.model;
           emit({
@@ -2178,7 +2400,7 @@ export async function runRecursiveAppPipeline(
             totalSteps,
             model: mResp.model,
             durationMs: Date.now() - t0,
-            detail: `${summary} via ${mResp.model}`,
+            detail: `${mediaPipelinePlan.summary} via ${mResp.model}`,
           });
         } catch (err) {
           if (isAbortError(err, signal)) {
@@ -2187,10 +2409,12 @@ export async function runRecursiveAppPipeline(
             break;
           }
           const errStr = formatErr(err);
-          board.mediaPipelineSummary = deterministicSummary;
+          mediaPipelinePlan = mergeMediaPipelineAdditive(mediaPipelinePlan, deterministicPlan);
+          board.mediaPipelinePlan = mediaPipelinePlan;
+          board.mediaPipelineSummary = mediaPipelinePlan.summary;
           logDebug('error', slot.stage, `Multimedia LLM failed; used deterministic plan: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
-          onThinkingNote?.('multimedia_architect', step, `[fallback] ${deterministicSummary}`);
-          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${deterministicSummary}`, deterministicPlan, errStr);
+          onThinkingNote?.('multimedia_architect', step, `[fallback] ${mediaPipelinePlan.summary}`);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${mediaPipelinePlan.summary}`, mediaPipelinePlan, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -2201,14 +2425,16 @@ export async function runRecursiveAppPipeline(
             totalSteps,
             model: activeDisplayModel,
             durationMs: Date.now() - t0,
-            detail: deterministicSummary,
+            detail: mediaPipelinePlan.summary,
           });
         }
       } else {
-        board.mediaPipelineSummary = deterministicSummary;
-        logDebug('out', slot.stage, deterministicSummary, { slotId: slot.id });
-        onThinkingNote?.('multimedia_architect', step, `[offline] ${deterministicSummary}`);
-        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${deterministicSummary}`, deterministicPlan);
+        mediaPipelinePlan = mergeMediaPipelineAdditive(mediaPipelinePlan, deterministicPlan);
+        board.mediaPipelinePlan = mediaPipelinePlan;
+        board.mediaPipelineSummary = mediaPipelinePlan.summary;
+        logDebug('out', slot.stage, mediaPipelinePlan.summary, { slotId: slot.id });
+        onThinkingNote?.('multimedia_architect', step, `[offline] ${mediaPipelinePlan.summary}`);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${mediaPipelinePlan.summary}`, mediaPipelinePlan);
         emit({
           slotId: slot.id,
           slotIndex,
@@ -2218,12 +2444,13 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps,
           durationMs: Date.now() - t0,
-          detail: deterministicSummary,
+          detail: mediaPipelinePlan.summary,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['media_pipeline']);
       lastProducer = slot.stage;
+      continue;
     }
 
     if (slot.stage === 'edge_compute_architect') {
@@ -2231,10 +2458,30 @@ export async function runRecursiveAppPipeline(
         config.chip === 'esp32_p4'
           ? `P4 EPOC plan: 8-slot 44:16:4 bus · HP0/HP1/LP0 cores · PIE SIMD ×8 · PSRAM arenas isolated${config.companionC6 ? ' · C6 hosted SDIO' : ''}`
           : `EPOC plan (${config.chip ?? 'esp32_s3'}): classic 4-slot 44:16:4 bus`;
-      const deterministicPlan = {
+      const deterministicPlan: EdgeComputePlan = {
         summary: deterministicSummary,
         epocPreset: config.chip === 'esp32_p4' ? 'p4_edge_compute_planet' : 'quad_planet',
         busSlots: config.chip === 'esp32_p4' ? 8 : 4,
+        coreAssignments:
+          config.chip === 'esp32_p4'
+            ? [
+                { core: 'HP0', role: 'Qt<T> /dev/fb1 compositor + UI' },
+                { core: 'HP1', role: 'PIE SIMD edge-compute & codec' },
+                { core: 'LP0', role: 'Watchdog + 6NF telemetry' },
+              ]
+            : [
+                { core: 'CORE0', role: 'Protocol & IO' },
+                { core: 'CORE1', role: 'CQNL VM + Qt<T>' },
+              ],
+        ...(config.chip === 'esp32_p4'
+          ? {
+              wirelessNote: config.companionC6
+                ? 'Hosted ESP32-C6 wireless companion over SDIO/SPI'
+                : 'No integrated Wi-Fi/BLE radio on ESP32-P4',
+            }
+          : {}),
+        pinLockoutWarnings: [],
+        recommendations: [],
       };
       emit({
         slotId: slot.id,
@@ -2269,17 +2516,47 @@ export async function runRecursiveAppPipeline(
             stepModel
           );
           const eObj = (eResp.data && typeof eResp.data === 'object' ? eResp.data : {}) as Record<string, unknown>;
-          const summary =
-            typeof eObj.summary === 'string' && eObj.summary.trim()
-              ? eObj.summary.trim().slice(0, 220)
-              : deterministicSummary;
-          board.edgeComputeSummary = summary;
-          board.epocPlanetSummary =
-            typeof eObj.epocPreset === 'string' && eObj.epocPreset.trim()
-              ? eObj.epocPreset.trim()
-              : config.chip === 'esp32_p4'
-                ? 'p4_edge_compute_planet (8 slots, bind8)'
-                : 'quad_planet (4 slots, bind4)';
+          const parsedCores: EdgeCoreAssignment[] = Array.isArray(eObj.coreAssignments)
+            ? eObj.coreAssignments
+                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+                .map((c) => ({
+                  core: String(c.core ?? '').trim() || 'HP0',
+                  role: String(c.role ?? '').trim() || 'specialist',
+                  ...(typeof c.arenaKb === 'number' && Number.isFinite(c.arenaKb)
+                    ? { arenaKb: Math.max(0, Math.round(c.arenaKb)) }
+                    : {}),
+                }))
+            : [];
+          const incomingEdge: Partial<EdgeComputePlan> = {
+            summary:
+              typeof eObj.summary === 'string' && eObj.summary.trim()
+                ? eObj.summary.trim().slice(0, 260)
+                : deterministicSummary,
+            epocPreset:
+              typeof eObj.epocPreset === 'string' && eObj.epocPreset.trim()
+                ? eObj.epocPreset.trim()
+                : deterministicPlan.epocPreset,
+            busSlots:
+              typeof eObj.busSlots === 'number' && Number.isFinite(eObj.busSlots) && eObj.busSlots > 0
+                ? Math.min(8, Math.max(1, Math.round(eObj.busSlots)))
+                : deterministicPlan.busSlots,
+            coreAssignments: parsedCores.length > 0 ? parsedCores : deterministicPlan.coreAssignments,
+            ...(typeof eObj.wirelessNote === 'string' && eObj.wirelessNote.trim()
+              ? { wirelessNote: eObj.wirelessNote.trim() }
+              : {}),
+            pinLockoutWarnings: Array.isArray(eObj.pinLockoutWarnings)
+              ? eObj.pinLockoutWarnings.map((w) => String(w ?? '').trim()).filter(Boolean)
+              : [],
+            recommendations: Array.isArray(eObj.recommendations)
+              ? eObj.recommendations.map((r) => String(r ?? '').trim()).filter(Boolean)
+              : [],
+          };
+          edgeComputePlan = mergeEdgeComputeAdditive(edgeComputePlan, incomingEdge);
+          board.edgeComputePlan = edgeComputePlan;
+          board.edgeComputeSummary = edgeComputePlan.summary;
+          board.epocPlanetSummary = `${edgeComputePlan.epocPreset} (${edgeComputePlan.busSlots} slots)`;
+          stepSource = 'llm';
+          stepModelUsed = eResp.model;
           usedLlmStages += 1;
           lastModelLabel = eResp.model;
           emit({
@@ -2292,7 +2569,7 @@ export async function runRecursiveAppPipeline(
             totalSteps,
             model: eResp.model,
             durationMs: Date.now() - t0,
-            detail: `${summary} via ${eResp.model}`,
+            detail: `${edgeComputePlan.summary} via ${eResp.model}`,
           });
         } catch (err) {
           if (isAbortError(err, signal)) {
@@ -2301,11 +2578,13 @@ export async function runRecursiveAppPipeline(
             break;
           }
           const errStr = formatErr(err);
-          board.edgeComputeSummary = deterministicSummary;
-          board.epocPlanetSummary = config.chip === 'esp32_p4' ? 'p4_edge_compute_planet (6 slots, bind8)' : 'quad_planet (4 slots, bind4)';
+          edgeComputePlan = mergeEdgeComputeAdditive(edgeComputePlan, deterministicPlan);
+          board.edgeComputePlan = edgeComputePlan;
+          board.edgeComputeSummary = edgeComputePlan.summary;
+          board.epocPlanetSummary = `${edgeComputePlan.epocPreset} (${edgeComputePlan.busSlots} slots)`;
           logDebug('error', slot.stage, `Edge Compute LLM failed; used deterministic plan: ${errStr}`, { slotId: slot.id, model: activeDisplayModel });
-          onThinkingNote?.('edge_compute_architect', step, `[fallback] ${deterministicSummary}`);
-          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${deterministicSummary}`, deterministicPlan, errStr);
+          onThinkingNote?.('edge_compute_architect', step, `[fallback] ${edgeComputePlan.summary}`);
+          recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[fallback] ${edgeComputePlan.summary}`, edgeComputePlan, errStr);
           emit({
             slotId: slot.id,
             slotIndex,
@@ -2316,15 +2595,17 @@ export async function runRecursiveAppPipeline(
             totalSteps,
             model: activeDisplayModel,
             durationMs: Date.now() - t0,
-            detail: deterministicSummary,
+            detail: edgeComputePlan.summary,
           });
         }
       } else {
-        board.edgeComputeSummary = deterministicSummary;
-        board.epocPlanetSummary = config.chip === 'esp32_p4' ? 'p4_edge_compute_planet (6 slots, bind8)' : 'quad_planet (4 slots, bind4)';
-        logDebug('out', slot.stage, deterministicSummary, { slotId: slot.id });
-        onThinkingNote?.('edge_compute_architect', step, `[offline] ${deterministicSummary}`);
-        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${deterministicSummary}`, deterministicPlan);
+        edgeComputePlan = mergeEdgeComputeAdditive(edgeComputePlan, deterministicPlan);
+        board.edgeComputePlan = edgeComputePlan;
+        board.edgeComputeSummary = edgeComputePlan.summary;
+        board.epocPlanetSummary = `${edgeComputePlan.epocPreset} (${edgeComputePlan.busSlots} slots)`;
+        logDebug('out', slot.stage, edgeComputePlan.summary, { slotId: slot.id });
+        onThinkingNote?.('edge_compute_architect', step, `[offline] ${edgeComputePlan.summary}`);
+        recordFallbackStep(slot, label, step, totalSteps, t0, activeDisplayModel, `[offline] ${edgeComputePlan.summary}`, edgeComputePlan);
         emit({
           slotId: slot.id,
           slotIndex,
@@ -2334,10 +2615,10 @@ export async function runRecursiveAppPipeline(
           step,
           totalSteps,
           durationMs: Date.now() - t0,
-          detail: deterministicSummary,
+          detail: edgeComputePlan.summary,
         });
       }
-      syncBoard();
+      commitProjectStepState(slot, label, step, stepModelUsed, stepSource);
       markArtifactsProduced(board, slot.stage, ['edge_compute_plan', 'epoc_planet_plan']);
       lastProducer = slot.stage;
     }
@@ -2360,13 +2641,20 @@ export async function runRecursiveAppPipeline(
     finalSource === 'llm' ? lastModelLabel : undefined
   );
 
-  const matDetail = `${aborted ? 'Stopped early · ' : ''}Loaded "${finalBundle.appName}" (${finalWidgets.length} UI · ${finalHandlers.length} HDL · ${finalAtoms.length} 6NF${existingSpec ? ` · Spec v${existingSpec.version + 1}` : ''}${visualReport ? ` · FB ${visualReport.score}%` : ''})`;
+  const matDetail = `${aborted ? 'Stopped early · ' : ''}Loaded "${finalBundle.appName}" (v${projectState!.revision} · ${finalWidgets.length} UI · ${finalHandlers.length} HDL · ${finalAtoms.length} 6NF${existingSpec ? ` · Spec v${existingSpec.version + 1}` : ''}${visualReport ? ` · FB ${visualReport.score}%` : ''})`;
   const producedKinds = Object.keys(board.lastProducerByArtifact) as SpecialistArtifactKind[];
-  emitHandoff(lastProducer, 'materialize', producedKinds, matDetail, '__materialize__');
+  emitHandoff(
+    lastProducer,
+    'materialize',
+    producedKinds,
+    matDetail,
+    '__materialize__',
+    { stateRevision: projectState!.revision, stateDiff: lastStepDiff }
+  );
   logDebug('out', 'materialize', matDetail, {
     slotId: '__materialize__',
     model: finalSource === 'llm' ? lastModelLabel : 'deterministic-fallback',
-    detail: `usedLlmStages=${usedLlmStages}, handoffs=${board.handoffs.length}, specVersion=${existingSpec ? existingSpec.version + 1 : spec.version}`,
+    detail: `stateRevision=v${projectState!.revision}, usedLlmStages=${usedLlmStages}, handoffs=${board.handoffs.length}, specVersion=${existingSpec ? existingSpec.version + 1 : spec.version}`,
   });
 
   compiled = compileUmlToScheme(currentModel, config);
@@ -2395,6 +2683,7 @@ export async function runRecursiveAppPipeline(
     model: currentModel,
     spec,
     bundle: finalBundle,
+    projectState: projectState!,
     specReview,
     uxPlan,
     uxTidyReport,

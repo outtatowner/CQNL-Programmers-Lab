@@ -33,6 +33,13 @@ import type { UxLayoutPlan, UxPostTidyResult } from './qt_ux_expert';
 import type { UmlModel } from './uml_to_scheme';
 import type { SpecificationDocument } from './uml_spec_doc';
 import type { VisualVerificationResult } from './visual_fb_verifier';
+import {
+  serializeProjectStateForPrompt,
+  type CumulativeProjectState,
+  type EdgeComputePlan,
+  type MediaPipelinePlan,
+  type StepStateDiff,
+} from './pipeline_state';
 
 export type SpecialistArtifactKind =
   | 'idea'
@@ -332,6 +339,20 @@ export interface SpecialistHandoff {
   slotId?: string;
   artifacts: SpecialistArtifactKind[];
   summary: string;
+  /** End-to-end CumulativeProjectState revision carried across this handoff. */
+  stateRevision?: number;
+  /** Compact additive diff summary emitted by the producing step. */
+  stateDiffSummary?: string;
+  /** Structured additive diff metrics when available. */
+  stateDiff?: StepStateDiff;
+  /** Snapshot counts of the live stateful project at handoff time. */
+  stateCounts?: {
+    classes: number;
+    widgets: number;
+    handlers: number;
+    atoms6nf: number;
+    stories: number;
+  };
 }
 
 export interface SpecialistBlackboard {
@@ -356,8 +377,12 @@ export interface SpecialistBlackboard {
   fb1Summary?: string;
   visualReport?: VisualVerificationResult;
   mediaPipelineSummary?: string;
+  mediaPipelinePlan?: MediaPipelinePlan;
   edgeComputeSummary?: string;
+  edgeComputePlan?: EdgeComputePlan;
   epocPlanetSummary?: string;
+  /** Canonical end-to-end stateful project document evolving across all steps. */
+  projectState?: CumulativeProjectState;
   lastProducerByArtifact: Partial<Record<SpecialistArtifactKind, ConfigurableStageKey>>;
   handoffs: SpecialistHandoff[];
 }
@@ -372,6 +397,9 @@ export interface ComposedPeerContext {
     summary: string;
   }>;
   promptBlock: string;
+  /** Serialized end-to-end CumulativeProjectState JSON carried into the target specialist. */
+  cumulativeProjectJson: string;
+  stateRevision: number;
   structured: Record<string, unknown>;
 }
 
@@ -407,8 +435,19 @@ export function recordHandoff(
   to: ConfigurableStageKey | 'materialize',
   artifacts: SpecialistArtifactKind[],
   summary: string,
-  slotId?: string
+  slotId?: string,
+  stateMeta?: { stateRevision?: number; stateDiff?: StepStateDiff }
 ): SpecialistHandoff {
+  const rev = stateMeta?.stateRevision ?? board.projectState?.revision;
+  const counts = board.projectState
+    ? {
+        classes: board.projectState.uml.classes.length,
+        widgets: board.projectState.widgets.length,
+        handlers: board.projectState.handlers.length,
+        atoms6nf: board.projectState.atoms6nf.length,
+        stories: board.projectState.uml.userStories?.length ?? 0,
+      }
+    : undefined;
   const handoff: SpecialistHandoff = {
     seq: board.handoffs.length + 1,
     timestamp: new Date().toISOString(),
@@ -417,6 +456,9 @@ export function recordHandoff(
     ...(slotId ? { slotId } : {}),
     artifacts,
     summary: summary.slice(0, 220),
+    ...(rev !== undefined ? { stateRevision: rev } : {}),
+    ...(stateMeta?.stateDiff ? { stateDiff: stateMeta.stateDiff, stateDiffSummary: stateMeta.stateDiff.summary } : {}),
+    ...(counts ? { stateCounts: counts } : {}),
   };
   board.handoffs.push(handoff);
   return handoff;
@@ -543,10 +585,12 @@ export function composePeerContext(
     });
   }
 
+  const stateRev = board.projectState?.revision ?? 0;
   const promptBlockLines = [
     `SPECIALIST ROLE: ${contract.title} (${contract.id})`,
     `GOAL: ${contract.goal}`,
     `TARGET: ${buildTargetCapabilityLine(board.config)}`,
+    `STATEFUL PROJECT LEDGER: revision v${stateRev} (${board.umlModel?.classes.length ?? 0} classes · ${board.widgets.length} widgets · ${board.handlers.length} handlers · ${board.atoms6nf.length} 6NF atoms) — WORK ADDITIVELY & ITERATIVELY; NEVER WIPE PRIOR WORK`,
   ];
   if (activePeers.length > 0) {
     promptBlockLines.push('PEER HANDOFFS:');
@@ -557,16 +601,22 @@ export function composePeerContext(
     promptBlockLines.push('PEER HANDOFFS: (lead pass — bootstrapping from user idea)');
   }
 
-  const promptBlock = promptBlockLines.join('\n').slice(0, 1800);
+  const promptBlock = promptBlockLines.join('\n').slice(0, 2200);
+  const cumulativeProjectJson = board.projectState
+    ? serializeProjectStateForPrompt(board.projectState, targetStage)
+    : '';
 
   return {
     target: targetStage,
     goal: contract.goal,
     activePeers,
     promptBlock,
+    cumulativeProjectJson,
+    stateRevision: stateRev,
     structured: {
       role: contract.title,
       goal: contract.goal,
+      stateRevision: stateRev,
       peers: activePeers.map((p) => ({
         from: p.from,
         artifacts: p.artifacts,

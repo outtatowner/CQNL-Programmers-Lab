@@ -158,6 +158,7 @@ export function PipelineProgressModal({
 }: PipelineProgressModalProps) {
   const [tab, setTab] = useState<'thinking' | 'tokens' | 'tuning' | 'visual' | 'handoffs' | 'debug'>('thinking');
   const [selectedTuningSlotId, setSelectedTuningSlotId] = useState<string | null>(null);
+  const [tuningJsonView, setTuningJsonView] = useState<'cumulative' | 'delta'>('cumulative');
   const [debugFilter, setDebugFilter] = useState<PipelineDebugLogLevel | 'all'>('all');
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -632,6 +633,11 @@ export function PipelineProgressModal({
                             {st.assignedModel}
                           </span>
                         )}
+                        {stepRec && stepRec.revision !== undefined && (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 tabular-nums">
+                            v{stepRec.revision}
+                          </span>
+                        )}
                         {stepRec && (
                           <span
                             className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
@@ -928,6 +934,16 @@ export function PipelineProgressModal({
                         >
                           thinking: {selectedTuningRecord.thinkingStatus}
                         </span>
+                        {selectedTuningRecord.revision !== undefined && (
+                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300 tabular-nums">
+                            rev v{selectedTuningRecord.revision}
+                          </span>
+                        )}
+                        {selectedTuningRecord.stateDiff?.summary && (
+                          <span className="rounded border border-emerald-500/30 bg-emerald-950/40 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-200">
+                            {selectedTuningRecord.stateDiff.summary}
+                          </span>
+                        )}
                         {selectedTuningRecord.knowledgeDomains.length > 0 && (
                           <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[9.5px] text-slate-300">
                             {selectedTuningRecord.knowledgeDomains.map((d) => d.toUpperCase()).join(' · ')}
@@ -1003,17 +1019,45 @@ export function PipelineProgressModal({
                         </pre>
                       </div>
                       <div className="flex min-h-0 flex-col overflow-hidden">
-                        <div className="flex items-center justify-between border-b border-slate-800 bg-[#0C111B] px-3 py-1.5 font-mono text-[10px] font-semibold text-violet-300">
-                          <span className="inline-flex items-center gap-1">
-                            <Code2 className="h-3 w-3" />
-                            Step JSON Output
-                          </span>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 bg-[#0C111B] px-3 py-1.5 font-mono text-[10px] font-semibold">
+                          <div className="flex items-center gap-1">
+                            <Code2 className="h-3 w-3 text-violet-300" />
+                            <button
+                              type="button"
+                              onClick={() => setTuningJsonView('cumulative')}
+                              disabled={!selectedTuningRecord.projectState}
+                              className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold transition-colors disabled:opacity-40 ${
+                                tuningJsonView === 'cumulative' && selectedTuningRecord.projectState
+                                  ? 'bg-emerald-500/25 text-emerald-200'
+                                  : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                              }`}
+                            >
+                              Cumulative State{selectedTuningRecord.revision !== undefined ? ` (v${selectedTuningRecord.revision})` : ''}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setTuningJsonView('delta')}
+                              className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold transition-colors ${
+                                tuningJsonView === 'delta' || !selectedTuningRecord.projectState
+                                  ? 'bg-violet-500/25 text-violet-200'
+                                  : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                              }`}
+                            >
+                              Step Delta
+                            </button>
+                          </div>
                           <span className="text-slate-500">
                             {selectedTuningRecord.source} · {selectedTuningRecord.status}
                           </span>
                         </div>
                         <pre className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-emerald-200">
-                          {JSON.stringify(selectedTuningRecord.jsonOutput ?? null, null, 2)}
+                          {JSON.stringify(
+                            tuningJsonView === 'cumulative' && selectedTuningRecord.projectState
+                              ? selectedTuningRecord.projectState
+                              : (selectedTuningRecord.jsonOutput ?? null),
+                            null,
+                            2
+                          )}
                         </pre>
                       </div>
                     </div>
@@ -1046,11 +1090,26 @@ export function PipelineProgressModal({
                           <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-semibold text-violet-300">
                             {h.to}
                           </span>
+                          {h.stateRevision !== undefined && (
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300 tabular-nums">
+                              state v{h.stateRevision}
+                            </span>
+                          )}
+                          {h.stateCounts && (
+                            <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[9.5px] text-slate-300 tabular-nums">
+                              {h.stateCounts.classes} cls · {h.stateCounts.widgets} UI · {h.stateCounts.handlers} HDL · {h.stateCounts.atoms6nf} 6NF
+                            </span>
+                          )}
                         </div>
                         <span className="text-[9.5px] text-slate-500 tabular-nums">
                           {h.timestamp.slice(11, 19)}
                         </span>
                       </div>
+                      {h.stateDiffSummary && (
+                        <div className="mt-1 inline-block rounded border border-emerald-500/25 bg-emerald-950/30 px-1.5 py-0.5 text-[9.5px] text-emerald-200">
+                          {h.stateDiffSummary}
+                        </div>
+                      )}
                       {h.artifacts.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {h.artifacts.map((art) => (

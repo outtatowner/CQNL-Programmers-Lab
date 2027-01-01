@@ -6,6 +6,7 @@
  * dataset so users can inspect and download per-step or full-run tuning files.
  */
 
+import type { CumulativeProjectState, StepStateDiff } from './pipeline_state';
 import type { TeamKnowledgeDomainId } from './team_member_datasets';
 import type { ThinkingCaptureStatus } from './thinking_extract';
 
@@ -40,8 +41,15 @@ export interface StepTuningRecord {
   durationMs?: number;
   thinkingStatus: ThinkingCaptureStatus | 'fallback_note';
   thinking: string;
+  /** Raw structured delta returned by this individual specialist step. */
   jsonOutput: unknown;
   rawOutput?: string;
+  /** End-to-end CumulativeProjectState revision after applying this step additively. */
+  revision?: number;
+  /** Additive diff showing exactly what this step added/updated without wiping prior work. */
+  stateDiff?: StepStateDiff;
+  /** Full canonical end-to-end project state snapshot at this revision. */
+  projectState?: CumulativeProjectState;
   webSearches: StepWebSearchTrace[];
   knowledgeDomains: TeamKnowledgeDomainId[];
   memberNotes?: string;
@@ -90,8 +98,8 @@ function stampForFilename(): string {
 }
 
 /**
- * Formats a single pipeline step's thinking log + JSON output + web searches
- * as a clean, pretty-printed JSON tuning artifact.
+ * Formats a single pipeline step's thinking log + step delta JSON + cumulative
+ * end-to-end project state + web searches as a clean, pretty-printed JSON artifact.
  */
 export function formatSingleStepTuningJson(
   record: StepTuningRecord,
@@ -116,6 +124,8 @@ export function formatSingleStepTuningJson(
       model: record.model,
       source: record.source,
       status: record.status,
+      ...(record.revision !== undefined ? { revision: record.revision } : {}),
+      ...(record.stateDiff ? { stateDiff: record.stateDiff } : {}),
       startedAt: record.startedAt,
       completedAt: record.completedAt ?? null,
       durationMs: record.durationMs ?? null,
@@ -129,6 +139,8 @@ export function formatSingleStepTuningJson(
       webSearches: record.webSearches,
       thinkingLog: record.thinking,
       jsonOutput: record.jsonOutput ?? null,
+      stepDeltaJson: record.jsonOutput ?? null,
+      cumulativeProjectState: record.projectState ?? null,
       ...(record.rawOutput ? { rawOutput: record.rawOutput } : {}),
       ...(record.error ? { error: record.error } : {}),
     },
@@ -138,12 +150,13 @@ export function formatSingleStepTuningJson(
 
 /**
  * Formats all recorded steps from a pipeline run into one combined JSON tuning bundle
- * pairing every step's thinking log with its JSON output.
+ * pairing every step's thinking log, step delta JSON, and evolving cumulative project state.
  */
 export function formatAllStepsTuningBundleJson(
   records: ReadonlyArray<StepTuningRecord>,
   meta?: StepTuningExportMeta
 ): string {
+  const latestWithState = [...records].reverse().find((r) => r.projectState);
   const summary = {
     totalSteps: records.length,
     llmSteps: records.filter((r) => r.source === 'llm').length,
@@ -157,6 +170,7 @@ export function formatAllStepsTuningBundleJson(
       (r) => r.thinkingStatus === 'not_emitted' || r.thinkingStatus === 'unsupported_fallback'
     ).length,
     totalWebSearches: records.reduce((acc, r) => acc + r.webSearches.length, 0),
+    finalRevision: latestWithState?.revision ?? latestWithState?.projectState?.revision ?? 0,
   };
 
   const payload = {
@@ -171,6 +185,7 @@ export function formatAllStepsTuningBundleJson(
       teamLabel: meta?.teamLabel ?? '',
     },
     summary,
+    finalCumulativeProjectState: latestWithState?.projectState ?? null,
     steps: records.map((r) => ({
       seq: r.seq,
       slotId: r.slotId,
@@ -180,6 +195,8 @@ export function formatAllStepsTuningBundleJson(
       model: r.model,
       source: r.source,
       status: r.status,
+      ...(r.revision !== undefined ? { revision: r.revision } : {}),
+      ...(r.stateDiff ? { stateDiff: r.stateDiff } : {}),
       startedAt: r.startedAt,
       completedAt: r.completedAt ?? null,
       durationMs: r.durationMs ?? null,
@@ -193,6 +210,8 @@ export function formatAllStepsTuningBundleJson(
       webSearches: r.webSearches,
       thinkingLog: r.thinking,
       jsonOutput: r.jsonOutput ?? null,
+      stepDeltaJson: r.jsonOutput ?? null,
+      cumulativeProjectState: r.projectState ?? null,
       ...(r.rawOutput ? { rawOutput: r.rawOutput } : {}),
       ...(r.error ? { error: r.error } : {}),
     })),
@@ -202,7 +221,8 @@ export function formatAllStepsTuningBundleJson(
 
 /**
  * Formats all steps as a readable Markdown tuning dossier pairing each member's
- * Thinking Log directly alongside its fenced JSON Output and Web Search citations.
+ * Thinking Log directly alongside its fenced JSON Output, Cumulative Project State,
+ * and Web Search citations.
  */
 export function formatAllStepsTuningMarkdown(
   records: ReadonlyArray<StepTuningRecord>,
@@ -223,8 +243,11 @@ export function formatAllStepsTuningMarkdown(
     lines.push(`---`);
     lines.push(`## Step ${r.seq}: ${r.label} (\`${r.stage}\` ${r.step}/${r.totalSteps})`);
     lines.push(
-      `- **Model:** \`${r.model}\` · **Source:** \`${r.source}\` · **Status:** \`${r.status}\` · **Thinking:** \`${r.thinkingStatus}\`${typeof r.durationMs === 'number' ? ` · **Duration:** ${r.durationMs}ms` : ''}`
+      `- **Model:** \`${r.model}\` · **Source:** \`${r.source}\` · **Status:** \`${r.status}\` · **Thinking:** \`${r.thinkingStatus}\`${typeof r.durationMs === 'number' ? ` · **Duration:** ${r.durationMs}ms` : ''}${r.revision !== undefined ? ` · **State Revision:** \`v${r.revision}\`` : ''}`
     );
+    if (r.stateDiff?.summary) {
+      lines.push(`- **Additive State Diff:** \`${r.stateDiff.summary}\``);
+    }
     if (r.knowledgeDomains.length > 0) {
       lines.push(`- **Dataset Domains:** ${r.knowledgeDomains.map((d) => `\`${d}\``).join(', ')}`);
     }
@@ -253,7 +276,15 @@ export function formatAllStepsTuningMarkdown(
     lines.push('', '### JSON Output');
     lines.push('```json');
     lines.push(JSON.stringify(r.jsonOutput ?? null, null, 2));
-    lines.push('```', '');
+    lines.push('```');
+
+    if (r.projectState) {
+      lines.push('', `### Cumulative Project State (v${r.projectState.revision})`);
+      lines.push('```json');
+      lines.push(JSON.stringify(r.projectState, null, 2));
+      lines.push('```');
+    }
+    lines.push('');
   }
 
   return `${lines.join('\n')}\n`;

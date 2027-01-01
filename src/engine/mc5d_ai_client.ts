@@ -62,6 +62,10 @@ export interface Mc5dAiContext {
   fbHttpUrl?: string;
   /** Optional per-member specialist instructions from a Studio Team slot. */
   stepNotes?: string;
+  /** Full end-to-end stateful project JSON snapshot carried across all pipeline steps. */
+  cumulativeProjectJson?: string;
+  /** Monotonic revision counter of the cumulative project state. */
+  stateRevision?: number;
 }
 
 export interface Mc5dAiResponse {
