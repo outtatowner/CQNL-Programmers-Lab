@@ -1,8 +1,8 @@
 // server.ts
 import dotenv from "dotenv";
 import express from "express";
-import fs2 from "fs";
-import path2 from "path";
+import fs3 from "fs";
+import path3 from "path";
 import { fileURLToPath } from "url";
 
 // server/config.ts
@@ -497,6 +497,677 @@ function registerDevFbRoutes(app) {
   });
 }
 
+// server/routes/esp32_flash.ts
+import {
+  execFile as nodeExecFile,
+  spawn as nodeSpawn
+} from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+var ALLOWED_BAUD_RATES = [
+  9600,
+  19200,
+  38400,
+  57600,
+  115200,
+  230400,
+  460800,
+  921600
+];
+var ALLOWED_BUILD_EXTENSIONS = /* @__PURE__ */ new Set([
+  ".ini",
+  ".h",
+  ".hpp",
+  ".c",
+  ".cpp",
+  ".ino",
+  ".lisp",
+  ".asm",
+  ".csv",
+  ".json",
+  ".md",
+  ".txt"
+]);
+var PORT_REGEX = /^(?:\/dev\/tty(?:USB|ACM|S)\d+|\/dev\/cu\.[\w.-]+|COM\d{1,3})$/;
+var ENV_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+var PROJECT_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+var MAX_FILES = 256;
+var MAX_FILE_BYTES = 2 * 1024 * 1024;
+function defaultExecFile(cmd, args, opts) {
+  return new Promise((resolve) => {
+    nodeExecFile(
+      cmd,
+      args,
+      {
+        cwd: opts?.cwd,
+        timeout: opts?.timeoutMs ?? 8e3,
+        shell: false,
+        maxBuffer: 2 * 1024 * 1024
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const code = typeof err.code === "number" ? err.code : 1;
+          resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? err.message), exitCode: code });
+        } else {
+          resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), exitCode: 0 });
+        }
+      }
+    );
+  });
+}
+function defaultScanDevPorts() {
+  if (process.platform === "win32") return [];
+  try {
+    return fs.readdirSync("/dev").filter((name) => /^(?:ttyUSB\d+|ttyACM\d+|cu\.usb[\w.-]*|cu\.SLAB[\w.-]*|cu\.wchusbserial[\w.-]*)$/.test(name)).map((name) => `/dev/${name}`).sort();
+  } catch {
+    return [];
+  }
+}
+var DEFAULT_DEPS = {
+  execFile: defaultExecFile,
+  spawn: (cmd, args, opts) => nodeSpawn(cmd, args, { cwd: opts.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"] }),
+  scanDevPorts: defaultScanDevPorts,
+  existsSync: (p) => fs.existsSync(p)
+};
+function validateSerialPort(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return PORT_REGEX.test(trimmed) ? trimmed : null;
+}
+function validatePioEnv(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return ENV_REGEX.test(trimmed) ? trimmed : null;
+}
+function validateBaudRate(raw) {
+  const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number.parseInt(raw, 10) : NaN;
+  return ALLOWED_BAUD_RATES.includes(num) ? num : null;
+}
+function sanitizeProjectId(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("..") || trimmed.includes("/") || trimmed.includes("\\")) return null;
+  return PROJECT_ID_REGEX.test(trimmed) ? trimmed : null;
+}
+function detectEsp32ChipFromHwid(hwid, description = "") {
+  const hay = `${hwid} ${description}`.toUpperCase();
+  if (hay.includes("303A:1001") || hay.includes("ESP32-S3")) return "ESP32-S3 (Native USB)";
+  if (hay.includes("303A:0002") || hay.includes("ESP32-S2")) return "ESP32-S2 (Native USB)";
+  if (hay.includes("ESP32-C6")) return "ESP32-C6";
+  if (hay.includes("ESP32-C3")) return "ESP32-C3";
+  if (hay.includes("10C4:EA60") || hay.includes("CP210")) return "ESP32 / CP210x UART";
+  if (hay.includes("1A86:7523") || hay.includes("1A86:55D4") || hay.includes("CH340") || hay.includes("CH9102")) {
+    return "ESP32 / CH34x UART";
+  }
+  if (hay.includes("0403:6001") || hay.includes("FTDI")) return "ESP32 / FTDI UART";
+  if (hay.includes("303A:")) return "ESP32* (Espressif USB)";
+  return "Unknown USB Serial";
+}
+function parsePioMemoryUsage(output) {
+  const parseLine = (label) => {
+    const re = new RegExp(`${label}:\\s*\\[[=\\s]*\\]\\s*([0-9.]+)%\\s*\\(used\\s*(\\d+)\\s*bytes\\s*from\\s*(\\d+)\\s*bytes\\)`, "i");
+    const m = output.match(re);
+    if (!m) return null;
+    return {
+      percent: Number.parseFloat(m[1]),
+      usedBytes: Number.parseInt(m[2], 10),
+      totalBytes: Number.parseInt(m[3], 10)
+    };
+  };
+  return {
+    ram: parseLine("RAM"),
+    flash: parseLine("Flash")
+  };
+}
+function parseUploadProgressPercent(line) {
+  const m = line.match(/Writing at 0x[0-9a-fA-F]+\.{0,3}\s*\((\d{1,3})\s*%\)/);
+  if (!m) return null;
+  const pct = Number.parseInt(m[1], 10);
+  return Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : null;
+}
+function writeProjectFilesSafely(buildRoot, projectId, files) {
+  const safeId = sanitizeProjectId(projectId);
+  if (!safeId) throw new Error("Invalid projectId (must match ^[A-Za-z0-9_-]{1,64}$).");
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error("At least one project file is required.");
+  }
+  if (files.length > MAX_FILES) {
+    throw new Error(`Too many files (max ${MAX_FILES}).`);
+  }
+  const rootResolved = path.resolve(buildRoot);
+  const projectDir = path.resolve(rootResolved, safeId);
+  if (!projectDir.startsWith(rootResolved + path.sep)) {
+    throw new Error("Resolved project directory escapes build root.");
+  }
+  fs.mkdirSync(projectDir, { recursive: true });
+  let writtenCount = 0;
+  for (const file of files) {
+    if (!file || typeof file.path !== "string" || typeof file.content !== "string") {
+      throw new Error("Each file entry must include string path and content.");
+    }
+    const rel = file.path.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!rel || rel.includes("\0") || rel.split("/").includes("..")) {
+      throw new Error(`Rejected unsafe file path: ${file.path}`);
+    }
+    const ext = path.extname(rel).toLowerCase();
+    if (!ALLOWED_BUILD_EXTENSIONS.has(ext)) {
+      throw new Error(`Disallowed file extension for build workspace: ${ext || "(none)"}`);
+    }
+    if (Buffer.byteLength(file.content, "utf8") > MAX_FILE_BYTES) {
+      throw new Error(`File exceeds ${MAX_FILE_BYTES} bytes limit: ${rel}`);
+    }
+    const target = path.resolve(projectDir, rel);
+    if (!target.startsWith(projectDir + path.sep)) {
+      throw new Error(`Path traversal rejected: ${file.path}`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, file.content, "utf8");
+    writtenCount += 1;
+  }
+  return { projectDir, writtenCount };
+}
+function findBuiltBinaries(projectDir, env) {
+  const out = [];
+  const pioBuildDir = path.join(projectDir, ".pio", "build", env);
+  if (!fs.existsSync(pioBuildDir)) return out;
+  for (const name of ["bootloader.bin", "partitions.bin", "firmware.bin"]) {
+    const abs = path.join(pioBuildDir, name);
+    if (fs.existsSync(abs)) {
+      out.push(path.relative(projectDir, abs).replace(/\\/g, "/"));
+    }
+  }
+  return out;
+}
+function initSse(res) {
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+  return (event, data) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${event}
+data: ${JSON.stringify(data)}
+
+`);
+  };
+}
+async function resolveBinaryPath(cmd, deps) {
+  const locator = process.platform === "win32" ? "where" : "which";
+  const r = await deps.execFile(locator, [cmd], { timeoutMs: 3e3 });
+  if (r.exitCode !== 0) return null;
+  const firstLine = r.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+  return firstLine ?? null;
+}
+async function probeToolchain(deps) {
+  const specs = [
+    {
+      id: "pio",
+      label: "PlatformIO CLI",
+      candidates: [{ cmd: "pio", verArgs: ["--version"] }],
+      installHint: "pip install platformio"
+    },
+    {
+      id: "arduino-cli",
+      label: "Arduino CLI",
+      candidates: [{ cmd: "arduino-cli", verArgs: ["version"] }],
+      installHint: "brew install arduino-cli (or see arduino.github.io/arduino-cli)"
+    },
+    {
+      id: "esptool",
+      label: "esptool.py",
+      candidates: [
+        { cmd: "esptool.py", verArgs: ["version"] },
+        { cmd: "esptool", verArgs: ["version"] }
+      ],
+      installHint: "pip install esptool"
+    },
+    {
+      id: "idf.py",
+      label: "ESP-IDF",
+      candidates: [{ cmd: "idf.py", verArgs: ["--version"] }],
+      installHint: "Source ESP-IDF export.sh from docs.espressif.com"
+    },
+    {
+      id: "python3",
+      label: "Python 3",
+      candidates: [{ cmd: "python3", verArgs: ["--version"] }],
+      installHint: "Install Python 3.9+ from python.org"
+    }
+  ];
+  const results = [];
+  for (const spec of specs) {
+    let found = null;
+    for (const c of spec.candidates) {
+      const resolvedPath = await resolveBinaryPath(c.cmd, deps);
+      if (!resolvedPath) continue;
+      const verRes = await deps.execFile(c.cmd, c.verArgs, { timeoutMs: 4e3 });
+      const verLine = `${verRes.stdout}
+${verRes.stderr}`.split(/\r?\n/).map((s) => s.trim()).find(Boolean) ?? null;
+      found = {
+        id: spec.id,
+        label: spec.label,
+        available: true,
+        command: c.cmd,
+        resolvedPath,
+        version: verLine,
+        installHint: spec.installHint
+      };
+      break;
+    }
+    results.push(
+      found ?? {
+        id: spec.id,
+        label: spec.label,
+        available: false,
+        command: spec.candidates[0].cmd,
+        resolvedPath: null,
+        version: null,
+        installHint: spec.installHint
+      }
+    );
+  }
+  return results;
+}
+async function enumerateSerialPorts(deps) {
+  const pioRes = await deps.execFile("pio", ["device", "list", "--json-output"], { timeoutMs: 5e3 });
+  if (pioRes.exitCode === 0 && pioRes.stdout.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(pioRes.stdout);
+      const ports2 = parsed.filter((item) => typeof item.port === "string" && validateSerialPort(item.port)).map((item) => {
+        const port = item.port;
+        const desc = item.description ?? "USB Serial Device";
+        const hwid = item.hwid ?? "";
+        return {
+          port,
+          description: desc,
+          hwid,
+          chipFamily: detectEsp32ChipFromHwid(hwid, desc)
+        };
+      });
+      return { source: "pio", ports: ports2 };
+    } catch {
+    }
+  }
+  const ardRes = await deps.execFile("arduino-cli", ["board", "list", "--format", "json"], { timeoutMs: 5e3 });
+  if (ardRes.exitCode === 0 && ardRes.stdout.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(ardRes.stdout);
+      const ports2 = parsed.filter((item) => item.port?.address && validateSerialPort(item.port.address)).map((item) => {
+        const addr = item.port.address;
+        const vid = item.port?.properties?.vid ?? "";
+        const pid = item.port?.properties?.pid ?? "";
+        const hwid = vid || pid ? `USB VID:PID=${vid}:${pid}` : "";
+        const desc = item.port?.label ?? addr;
+        return {
+          port: addr,
+          description: desc,
+          hwid,
+          chipFamily: detectEsp32ChipFromHwid(hwid, desc)
+        };
+      });
+      return { source: "arduino-cli", ports: ports2 };
+    } catch {
+    }
+  }
+  const scanned = deps.scanDevPorts();
+  const ports = scanned.filter((p) => validateSerialPort(p)).map((p) => ({
+    port: p,
+    description: p.includes("ACM") ? "USB CDC Serial" : "USB UART Bridge",
+    hwid: "",
+    chipFamily: detectEsp32ChipFromHwid("", p)
+  }));
+  return { source: ports.length > 0 ? "dev-scan" : "none", ports };
+}
+function attachLineStream(child, onLine) {
+  const wire = (readable, streamName) => {
+    if (!readable) return;
+    let buf = "";
+    readable.on("data", (chunk) => {
+      buf += chunk.toString();
+      const parts = buf.split(/\r?\n/);
+      buf = parts.pop() ?? "";
+      for (const line of parts) onLine(streamName, line);
+    });
+    readable.on("end", () => {
+      if (buf.length > 0) onLine(streamName, buf);
+    });
+  };
+  wire(child.stdout, "stdout");
+  wire(child.stderr, "stderr");
+}
+function registerEsp32FlashRoutes(app, rootDir = path.resolve(process.cwd()), depsOverride) {
+  const deps = { ...DEFAULT_DEPS, ...depsOverride };
+  const buildRoot = path.resolve(rootDir, ".build");
+  let activeSerial = null;
+  const stopActiveSerial = (targetPort) => {
+    if (!activeSerial) return false;
+    if (targetPort && activeSerial.port !== targetPort) return false;
+    const prev = activeSerial;
+    activeSerial = null;
+    try {
+      prev.close();
+      prev.child.kill("SIGTERM");
+    } catch {
+    }
+    return true;
+  };
+  app.get("/api/esp32/toolchain", async (_req, res) => {
+    try {
+      const tools = await probeToolchain(deps);
+      res.json({
+        mode: "LOCAL_HOST_HARDWARE",
+        platform: process.platform,
+        canCompile: tools.some((t) => (t.id === "pio" || t.id === "arduino-cli") && t.available),
+        canFlash: tools.some((t) => (t.id === "pio" || t.id === "esptool") && t.available),
+        tools
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to probe toolchain." });
+    }
+  });
+  app.get("/api/esp32/ports", async (_req, res) => {
+    try {
+      const result = await enumerateSerialPorts(deps);
+      res.json({
+        mode: "LOCAL_HOST_HARDWARE",
+        source: result.source,
+        activeMonitorPort: activeSerial?.port ?? null,
+        ports: result.ports
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Failed to list serial ports." });
+    }
+  });
+  app.post("/api/esp32/compile", async (req, res) => {
+    const body = req.body ?? {};
+    const projectId = sanitizeProjectId(body.projectId ?? "cqnl_app");
+    const env = validatePioEnv(body.env ?? "esp32_s3_cqnl");
+    if (!projectId) {
+      res.status(400).json({ error: "Invalid projectId." });
+      return;
+    }
+    if (!env) {
+      res.status(400).json({ error: "Invalid PlatformIO env name." });
+      return;
+    }
+    let projectDir = "";
+    try {
+      const written = writeProjectFilesSafely(buildRoot, projectId, body.files ?? []);
+      projectDir = written.projectDir;
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid project files." });
+      return;
+    }
+    const send = initSse(res);
+    send("start", { mode: "LOCAL_HOST_HARDWARE", action: "compile", projectId, env });
+    const tools = await probeToolchain(deps);
+    const pio = tools.find((t) => t.id === "pio" && t.available);
+    const arduinoCli = tools.find((t) => t.id === "arduino-cli" && t.available);
+    if (!pio && !arduinoCli) {
+      send("log", {
+        stream: "stderr",
+        line: "No local ESP32 compiler found. Install PlatformIO: pip install platformio"
+      });
+      send("done", {
+        ok: false,
+        exitCode: 127,
+        error: "PlatformIO CLI (pio) or arduino-cli not found on host.",
+        memory: { ram: null, flash: null },
+        binaries: []
+      });
+      res.end();
+      return;
+    }
+    const cmd = pio ? pio.command : arduinoCli.command;
+    const args = pio ? ["run", "-e", env] : ["compile", "--fqbn", "esp32:esp32:esp32s3", projectDir];
+    send("log", { stream: "stdout", line: `$ ${cmd} ${args.join(" ")}` });
+    let fullOutput = "";
+    const child = deps.spawn(cmd, args, { cwd: projectDir });
+    req.on("close", () => {
+      if (!child.killed && child.exitCode === null) {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+        }
+      }
+    });
+    attachLineStream(child, (stream, line) => {
+      fullOutput += `${line}
+`;
+      send("log", { stream, line });
+    });
+    child.on("error", (err) => {
+      send("log", { stream: "stderr", line: err.message });
+      send("done", {
+        ok: false,
+        exitCode: 1,
+        error: err.message,
+        memory: parsePioMemoryUsage(fullOutput),
+        binaries: []
+      });
+      res.end();
+    });
+    child.on("close", (code) => {
+      const exitCode = code ?? 1;
+      send("done", {
+        ok: exitCode === 0,
+        exitCode,
+        memory: parsePioMemoryUsage(fullOutput),
+        binaries: findBuiltBinaries(projectDir, env)
+      });
+      res.end();
+    });
+  });
+  app.post("/api/esp32/flash", async (req, res) => {
+    const body = req.body ?? {};
+    const projectId = sanitizeProjectId(body.projectId ?? "cqnl_app");
+    const env = validatePioEnv(body.env ?? "esp32_s3_cqnl");
+    const port = validateSerialPort(body.port);
+    const baud = validateBaudRate(body.baud ?? 460800);
+    const eraseFlash = Boolean(body.eraseFlash);
+    if (!projectId) {
+      res.status(400).json({ error: "Invalid projectId." });
+      return;
+    }
+    if (!env) {
+      res.status(400).json({ error: "Invalid PlatformIO env name." });
+      return;
+    }
+    if (!port) {
+      res.status(400).json({ error: "Invalid or disallowed serial port." });
+      return;
+    }
+    if (!baud) {
+      res.status(400).json({ error: `Invalid baud rate. Allowed: ${ALLOWED_BAUD_RATES.join(", ")}.` });
+      return;
+    }
+    let projectDir = "";
+    if (Array.isArray(body.files) && body.files.length > 0) {
+      try {
+        const written = writeProjectFilesSafely(buildRoot, projectId, body.files);
+        projectDir = written.projectDir;
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : "Invalid project files." });
+        return;
+      }
+    } else {
+      const candidate = path.resolve(buildRoot, projectId);
+      if (!candidate.startsWith(buildRoot + path.sep)) {
+        res.status(400).json({ error: "Invalid project path." });
+        return;
+      }
+      projectDir = candidate;
+    }
+    const releasedMonitor = stopActiveSerial(port);
+    const send = initSse(res);
+    send("start", {
+      mode: "LOCAL_HOST_HARDWARE",
+      action: eraseFlash ? "erase_flash" : "flash",
+      projectId,
+      env,
+      port,
+      baud,
+      releasedMonitor
+    });
+    if (releasedMonitor) {
+      send("log", { stream: "stdout", line: `Paused active serial monitor on ${port} for flashing.` });
+    }
+    const tools = await probeToolchain(deps);
+    const pio = tools.find((t) => t.id === "pio" && t.available);
+    const esptool = tools.find((t) => t.id === "esptool" && t.available);
+    if (!pio && !esptool) {
+      send("log", {
+        stream: "stderr",
+        line: "No flashing tool found. Install PlatformIO (pip install platformio) or esptool (pip install esptool)."
+      });
+      send("done", {
+        ok: false,
+        exitCode: 127,
+        progress: 0,
+        error: "pio and esptool not found on host."
+      });
+      res.end();
+      return;
+    }
+    let cmd = "";
+    let args = [];
+    if (eraseFlash) {
+      if (esptool) {
+        cmd = esptool.command;
+        args = ["--port", port, "--baud", String(baud), "erase_flash"];
+      } else {
+        cmd = pio.command;
+        args = ["run", "-e", env, "-t", "erase", "--upload-port", port];
+      }
+    } else if (pio) {
+      cmd = pio.command;
+      args = ["run", "-e", env, "-t", "upload", "--upload-port", port];
+    } else {
+      const fwBin = path.join(projectDir, ".pio", "build", env, "firmware.bin");
+      cmd = esptool.command;
+      args = ["--port", port, "--baud", String(baud), "write_flash", "0x10000", fwBin];
+    }
+    send("log", { stream: "stdout", line: `$ ${cmd} ${args.join(" ")}` });
+    let fullOutput = "";
+    let lastProgress = 0;
+    const child = deps.spawn(cmd, args, { cwd: projectDir });
+    req.on("close", () => {
+      if (!child.killed && child.exitCode === null) {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+        }
+      }
+    });
+    attachLineStream(child, (stream, line) => {
+      fullOutput += `${line}
+`;
+      const pct = parseUploadProgressPercent(line);
+      if (pct !== null && pct >= lastProgress) {
+        lastProgress = pct;
+        send("progress", { percent: pct });
+      }
+      send("log", { stream, line });
+    });
+    child.on("error", (err) => {
+      send("log", { stream: "stderr", line: err.message });
+      send("done", { ok: false, exitCode: 1, progress: lastProgress, error: err.message });
+      res.end();
+    });
+    child.on("close", (code) => {
+      const exitCode = code ?? 1;
+      if (exitCode === 0) send("progress", { percent: 100 });
+      send("done", {
+        ok: exitCode === 0,
+        exitCode,
+        progress: exitCode === 0 ? 100 : lastProgress,
+        memory: parsePioMemoryUsage(fullOutput)
+      });
+      res.end();
+    });
+  });
+  app.get("/api/esp32/serial", async (req, res) => {
+    const port = validateSerialPort(req.query.port);
+    const baud = validateBaudRate(req.query.baud ?? 115200);
+    if (!port) {
+      res.status(400).json({ error: "Invalid or disallowed serial port." });
+      return;
+    }
+    if (!baud) {
+      res.status(400).json({ error: `Invalid baud rate. Allowed: ${ALLOWED_BAUD_RATES.join(", ")}.` });
+      return;
+    }
+    stopActiveSerial();
+    const tools = await probeToolchain(deps);
+    const pio = tools.find((t) => t.id === "pio" && t.available);
+    const python = tools.find((t) => t.id === "python3" && t.available);
+    const send = initSse(res);
+    if (!pio && !python) {
+      send("log", {
+        stream: "stderr",
+        line: "Serial monitor requires PlatformIO CLI (pio) or Python 3 (pyserial)."
+      });
+      send("done", { ok: false, error: "No serial monitor binary available." });
+      res.end();
+      return;
+    }
+    const cmd = pio ? pio.command : python.command;
+    const args = pio ? ["device", "monitor", "--port", port, "--baud", String(baud), "--raw"] : ["-m", "serial.tools.miniterm", port, String(baud), "--raw"];
+    const child = deps.spawn(cmd, args, { cwd: rootDir });
+    activeSerial = {
+      port,
+      baud,
+      child,
+      close: () => {
+        if (!res.writableEnded) {
+          send("done", { ok: true, reason: "closed" });
+          res.end();
+        }
+      }
+    };
+    send("start", { mode: "LOCAL_HOST_HARDWARE", port, baud, command: cmd });
+    attachLineStream(child, (stream, line) => {
+      send("log", { stream, line });
+    });
+    child.on("error", (err) => {
+      send("log", { stream: "stderr", line: err.message });
+      if (activeSerial?.child === child) activeSerial = null;
+      send("done", { ok: false, error: err.message });
+      res.end();
+    });
+    child.on("close", (code) => {
+      if (activeSerial?.child === child) activeSerial = null;
+      send("done", { ok: (code ?? 0) === 0, exitCode: code ?? 0 });
+      res.end();
+    });
+    req.on("close", () => {
+      if (activeSerial?.child === child) {
+        stopActiveSerial(port);
+      }
+    });
+  });
+  app.post("/api/esp32/serial", (req, res) => {
+    const body = req.body ?? {};
+    if (typeof body.data !== "string") {
+      res.status(400).json({ error: 'Field "data" must be a string.' });
+      return;
+    }
+    if (!activeSerial || !activeSerial.child.stdin || activeSerial.child.stdin.destroyed) {
+      res.status(409).json({ error: "No active serial monitor connection." });
+      return;
+    }
+    const payload = body.data.endsWith("\n") ? body.data : `${body.data}
+`;
+    activeSerial.child.stdin.write(payload, "utf8");
+    res.json({ ok: true, port: activeSerial.port, bytes: Buffer.byteLength(payload, "utf8") });
+  });
+  app.delete("/api/esp32/serial", (_req, res) => {
+    const closed = stopActiveSerial();
+    res.json({ ok: true, closed });
+  });
+}
+
 // src/engine/cqnl.ts
 var WAVE_N = 64;
 var PATCH_GRID = 8;
@@ -957,7 +1628,30 @@ var QT_ELEMENT_CATALOG = [
   { qtClass: "QWebSocket", category: "network", lispKind: "display", shortLabel: "QWebSocket", description: "Bidirectional WebSocket frame stream.", defaultW: 116, defaultH: 44, defaultLabel: "WebSocket", defaultAction: "(cqnl:ws-send 1)", defaultValue: "OPEN \xB7 14ms", defaultColor: "violet" },
   { qtClass: "QMqttClient", category: "network", lispKind: "display", shortLabel: "QMqttClient", description: "MQTT broker publish/subscribe telemetry topic.", defaultW: 120, defaultH: 46, defaultLabel: "MQTT Pub", defaultAction: "(cqnl:mqtt-pub 42)", defaultValue: "cqnl/t \xB7 42", defaultColor: "amber" },
   { qtClass: "QBleGatt", category: "network", lispKind: "toggle", shortLabel: "QBleGatt", description: "BLE 5 GATT service advertise & notify characteristic.", defaultW: 116, defaultH: 44, defaultLabel: "BLE GATT", defaultAction: "(cqnl:ble-notify 1)", defaultValue: "ADV \xB7 1 peer", defaultColor: "sky" },
-  { qtClass: "QMeshPeer", category: "network", lispKind: "button", shortLabel: "QMeshPeer", description: "ESP-NOW / 802.15.4 Thread peer-to-peer mesh.", defaultW: 116, defaultH: 44, defaultLabel: "Mesh Peer", defaultAction: "(cqnl:mesh-tx 4)", defaultValue: "3 peers \xB7 OK", defaultColor: "emerald" }
+  { qtClass: "QMeshPeer", category: "network", lispKind: "button", shortLabel: "QMeshPeer", description: "ESP-NOW / 802.15.4 Thread peer-to-peer mesh.", defaultW: 116, defaultH: 44, defaultLabel: "Mesh Peer", defaultAction: "(cqnl:mesh-tx 4)", defaultValue: "3 peers \xB7 OK", defaultColor: "emerald" },
+  // Extended ESP32 Ecosystem: Env, Air, Motion, Optical, Power, Displays, LED Matrices & Touch (22)
+  { qtClass: "QDhtSensor", category: "hardware", lispKind: "display", shortLabel: "QDhtSensor", description: "1-Wire DHT11/DHT22 temperature & humidity sensor.", defaultW: 118, defaultH: 46, defaultLabel: "DHT22", defaultAction: "(cqnl:dht-read 4)", defaultValue: "23\xB0C 48%", defaultColor: "sky" },
+  { qtClass: "QEnvI2cSensor", category: "hardware", lispKind: "display", shortLabel: "QEnvI2cSensor", description: "I2C environmental probe (BME280/BMP280/SHT31/SHT40).", defaultW: 128, defaultH: 48, defaultLabel: "BME280", defaultAction: "(cqnl:bme-read 41 42)", defaultValue: "22\xB0C 1013hPa", defaultColor: "emerald" },
+  { qtClass: "QAirQualitySensor", category: "hardware", lispKind: "display", shortLabel: "QAirQualitySensor", description: "I2C eCO2/TVOC air quality sensor (SGP30/ENS160/CCS811).", defaultW: 126, defaultH: 46, defaultLabel: "SGP30", defaultAction: "(cqnl:aq-read 41 42)", defaultValue: "450ppm", defaultColor: "emerald" },
+  { qtClass: "QGasAnalogSensor", category: "hardware", lispKind: "display", shortLabel: "QGasAnalogSensor", description: "Analog MQ-2 / MQ-135 gas concentration sensor.", defaultW: 116, defaultH: 44, defaultLabel: "MQ-2 Gas", defaultAction: "(cqnl:gas-read 4)", defaultValue: "185", defaultColor: "amber" },
+  { qtClass: "QSoilMoistureSensor", category: "hardware", lispKind: "display", shortLabel: "QSoilMoistureSensor", description: "Capacitive soil moisture or water-level ADC probe.", defaultW: 120, defaultH: 44, defaultLabel: "Soil %", defaultAction: "(cqnl:soil-pct 5)", defaultValue: "58", defaultColor: "sky" },
+  { qtClass: "QImuSensor", category: "hardware", lispKind: "display", shortLabel: "QImuSensor", description: "6/9-DOF IMU motion sensor (MPU6050/ICM-20948/BNO055).", defaultW: 128, defaultH: 48, defaultLabel: "MPU6050", defaultAction: "(cqnl:imu-read 41 42)", defaultValue: "0,0,98", defaultColor: "violet" },
+  { qtClass: "QTofRangeSensor", category: "hardware", lispKind: "display", shortLabel: "QTofRangeSensor", description: "I2C Time-of-Flight laser rangefinder (VL53L0X/VL53L1X).", defaultW: 122, defaultH: 46, defaultLabel: "VL53L0X", defaultAction: "(cqnl:tof-mm 41 42)", defaultValue: "320", defaultColor: "sky" },
+  { qtClass: "QPresenceSensor", category: "hardware", lispKind: "toggle", shortLabel: "QPresenceSensor", description: "PIR (HC-SR501) or mmWave radar (LD2410) presence detector.", defaultW: 116, defaultH: 44, defaultLabel: "Presence", defaultAction: "(cqnl:pir-read 15)", defaultValue: "CLEAR", defaultColor: "emerald" },
+  { qtClass: "QRotaryEncoder", category: "hardware", lispKind: "slider", shortLabel: "QRotaryEncoder", description: "EC11 quadrature rotary encoder with push switch.", defaultW: 96, defaultH: 58, defaultLabel: "EC11", defaultAction: "(cqnl:ec11-read 16 17)", defaultValue: "12", defaultColor: "violet" },
+  { qtClass: "QTouchPadSensor", category: "hardware", lispKind: "button", shortLabel: "QTouchPadSensor", description: "Native ESP32 capacitive touch pad electrode.", defaultW: 90, defaultH: 44, defaultLabel: "Touch", defaultAction: "(cqnl:touch-read 6)", defaultValue: "0", defaultColor: "sky" },
+  { qtClass: "QHallSensor", category: "hardware", lispKind: "display", shortLabel: "QHallSensor", description: "Hall-effect magnetic field detector.", defaultW: 108, defaultH: 44, defaultLabel: "Hall", defaultAction: "(cqnl:hall-read 3)", defaultValue: "12", defaultColor: "amber" },
+  { qtClass: "QGpsGnssSensor", category: "hardware", lispKind: "display", shortLabel: "QGpsGnssSensor", description: "UART NMEA GPS/GNSS receiver (NEO-6M).", defaultW: 132, defaultH: 46, defaultLabel: "NEO-6M", defaultAction: "(cqnl:gps-read 18 17)", defaultValue: "7 sat \xB7 FIX", defaultColor: "emerald" },
+  { qtClass: "QLuxI2cSensor", category: "hardware", lispKind: "display", shortLabel: "QLuxI2cSensor", description: "I2C ambient light meter (BH1750, lux).", defaultW: 116, defaultH: 44, defaultLabel: "BH1750", defaultAction: "(cqnl:bh1750-lux 41 42)", defaultValue: "420", defaultColor: "amber" },
+  { qtClass: "QColorSensor", category: "hardware", lispKind: "display", shortLabel: "QColorSensor", description: "I2C RGB color sensor (TCS34725).", defaultW: 116, defaultH: 46, defaultLabel: "TCS34725", defaultAction: "(cqnl:rgb-read 41 42)", defaultValue: "120,200,240", defaultColor: "sky" },
+  { qtClass: "QPowerMonitor", category: "hardware", lispKind: "display", shortLabel: "QPowerMonitor", description: "I2C bus voltage/current/power sensor (INA219/INA226).", defaultW: 126, defaultH: 46, defaultLabel: "INA219", defaultAction: "(cqnl:ina-mw 41 42)", defaultValue: "5.0V 180mA", defaultColor: "amber" },
+  { qtClass: "QAdc16Sensor", category: "hardware", lispKind: "display", shortLabel: "QAdc16Sensor", description: "16-bit precision I2C ADC (ADS1115).", defaultW: 118, defaultH: 44, defaultLabel: "ADS1115", defaultAction: "(cqnl:ads-mv 41 42)", defaultValue: "1650", defaultColor: "violet" },
+  { qtClass: "QLoadCellSensor", category: "hardware", lispKind: "display", shortLabel: "QLoadCellSensor", description: "HX711 24-bit bridge load cell amplifier (grams).", defaultW: 118, defaultH: 44, defaultLabel: "HX711", defaultAction: "(cqnl:hx711-g 4 5)", defaultValue: "250", defaultColor: "emerald" },
+  { qtClass: "QEPaperDisplay", category: "hardware", lispKind: "display", shortLabel: "QEPaperDisplay", description: "GxEPD2 SPI e-Paper / e-Ink low-power display panel.", defaultW: 132, defaultH: 64, defaultLabel: "E-Paper", defaultAction: "(cqnl:epd-flush 10 9)", defaultValue: "250x122", defaultColor: "slate" },
+  { qtClass: "QNeoPixelMatrix", category: "hardware", lispKind: "display", shortLabel: "QNeoPixelMatrix", description: "WS2812B addressable RGB LED strip or matrix.", defaultW: 128, defaultH: 44, defaultLabel: "WS2812B", defaultAction: "(cqnl:neopixel-set 38 64)", defaultValue: "8 px \xB7 #38BDF8", defaultColor: "sky" },
+  { qtClass: "QMax7219Matrix", category: "hardware", lispKind: "display", shortLabel: "QMax7219Matrix", description: "MAX7219 SPI 8\xD78 LED dot-matrix display.", defaultW: 88, defaultH: 72, defaultLabel: "MAX7219", defaultAction: "(cqnl:max7219-draw 10 12)", defaultValue: "0xAA55", defaultColor: "rose" },
+  { qtClass: "QTm1637Display", category: "hardware", lispKind: "display", shortLabel: "QTm1637Display", description: "TM1637 4-digit 7-segment LED clock display.", defaultW: 120, defaultH: 44, defaultLabel: "TM1637", defaultAction: "(cqnl:tm1637-show 16 17)", defaultValue: "12:34", defaultColor: "rose" },
+  { qtClass: "QTouchController", category: "hardware", lispKind: "button", shortLabel: "QTouchController", description: "Touch panel controller (XPT2046 SPI / FT6336 / CST816S / GT911 I2C).", defaultW: 118, defaultH: 46, defaultLabel: "Touch IC", defaultAction: "(cqnl:touch-pt 41 42)", defaultValue: "120,120", defaultColor: "violet" }
 ];
 
 // src/engine/vm.ts
@@ -1003,6 +1697,2509 @@ var OPCODE_TABLE = [
   { opcode: "HALT", hex: 127, operands: "", cycles: 1, category: "control", description: "Stop execution and assert HALTED flag." }
 ];
 var OPCODE_MAP = new Map(OPCODE_TABLE.map((s) => [s.opcode, s]));
+
+// src/engine/esp32_ecosystem_catalog.ts
+var I2C_PINS = [41, 42];
+var SPI_DISP_PINS = [11, 12, 10, 9, 8];
+var EXTENDED_ESP32_SPECS = [
+  // ── Environmental & Air Quality (14) ───────────────────────────────────────
+  {
+    binding: {
+      partId: "dht11",
+      name: "DHT11 Temperature & Humidity",
+      hwKind: "sensor",
+      qtClass: "QDhtSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Dht11Driver",
+      cppMethod: "read_temp_rh",
+      lispSymbol: "cqnl:dht11-read",
+      asmOpcode: "HWA_DHT11",
+      hwInterface: "1-Wire Digital",
+      bus: "onewire",
+      defaultPins: [4],
+      unit: "\xB0C",
+      minValue: 0,
+      maxValue: 50,
+      defaultValue: "24\xB0C 50%",
+      defaultLabel: "DHT11",
+      defaultColor: "sky",
+      lispStubBody: "24",
+      description: "Low-cost 1-Wire temperature (0\u201350 \xB0C) and humidity (20\u201380 %RH) sensor.",
+      libDeps: ["adafruit/DHT sensor library@^1.4.6", "adafruit/Adafruit Unified Sensor@^1.1.14"],
+      buildFlags: ["-DCQNL_HAS_DHT11=1"],
+      cppDriverHeader: `struct Dht11Driver {
+  uint8_t data_pin;
+  uint32_t last_ms = 0;
+  int32_t temp_c = 24, rh_pct = 50;
+  int32_t poll(uint32_t now_ms) noexcept {
+    if (now_ms - last_ms < 2000u) return temp_c;
+    last_ms = now_ms;
+    return ban3_clamp(temp_c, 0, 50);
+  }
+};`
+    },
+    profile: {
+      partId: "dht11",
+      hwKind: "sensor",
+      qtClass: "QDhtSensor",
+      verbs: ["read", "poll"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick", poll: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "22\xB0C 45%", vmInt: 22, label: "22\xB0C / 45%RH" },
+          { rawValue: "25\xB0C 52%", vmInt: 25, label: "25\xB0C / 52%RH" },
+          { rawValue: "31\xB0C 68%", vmInt: 31, label: "31\xB0C / 68%RH" }
+        ],
+        poll: [
+          { rawValue: "24\xB0C 50%", vmInt: 24, label: "poll 24\xB0C" },
+          { rawValue: "27\xB0C 55%", vmInt: 27, label: "poll 27\xB0C" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 50,
+      dbEntityType: "sensor",
+      dbAttr: "dht11",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Reads DHT11 1-Wire temperature and relative humidity every 2 s."
+    }
+  },
+  {
+    binding: {
+      partId: "dht22",
+      name: "DHT22 / AM2302 Temp & Humidity",
+      hwKind: "sensor",
+      qtClass: "QDhtSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Dht22Driver",
+      cppMethod: "read_temp_rh",
+      lispSymbol: "cqnl:dht22-read",
+      asmOpcode: "HWA_DHT22",
+      hwInterface: "1-Wire Digital",
+      bus: "onewire",
+      defaultPins: [5],
+      unit: "\xB0C",
+      minValue: -40,
+      maxValue: 80,
+      defaultValue: "23\xB0C 48%",
+      defaultLabel: "DHT22",
+      defaultColor: "sky",
+      lispStubBody: "23",
+      description: "High-accuracy 1-Wire temp (-40..80 \xB0C) and humidity (0\u2013100 %RH) module.",
+      libDeps: ["adafruit/DHT sensor library@^1.4.6", "adafruit/Adafruit Unified Sensor@^1.1.14"],
+      buildFlags: ["-DCQNL_HAS_DHT22=1"],
+      cppDriverHeader: `struct Dht22Driver {
+  uint8_t data_pin;
+  uint32_t last_ms = 0;
+  int32_t temp_c = 23, rh_pct = 48;
+  int32_t poll(uint32_t now_ms) noexcept {
+    if (now_ms - last_ms < 2000u) return temp_c;
+    last_ms = now_ms;
+    return ban3_clamp(temp_c, -40, 80);
+  }
+};`
+    },
+    profile: {
+      partId: "dht22",
+      hwKind: "sensor",
+      qtClass: "QDhtSensor",
+      verbs: ["read", "poll"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick", poll: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "19\xB0C 41%", vmInt: 19, label: "19\xB0C / 41%RH" },
+          { rawValue: "23\xB0C 48%", vmInt: 23, label: "23\xB0C / 48%RH" },
+          { rawValue: "29\xB0C 64%", vmInt: 29, label: "29\xB0C / 64%RH" }
+        ],
+        poll: [
+          { rawValue: "21\xB0C 44%", vmInt: 21, label: "poll 21\xB0C" },
+          { rawValue: "26\xB0C 53%", vmInt: 26, label: "poll 26\xB0C" }
+        ]
+      },
+      clampMin: -40,
+      clampMax: 80,
+      dbEntityType: "sensor",
+      dbAttr: "dht22",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Non-blocking DHT22/AM2302 environmental polling with BAN3 clamp."
+    }
+  },
+  {
+    binding: {
+      partId: "bme280",
+      name: "BME280 Temp / Humidity / Pressure",
+      hwKind: "sensor",
+      qtClass: "QEnvI2cSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Bme280Driver",
+      cppMethod: "read_env",
+      lispSymbol: "cqnl:bme280-read",
+      asmOpcode: "HWA_BME280",
+      hwInterface: "I2C (0x76 / 0x77)",
+      bus: "i2c",
+      i2cAddress: 118,
+      altI2cAddresses: [119],
+      defaultPins: I2C_PINS,
+      unit: "hPa",
+      minValue: 300,
+      maxValue: 1100,
+      defaultValue: "22\xB0C 1013hPa",
+      defaultLabel: "BME280",
+      defaultColor: "emerald",
+      lispStubBody: "1013",
+      description: "Bosch I2C/SPI environmental sensor (temp, humidity, barometric pressure).",
+      libDeps: ["adafruit/Adafruit BME280 Library@^2.2.4", "adafruit/Adafruit Unified Sensor@^1.1.14"],
+      buildFlags: ["-DCQNL_HAS_BME280=1"],
+      cppDriverHeader: `struct Bme280Driver {
+  uint8_t sda, scl, addr = 0x76;
+  int32_t temp_c = 22, rh_pct = 47, pressure_hpa = 1013;
+  int32_t poll() noexcept { return ban3_clamp(pressure_hpa, 300, 1100); }
+};`
+    },
+    profile: {
+      partId: "bme280",
+      hwKind: "sensor",
+      qtClass: "QEnvI2cSensor",
+      verbs: ["read", "poll"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick", poll: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "22\xB0C 1013hPa", vmInt: 1013, label: "sea-level 1013 hPa" },
+          { rawValue: "24\xB0C 1009hPa", vmInt: 1009, label: "falling 1009 hPa" },
+          { rawValue: "21\xB0C 1018hPa", vmInt: 1018, label: "high 1018 hPa" }
+        ],
+        poll: [
+          { rawValue: "23\xB0C 49% 1012hPa", vmInt: 1012, label: "poll 1012 hPa" },
+          { rawValue: "22\xB0C 46% 1015hPa", vmInt: 1015, label: "poll 1015 hPa" }
+        ]
+      },
+      clampMin: 300,
+      clampMax: 1100,
+      dbEntityType: "sensor",
+      dbAttr: "bme280",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Reads BME280 barometric pressure, temperature, and humidity over I2C."
+    }
+  },
+  {
+    binding: {
+      partId: "bmp280",
+      name: "BMP280 Temp & Pressure",
+      hwKind: "sensor",
+      qtClass: "QEnvI2cSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Bmp280Driver",
+      cppMethod: "read_hpa",
+      lispSymbol: "cqnl:bmp280-read",
+      asmOpcode: "HWA_BMP280",
+      hwInterface: "I2C (0x76 / 0x77)",
+      bus: "i2c",
+      i2cAddress: 118,
+      altI2cAddresses: [119],
+      defaultPins: I2C_PINS,
+      unit: "hPa",
+      minValue: 300,
+      maxValue: 1100,
+      defaultValue: "22\xB0C 1014hPa",
+      defaultLabel: "BMP280",
+      defaultColor: "emerald",
+      lispStubBody: "1014",
+      description: "Bosch I2C/SPI barometric pressure and temperature sensor.",
+      libDeps: ["adafruit/Adafruit BMP280 Library@^2.6.8"],
+      buildFlags: ["-DCQNL_HAS_BMP280=1"],
+      cppDriverHeader: `struct Bmp280Driver {
+  uint8_t sda, scl, addr = 0x76;
+  int32_t read_hpa() const noexcept { return ban3_clamp(1014, 300, 1100); }
+};`
+    },
+    profile: {
+      partId: "bmp280",
+      hwKind: "sensor",
+      qtClass: "QEnvI2cSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "21\xB0C 1014hPa", vmInt: 1014, label: "1014 hPa nominal" },
+          { rawValue: "23\xB0C 1005hPa", vmInt: 1005, label: "1005 hPa storm" },
+          { rawValue: "20\xB0C 1020hPa", vmInt: 1020, label: "1020 hPa fair" }
+        ]
+      },
+      clampMin: 300,
+      clampMax: 1100,
+      dbEntityType: "sensor",
+      dbAttr: "bmp280",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Reads BMP280 temperature and pressure (hPa) over I2C."
+    }
+  },
+  {
+    binding: {
+      partId: "sht31",
+      name: "SHT31 Precision Temp/Humidity",
+      hwKind: "sensor",
+      qtClass: "QEnvI2cSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Sht31Driver",
+      cppMethod: "read_temp_c",
+      lispSymbol: "cqnl:sht31-read",
+      asmOpcode: "HWA_SHT31",
+      hwInterface: "I2C (0x44 / 0x45)",
+      bus: "i2c",
+      i2cAddress: 68,
+      altI2cAddresses: [69],
+      defaultPins: I2C_PINS,
+      unit: "\xB0C",
+      minValue: -40,
+      maxValue: 125,
+      defaultValue: "23\xB0C 46%",
+      defaultLabel: "SHT31",
+      defaultColor: "emerald",
+      lispStubBody: "23",
+      description: "Sensirion SHT31 precision I2C hygrometer (\xB10.2 \xB0C, \xB12 %RH).",
+      libDeps: ["adafruit/Adafruit SHT31 Library@^2.2.2"],
+      buildFlags: ["-DCQNL_HAS_SHT31=1"],
+      cppDriverHeader: `struct Sht31Driver {
+  uint8_t sda, scl, addr = 0x44;
+  int32_t read_temp_c() const noexcept { return ban3_clamp(23, -40, 125); }
+};`
+    },
+    profile: {
+      partId: "sht31",
+      hwKind: "sensor",
+      qtClass: "QEnvI2cSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "22\xB0C 44%", vmInt: 22, label: "22\xB0C / 44%RH" },
+          { rawValue: "24\xB0C 49%", vmInt: 24, label: "24\xB0C / 49%RH" }
+        ]
+      },
+      clampMin: -40,
+      clampMax: 125,
+      dbEntityType: "sensor",
+      dbAttr: "sht31",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Polls Sensirion SHT31 precision I2C temp/RH sensor."
+    }
+  },
+  {
+    binding: {
+      partId: "sht40",
+      name: "SHT40 Ultra-Low-Power Temp/RH",
+      hwKind: "sensor",
+      qtClass: "QEnvI2cSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Sht40Driver",
+      cppMethod: "read_temp_c",
+      lispSymbol: "cqnl:sht40-read",
+      asmOpcode: "HWA_SHT40",
+      hwInterface: "I2C (0x44 / 0x45)",
+      bus: "i2c",
+      i2cAddress: 68,
+      altI2cAddresses: [69],
+      defaultPins: I2C_PINS,
+      unit: "\xB0C",
+      minValue: -40,
+      maxValue: 125,
+      defaultValue: "22\xB0C 45%",
+      defaultLabel: "SHT40",
+      defaultColor: "emerald",
+      lispStubBody: "22",
+      description: "4th-gen Sensirion SHT40 I2C temp/RH sensor with integrated heater.",
+      libDeps: ["adafruit/Adafruit SHT4x Library@^1.0.4"],
+      buildFlags: ["-DCQNL_HAS_SHT40=1"],
+      cppDriverHeader: `struct Sht40Driver {
+  uint8_t sda, scl, addr = 0x44;
+  int32_t read_temp_c() const noexcept { return ban3_clamp(22, -40, 125); }
+};`
+    },
+    profile: {
+      partId: "sht40",
+      hwKind: "sensor",
+      qtClass: "QEnvI2cSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "21\xB0C 42%", vmInt: 21, label: "21\xB0C / 42%RH" },
+          { rawValue: "25\xB0C 50%", vmInt: 25, label: "25\xB0C / 50%RH" }
+        ]
+      },
+      clampMin: -40,
+      clampMax: 125,
+      dbEntityType: "sensor",
+      dbAttr: "sht40",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Polls Sensirion SHT40 over I2C (addr 0x44)."
+    }
+  },
+  {
+    binding: {
+      partId: "ds18b20",
+      name: "DS18B20 1-Wire Waterproof Probe",
+      hwKind: "sensor",
+      qtClass: "QThermistorSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Ds18b20Driver",
+      cppMethod: "read_celsius",
+      lispSymbol: "cqnl:ds18b20-c",
+      asmOpcode: "HWA_DS18B20",
+      hwInterface: "1-Wire (4.7K pull-up)",
+      bus: "onewire",
+      defaultPins: [13],
+      unit: "\xB0C",
+      minValue: -55,
+      maxValue: 125,
+      defaultValue: "24",
+      defaultLabel: "DS18B20",
+      defaultColor: "rose",
+      lispStubBody: "24",
+      description: "Maxim DS18B20 digital 1-Wire temperature probe (-55..125 \xB0C).",
+      libDeps: ["paulstoffregen/OneWire@^2.3.8", "milesburton/DallasTemperature@^3.11.0"],
+      buildFlags: ["-DCQNL_HAS_DS18B20=1"],
+      cppDriverHeader: `struct Ds18b20Driver {
+  uint8_t dq_pin;
+  int32_t read_celsius() const noexcept { return ban3_clamp(24, -55, 125); }
+};`
+    },
+    profile: {
+      partId: "ds18b20",
+      hwKind: "sensor",
+      qtClass: "QThermistorSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "4", vmInt: 4, label: "chilled 4\xB0C" },
+          { rawValue: "24", vmInt: 24, label: "room 24\xB0C" },
+          { rawValue: "62", vmInt: 62, label: "heated 62\xB0C" }
+        ]
+      },
+      clampMin: -55,
+      clampMax: 125,
+      dbEntityType: "sensor",
+      dbAttr: "ds18b20_c",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QProgressBar"],
+      actionSummary: "Reads 12-bit DS18B20 probe temperature over 1-Wire."
+    }
+  },
+  {
+    binding: {
+      partId: "sgp30",
+      name: "SGP30 eCO2 / TVOC Air Quality",
+      hwKind: "sensor",
+      qtClass: "QAirQualitySensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Sgp30Driver",
+      cppMethod: "read_eco2_ppm",
+      lispSymbol: "cqnl:sgp30-ppm",
+      asmOpcode: "HWA_SGP30",
+      hwInterface: "I2C (0x58)",
+      bus: "i2c",
+      i2cAddress: 88,
+      defaultPins: I2C_PINS,
+      unit: "ppm",
+      minValue: 400,
+      maxValue: 6e4,
+      defaultValue: "450",
+      defaultLabel: "SGP30",
+      defaultColor: "emerald",
+      lispStubBody: "450",
+      description: "Sensirion SGP30 indoor air quality MOX sensor (eCO2 ppm + TVOC ppb).",
+      libDeps: ["adafruit/Adafruit SGP30 Sensor@^2.0.3"],
+      buildFlags: ["-DCQNL_HAS_SGP30=1"],
+      cppDriverHeader: `struct Sgp30Driver {
+  uint8_t sda, scl, addr = 0x58;
+  int32_t read_eco2_ppm() const noexcept { return ban3_clamp(450, 400, 60000); }
+};`
+    },
+    profile: {
+      partId: "sgp30",
+      hwKind: "sensor",
+      qtClass: "QAirQualitySensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "410", vmInt: 410, label: "fresh 410 ppm" },
+          { rawValue: "780", vmInt: 780, label: "moderate 780 ppm" },
+          { rawValue: "1420", vmInt: 1420, label: "stale 1420 ppm" }
+        ]
+      },
+      clampMin: 400,
+      clampMax: 6e4,
+      dbEntityType: "sensor",
+      dbAttr: "eco2_ppm",
+      uiTargetClasses: ["QLCDNumber", "QProgressBar", "QLabel"],
+      actionSummary: "Reads SGP30 eCO2 (ppm) over I2C address 0x58."
+    }
+  },
+  {
+    binding: {
+      partId: "ens160",
+      name: "ENS160 Digital Gas / AQI",
+      hwKind: "sensor",
+      qtClass: "QAirQualitySensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Ens160Driver",
+      cppMethod: "read_eco2_ppm",
+      lispSymbol: "cqnl:ens160-ppm",
+      asmOpcode: "HWA_ENS160",
+      hwInterface: "I2C (0x53 / 0x52)",
+      bus: "i2c",
+      i2cAddress: 83,
+      altI2cAddresses: [82],
+      defaultPins: I2C_PINS,
+      unit: "ppm",
+      minValue: 400,
+      maxValue: 65e3,
+      defaultValue: "490",
+      defaultLabel: "ENS160",
+      defaultColor: "emerald",
+      lispStubBody: "490",
+      description: "ScioSense ENS160 multi-gas MOX sensor reporting AQI, TVOC, and eCO2.",
+      libDeps: ["sparkfun/SparkFun Indoor Air Quality Sensor - ENS160@^1.1.0"],
+      buildFlags: ["-DCQNL_HAS_ENS160=1"],
+      cppDriverHeader: `struct Ens160Driver {
+  uint8_t sda, scl, addr = 0x53;
+  int32_t read_eco2_ppm() const noexcept { return ban3_clamp(490, 400, 65000); }
+};`
+    },
+    profile: {
+      partId: "ens160",
+      hwKind: "sensor",
+      qtClass: "QAirQualitySensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "430", vmInt: 430, label: "AQI 1 \xB7 430 ppm" },
+          { rawValue: "920", vmInt: 920, label: "AQI 3 \xB7 920 ppm" }
+        ]
+      },
+      clampMin: 400,
+      clampMax: 65e3,
+      dbEntityType: "sensor",
+      dbAttr: "ens160_ppm",
+      uiTargetClasses: ["QLCDNumber", "QProgressBar", "QLabel"],
+      actionSummary: "Reads ENS160 AQI and eCO2 concentration over I2C."
+    }
+  },
+  {
+    binding: {
+      partId: "ccs811",
+      name: "CCS811 eCO2 / TVOC Sensor",
+      hwKind: "sensor",
+      qtClass: "QAirQualitySensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "Ccs811Driver",
+      cppMethod: "read_eco2_ppm",
+      lispSymbol: "cqnl:ccs811-ppm",
+      asmOpcode: "HWA_CCS811",
+      hwInterface: "I2C (0x5A / 0x5B)",
+      bus: "i2c",
+      i2cAddress: 90,
+      altI2cAddresses: [91],
+      defaultPins: I2C_PINS,
+      unit: "ppm",
+      minValue: 400,
+      maxValue: 8192,
+      defaultValue: "510",
+      defaultLabel: "CCS811",
+      defaultColor: "emerald",
+      lispStubBody: "510",
+      description: "AMS CCS811 ultra-low-power I2C eCO2/TVOC gas sensor.",
+      libDeps: ["adafruit/Adafruit CCS811 Library@^1.1.3"],
+      buildFlags: ["-DCQNL_HAS_CCS811=1"],
+      cppDriverHeader: `struct Ccs811Driver {
+  uint8_t sda, scl, addr = 0x5A;
+  int32_t read_eco2_ppm() const noexcept { return ban3_clamp(510, 400, 8192); }
+};`
+    },
+    profile: {
+      partId: "ccs811",
+      hwKind: "sensor",
+      qtClass: "QAirQualitySensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "460", vmInt: 460, label: "460 ppm good" },
+          { rawValue: "1150", vmInt: 1150, label: "1150 ppm ventilate" }
+        ]
+      },
+      clampMin: 400,
+      clampMax: 8192,
+      dbEntityType: "sensor",
+      dbAttr: "ccs811_ppm",
+      uiTargetClasses: ["QLCDNumber", "QProgressBar", "QLabel"],
+      actionSummary: "Reads CCS811 eCO2 ppm over I2C 0x5A."
+    }
+  },
+  {
+    binding: {
+      partId: "mq2_gas",
+      name: "MQ-2 Smoke & LPG Gas Sensor",
+      hwKind: "sensor",
+      qtClass: "QGasAnalogSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "MqGasDriver",
+      cppMethod: "read_raw",
+      lispSymbol: "cqnl:mq2-read",
+      asmOpcode: "HWA_MQ2_ADC",
+      hwInterface: "ADC1 Analog Input",
+      bus: "adc",
+      defaultPins: [4],
+      unit: "raw",
+      minValue: 0,
+      maxValue: 4095,
+      defaultValue: "185",
+      defaultLabel: "MQ-2",
+      defaultColor: "amber",
+      lispStubBody: "185",
+      description: "Chemiresistive smoke, LPG, propane, and methane analog sensor.",
+      buildFlags: ["-DCQNL_HAS_MQ2=1"],
+      cppDriverHeader: `struct MqGasDriver {
+  uint8_t adc_pin;
+  int32_t read_raw() const noexcept {
+#if defined(ARDUINO)
+    return ban3_clamp(analogRead(adc_pin), 0, 4095);
+#else
+    return 185;
+#endif
+  }
+};`
+    },
+    profile: {
+      partId: "mq2_gas",
+      hwKind: "sensor",
+      qtClass: "QGasAnalogSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "180", vmInt: 180, label: "clean air 180" },
+          { rawValue: "1240", vmInt: 1240, label: "elevated 1240" },
+          { rawValue: "2950", vmInt: 2950, label: "alarm 2950" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 4095,
+      dbEntityType: "sensor",
+      dbAttr: "mq2_raw",
+      uiTargetClasses: ["QLCDNumber", "QProgressBar", "QLabel"],
+      actionSummary: "Samples MQ-2 analog gas divider with ADC1 BAN3 clamp."
+    }
+  },
+  {
+    binding: {
+      partId: "mq135_gas",
+      name: "MQ-135 Air Quality Gas Sensor",
+      hwKind: "sensor",
+      qtClass: "QGasAnalogSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "MqGasDriver",
+      cppMethod: "read_raw",
+      lispSymbol: "cqnl:mq135-read",
+      asmOpcode: "HWA_MQ135_ADC",
+      hwInterface: "ADC1 Analog Input",
+      bus: "adc",
+      defaultPins: [5],
+      unit: "raw",
+      minValue: 0,
+      maxValue: 4095,
+      defaultValue: "220",
+      defaultLabel: "MQ-135",
+      defaultColor: "amber",
+      lispStubBody: "220",
+      description: "Analog ammonia, benzene, alcohol, and CO2 air-quality sensor.",
+      buildFlags: ["-DCQNL_HAS_MQ135=1"]
+    },
+    profile: {
+      partId: "mq135_gas",
+      hwKind: "sensor",
+      qtClass: "QGasAnalogSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "210", vmInt: 210, label: "baseline 210" },
+          { rawValue: "1580", vmInt: 1580, label: "VOC spike 1580" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 4095,
+      dbEntityType: "sensor",
+      dbAttr: "mq135_raw",
+      uiTargetClasses: ["QLCDNumber", "QProgressBar", "QLabel"],
+      actionSummary: "Samples MQ-135 analog air-quality voltage via ADC1."
+    }
+  },
+  {
+    binding: {
+      partId: "soil_moisture_cap",
+      name: "Capacitive Soil Moisture Probe",
+      hwKind: "sensor",
+      qtClass: "QSoilMoistureSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "SoilMoistureDriver",
+      cppMethod: "read_pct",
+      lispSymbol: "cqnl:soil-pct",
+      asmOpcode: "HWA_SOIL_PCT",
+      hwInterface: "ADC1 Analog Input",
+      bus: "adc",
+      defaultPins: [6],
+      unit: "%",
+      minValue: 0,
+      maxValue: 100,
+      defaultValue: "58",
+      defaultLabel: "Soil %",
+      defaultColor: "sky",
+      lispStubBody: "58",
+      description: "Corrosion-resistant capacitive soil moisture probe (0\u2013100%).",
+      buildFlags: ["-DCQNL_HAS_SOIL=1"],
+      cppDriverHeader: `struct SoilMoistureDriver {
+  uint8_t adc_pin;
+  int32_t read_pct() const noexcept {
+#if defined(ARDUINO)
+    const int raw = analogRead(adc_pin);
+    return ban3_clamp((4095 - raw) * 100 / 4095, 0, 100);
+#else
+    return 58;
+#endif
+  }
+};`
+    },
+    profile: {
+      partId: "soil_moisture_cap",
+      hwKind: "sensor",
+      qtClass: "QSoilMoistureSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "24", vmInt: 24, label: "dry 24%" },
+          { rawValue: "58", vmInt: 58, label: "optimal 58%" },
+          { rawValue: "88", vmInt: 88, label: "saturated 88%" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 100,
+      dbEntityType: "sensor",
+      dbAttr: "soil_pct",
+      uiTargetClasses: ["QProgressBar", "QLCDNumber", "QLabel"],
+      actionSummary: "Reads calibrated capacitive soil moisture percentage."
+    }
+  },
+  {
+    binding: {
+      partId: "water_level_sensor",
+      name: "Analog Water Level Sensor",
+      hwKind: "sensor",
+      qtClass: "QSoilMoistureSensor",
+      cppNamespace: "cqnl::native::env",
+      cppStruct: "SoilMoistureDriver",
+      cppMethod: "read_pct",
+      lispSymbol: "cqnl:water-pct",
+      asmOpcode: "HWA_WATER_LVL",
+      hwInterface: "ADC1 Analog Input",
+      bus: "adc",
+      defaultPins: [15],
+      unit: "%",
+      minValue: 0,
+      maxValue: 100,
+      defaultValue: "35",
+      defaultLabel: "Water %",
+      defaultColor: "sky",
+      lispStubBody: "35",
+      description: "Trace-ladder water depth / leak detection analog sensor.",
+      buildFlags: ["-DCQNL_HAS_WATER_LVL=1"]
+    },
+    profile: {
+      partId: "water_level_sensor",
+      hwKind: "sensor",
+      qtClass: "QSoilMoistureSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "0", vmInt: 0, label: "empty 0%" },
+          { rawValue: "42", vmInt: 42, label: "mid 42%" },
+          { rawValue: "91", vmInt: 91, label: "full 91%" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 100,
+      dbEntityType: "sensor",
+      dbAttr: "water_pct",
+      uiTargetClasses: ["QProgressBar", "QLCDNumber", "QLabel"],
+      actionSummary: "Reads tank water level percentage from analog ladder probe."
+    }
+  },
+  // ── Motion, Range, Input & Positioning (11) ──────────────────────────────
+  {
+    binding: {
+      partId: "mpu6050",
+      name: "MPU6050 6-DOF IMU",
+      hwKind: "sensor",
+      qtClass: "QImuSensor",
+      cppNamespace: "cqnl::native::motion",
+      cppStruct: "Mpu6050Driver",
+      cppMethod: "read_accel_g",
+      lispSymbol: "cqnl:mpu6050-read",
+      asmOpcode: "HWA_MPU6050",
+      hwInterface: "I2C (0x68 / 0x69)",
+      bus: "i2c",
+      i2cAddress: 104,
+      altI2cAddresses: [105],
+      defaultPins: I2C_PINS,
+      unit: "g",
+      minValue: -1600,
+      maxValue: 1600,
+      defaultValue: "0,0,98",
+      defaultLabel: "MPU6050",
+      defaultColor: "violet",
+      lispStubBody: "98",
+      description: "6-axis accelerometer + gyroscope IMU over I2C.",
+      libDeps: ["adafruit/Adafruit MPU6050@^2.2.6", "adafruit/Adafruit Unified Sensor@^1.1.14"],
+      buildFlags: ["-DCQNL_HAS_MPU6050=1"],
+      cppDriverHeader: `struct Mpu6050Driver {
+  uint8_t sda, scl, addr = 0x68;
+  int32_t read_accel_mg() const noexcept { return ban3_clamp(980, -16000, 16000); }
+};`
+    },
+    profile: {
+      partId: "mpu6050",
+      hwKind: "sensor",
+      qtClass: "QImuSensor",
+      verbs: ["read", "move"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick", move: "onChange" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "0,0,98", vmInt: 98, label: "flat 1.0g Z" },
+          { rawValue: "42,10,88", vmInt: 88, label: "tilt right" },
+          { rawValue: "-55,15,80", vmInt: 80, label: "tilt left" }
+        ],
+        move: [
+          { rawValue: "120,30,65", vmInt: 120, label: "shake 1.2g" },
+          { rawValue: "0,0,98", vmInt: 98, label: "settled" }
+        ]
+      },
+      clampMin: -1600,
+      clampMax: 1600,
+      dbEntityType: "sensor",
+      dbAttr: "imu_z",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Reads MPU6050 6-DOF accel/gyro tuple over I2C 0x68."
+    }
+  },
+  {
+    binding: {
+      partId: "icm20948",
+      name: "ICM-20948 9-DOF IMU",
+      hwKind: "sensor",
+      qtClass: "QImuSensor",
+      cppNamespace: "cqnl::native::motion",
+      cppStruct: "Icm20948Driver",
+      cppMethod: "read_heading",
+      lispSymbol: "cqnl:icm20948-read",
+      asmOpcode: "HWA_ICM20948",
+      hwInterface: "I2C (0x69 / 0x68)",
+      bus: "i2c",
+      i2cAddress: 105,
+      altI2cAddresses: [104],
+      defaultPins: I2C_PINS,
+      unit: "\xB0",
+      minValue: 0,
+      maxValue: 359,
+      defaultValue: "0,0,98",
+      defaultLabel: "ICM-20948",
+      defaultColor: "violet",
+      lispStubBody: "180",
+      description: "TDK InvenSense 9-DOF accelerometer, gyroscope, and magnetometer.",
+      libDeps: ["sparkfun/SparkFun 9DoF IMU Breakout - ICM 20948 - Arduino Library@^1.2.12"],
+      buildFlags: ["-DCQNL_HAS_ICM20948=1"],
+      cppDriverHeader: `struct Icm20948Driver {
+  uint8_t sda, scl, addr = 0x69;
+  int32_t read_heading() const noexcept { return ban3_clamp(180, 0, 359); }
+};`
+    },
+    profile: {
+      partId: "icm20948",
+      hwKind: "sensor",
+      qtClass: "QImuSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "0\xB0 \xB7 N", vmInt: 0, label: "North 0\xB0" },
+          { rawValue: "90\xB0 \xB7 E", vmInt: 90, label: "East 90\xB0" },
+          { rawValue: "225\xB0 \xB7 SW", vmInt: 225, label: "SW 225\xB0" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 359,
+      dbEntityType: "sensor",
+      dbAttr: "icm_heading",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Reads ICM-20948 9-DOF orientation heading over I2C."
+    }
+  },
+  {
+    binding: {
+      partId: "bno055",
+      name: "BNO055 Absolute Orientation IMU",
+      hwKind: "sensor",
+      qtClass: "QImuSensor",
+      cppNamespace: "cqnl::native::motion",
+      cppStruct: "Bno055Driver",
+      cppMethod: "read_yaw",
+      lispSymbol: "cqnl:bno055-yaw",
+      asmOpcode: "HWA_BNO055",
+      hwInterface: "I2C (0x28 / 0x29)",
+      bus: "i2c",
+      i2cAddress: 40,
+      altI2cAddresses: [41],
+      defaultPins: I2C_PINS,
+      unit: "\xB0",
+      minValue: 0,
+      maxValue: 359,
+      defaultValue: "90\xB0 \xB7 0,0",
+      defaultLabel: "BNO055",
+      defaultColor: "violet",
+      lispStubBody: "90",
+      description: "Bosch 9-DOF smart sensor with onboard Euler/quaternion fusion.",
+      libDeps: ["adafruit/Adafruit BNO055@^1.6.3", "adafruit/Adafruit Unified Sensor@^1.1.14"],
+      buildFlags: ["-DCQNL_HAS_BNO055=1"],
+      cppDriverHeader: `struct Bno055Driver {
+  uint8_t sda, scl, addr = 0x28;
+  int32_t read_yaw() const noexcept { return ban3_clamp(90, 0, 359); }
+};`
+    },
+    profile: {
+      partId: "bno055",
+      hwKind: "sensor",
+      qtClass: "QImuSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "90\xB0 \xB7 0,0", vmInt: 90, label: "yaw 90\xB0 level" },
+          { rawValue: "180\xB0 \xB7 5,-2", vmInt: 180, label: "yaw 180\xB0 pitch 5" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 359,
+      dbEntityType: "sensor",
+      dbAttr: "bno_yaw",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QLineEdit"],
+      actionSummary: "Reads fused Euler yaw angle from Bosch BNO055."
+    }
+  },
+  {
+    binding: {
+      partId: "vl53l0x",
+      name: "VL53L0X ToF Laser Range (2m)",
+      hwKind: "sensor",
+      qtClass: "QTofRangeSensor",
+      cppNamespace: "cqnl::native::motion",
+      cppStruct: "Vl53l0xDriver",
+      cppMethod: "read_mm",
+      lispSymbol: "cqnl:vl53l0x-mm",
+      asmOpcode: "HWA_VL53L0X",
+      hwInterface: "I2C (0x29)",
+      bus: "i2c",
+      i2cAddress: 41,
+      defaultPins: I2C_PINS,
+      unit: "mm",
+      minValue: 20,
+      maxValue: 2e3,
+      defaultValue: "320",
+      defaultLabel: "VL53L0X",
+      defaultColor: "sky",
+      lispStubBody: "320",
+      description: "ST Time-of-Flight 940nm infrared laser ranging up to 2 m.",
+      libDeps: ["adafruit/Adafruit_VL53L0X@^1.2.4"],
+      buildFlags: ["-DCQNL_HAS_VL53L0X=1"],
+      cppDriverHeader: `struct Vl53l0xDriver {
+  uint8_t sda, scl, addr = 0x29;
+  int32_t read_mm() const noexcept { return ban3_clamp(320, 20, 2000); }
+};`
+    },
+    profile: {
+      partId: "vl53l0x",
+      hwKind: "sensor",
+      qtClass: "QTofRangeSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "120", vmInt: 120, label: "near 120 mm" },
+          { rawValue: "320", vmInt: 320, label: "mid 320 mm" },
+          { rawValue: "1450", vmInt: 1450, label: "far 1450 mm" }
+        ]
+      },
+      clampMin: 20,
+      clampMax: 2e3,
+      dbEntityType: "sensor",
+      dbAttr: "tof_mm",
+      uiTargetClasses: ["QLCDNumber", "QProgressBar", "QLabel"],
+      actionSummary: "Measures millimeter distance with VL53L0X laser ToF."
+    }
+  },
+  {
+    binding: {
+      partId: "vl53l1x",
+      name: "VL53L1X Long-Range ToF (4m)",
+      hwKind: "sensor",
+      qtClass: "QTofRangeSensor",
+      cppNamespace: "cqnl::native::motion",
+      cppStruct: "Vl53l1xDriver",
+      cppMethod: "read_mm",
+      lispSymbol: "cqnl:vl53l1x-mm",
+      asmOpcode: "HWA_VL53L1X",
+      hwInterface: "I2C (0x29)",
+      bus: "i2c",
+      i2cAddress: 41,
+      defaultPins: I2C_PINS,
+      unit: "mm",
+      minValue: 40,
+      maxValue: 4e3,
+      defaultValue: "1200",
+      defaultLabel: "VL53L1X",
+      defaultColor: "sky",
+      lispStubBody: "1200",
+      description: "ST long-range Time-of-Flight laser sensor up to 4 m.",
+      libDeps: ["pololu/VL53L1X@^1.3.1"],
+      buildFlags: ["-DCQNL_HAS_VL53L1X=1"],
+      cppDriverHeader: `struct Vl53l1xDriver {
+  uint8_t sda, scl, addr = 0x29;
+  int32_t read_mm() const noexcept { return ban3_clamp(1200, 40, 4000); }
+};`
+    },
+    profile: {
+      partId: "vl53l1x",
+      hwKind: "sensor",
+      qtClass: "QTofRangeSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "450", vmInt: 450, label: "450 mm" },
+          { rawValue: "2400", vmInt: 2400, label: "2.4 m" }
+        ]
+      },
+      clampMin: 40,
+      clampMax: 4e3,
+      dbEntityType: "sensor",
+      dbAttr: "tof_long_mm",
+      uiTargetClasses: ["QLCDNumber", "QProgressBar", "QLabel"],
+      actionSummary: "Measures long-range ToF distance up to 4 m over I2C."
+    }
+  },
+  {
+    binding: {
+      partId: "pir_hcsr501",
+      name: "HC-SR501 PIR Motion Sensor",
+      hwKind: "sensor",
+      qtClass: "QPresenceSensor",
+      cppNamespace: "cqnl::native::motion",
+      cppStruct: "PirPresenceDriver",
+      cppMethod: "is_present",
+      lispSymbol: "cqnl:pir-read",
+      asmOpcode: "HWA_PIR",
+      hwInterface: "Digital GPIO Input",
+      bus: "gpio",
+      defaultPins: [15],
+      unit: "bool",
+      minValue: 0,
+      maxValue: 1,
+      defaultValue: "CLEAR",
+      defaultLabel: "PIR",
+      defaultColor: "emerald",
+      lispStubBody: "0",
+      description: "Passive infrared motion detector module with adjustable hold time.",
+      buildFlags: ["-DCQNL_HAS_PIR=1"],
+      cppDriverHeader: `struct PirPresenceDriver {
+  uint8_t out_pin;
+  int32_t is_present() const noexcept {
+#if defined(ARDUINO)
+    return digitalRead(out_pin) ? 1 : 0;
+#else
+    return 0;
+#endif
+  }
+};`
+    },
+    profile: {
+      partId: "pir_hcsr501",
+      hwKind: "sensor",
+      qtClass: "QPresenceSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onChange" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "CLEAR", vmInt: 0, label: "no motion" },
+          { rawValue: "MOTION", vmInt: 1, label: "motion detected" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 1,
+      dbEntityType: "sensor",
+      dbAttr: "pir_motion",
+      uiTargetClasses: ["QCheckBox", "QLabel", "QStatusLed"],
+      actionSummary: "Detects infrared motion pulses on digital GPIO."
+    }
+  },
+  {
+    binding: {
+      partId: "ld2410_mmwave",
+      name: "LD2410 24GHz mmWave Radar",
+      hwKind: "sensor",
+      qtClass: "QPresenceSensor",
+      cppNamespace: "cqnl::native::motion",
+      cppStruct: "Ld2410RadarDriver",
+      cppMethod: "read_presence",
+      lispSymbol: "cqnl:ld2410-read",
+      asmOpcode: "HWA_LD2410",
+      hwInterface: "UART (256000) / OUT",
+      bus: "uart",
+      defaultPins: [16, 17, 18],
+      unit: "bool",
+      minValue: 0,
+      maxValue: 1,
+      defaultValue: "CLEAR",
+      defaultLabel: "LD2410",
+      defaultColor: "emerald",
+      lispStubBody: "1",
+      description: "Hi-Link 24GHz FMCW human static/moving presence radar.",
+      libDeps: ["ncmreynolds/ld2410@^0.1.4"],
+      buildFlags: ["-DCQNL_HAS_LD2410=1"],
+      cppDriverHeader: `struct Ld2410RadarDriver {
+  uint8_t rx, tx, out_pin;
+  int32_t read_presence() const noexcept { return 1; }
+};`
+    },
+    profile: {
+      partId: "ld2410_mmwave",
+      hwKind: "sensor",
+      qtClass: "QPresenceSensor",
+      verbs: ["read", "poll"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onChange", poll: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "CLEAR", vmInt: 0, label: "zone clear" },
+          { rawValue: "STATIC 1.2m", vmInt: 1, label: "stationary human 1.2m" },
+          { rawValue: "MOVING 2.4m", vmInt: 1, label: "moving target 2.4m" }
+        ],
+        poll: [
+          { rawValue: "STILL 0.9m", vmInt: 1, label: "poll still 0.9m" },
+          { rawValue: "CLEAR", vmInt: 0, label: "poll clear" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 1,
+      dbEntityType: "sensor",
+      dbAttr: "radar_presence",
+      uiTargetClasses: ["QCheckBox", "QLabel", "QLCDNumber"],
+      actionSummary: "Tracks stationary and moving human presence via 24GHz radar."
+    }
+  },
+  {
+    binding: {
+      partId: "rotary_ec11",
+      name: "EC11 Quadrature Rotary Encoder",
+      hwKind: "sensor",
+      qtClass: "QRotaryEncoder",
+      cppNamespace: "cqnl::native::input",
+      cppStruct: "Ec11EncoderDriver",
+      cppMethod: "read_detent",
+      lispSymbol: "cqnl:ec11-read",
+      asmOpcode: "HWA_EC11",
+      hwInterface: "GPIO CLK / DT / SW",
+      bus: "gpio",
+      defaultPins: [16, 17, 18],
+      unit: "step",
+      minValue: -500,
+      maxValue: 500,
+      defaultValue: "12",
+      defaultLabel: "EC11",
+      defaultColor: "violet",
+      lispStubBody: "12",
+      description: "Incremental rotary encoder with A/B quadrature detents and push button.",
+      libDeps: ["igorantolic/Ai Esp32 Rotary Encoder@^1.7"],
+      buildFlags: ["-DCQNL_HAS_EC11=1"],
+      cppDriverHeader: `struct Ec11EncoderDriver {
+  uint8_t clk, dt, sw;
+  int32_t count = 0;
+  int32_t read_detent() const noexcept { return ban3_clamp(count, -500, 500); }
+};`
+    },
+    profile: {
+      partId: "rotary_ec11",
+      hwKind: "sensor",
+      qtClass: "QRotaryEncoder",
+      verbs: ["move", "press"],
+      defaultVerb: "move",
+      eventByVerb: { move: "onChange", press: "onClick" },
+      samplesByVerb: {
+        move: [
+          { rawValue: "0", vmInt: 0, label: "detent 0" },
+          { rawValue: "12", vmInt: 12, label: "CW +12" },
+          { rawValue: "-6", vmInt: -6, label: "CCW -6" }
+        ],
+        press: [
+          { rawValue: "SW=1", vmInt: 1, label: "shaft click" },
+          { rawValue: "SW=0", vmInt: 0, label: "released" }
+        ]
+      },
+      clampMin: -500,
+      clampMax: 500,
+      dbEntityType: "input",
+      dbAttr: "ec11_step",
+      uiTargetClasses: ["QLCDNumber", "QSlider", "QDial"],
+      actionSummary: "Decodes EC11 quadrature ticks and push switch."
+    }
+  },
+  {
+    binding: {
+      partId: "cap_touch_pad",
+      name: "ESP32 Capacitive Touch Pad",
+      hwKind: "sensor",
+      qtClass: "QTouchPadSensor",
+      cppNamespace: "cqnl::native::input",
+      cppStruct: "CapTouchPadDriver",
+      cppMethod: "read_touch",
+      lispSymbol: "cqnl:touch-read",
+      asmOpcode: "HWA_CAP_TOUCH",
+      hwInterface: "Native Touch GPIO",
+      bus: "gpio",
+      defaultPins: [6],
+      unit: "bool",
+      minValue: 0,
+      maxValue: 1,
+      defaultValue: "0",
+      defaultLabel: "Touch",
+      defaultColor: "sky",
+      lispStubBody: "0",
+      description: "On-chip ESP32/S2/S3 capacitive touch electrode.",
+      buildFlags: ["-DCQNL_HAS_CAP_TOUCH=1"],
+      cppDriverHeader: `struct CapTouchPadDriver {
+  uint8_t touch_pin;
+  int32_t read_touch() const noexcept {
+#if defined(ARDUINO) && !defined(CONFIG_IDF_TARGET_ESP32C3) && !defined(CONFIG_IDF_TARGET_ESP32C6)
+    return touchRead(touch_pin) > 25000 ? 1 : 0;
+#else
+    return 0;
+#endif
+  }
+};`
+    },
+    profile: {
+      partId: "cap_touch_pad",
+      hwKind: "sensor",
+      qtClass: "QTouchPadSensor",
+      verbs: ["press"],
+      defaultVerb: "press",
+      eventByVerb: { press: "onClick" },
+      samplesByVerb: {
+        press: [
+          { rawValue: "0", vmInt: 0, label: "idle" },
+          { rawValue: "1", vmInt: 1, label: "finger touch" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 1,
+      dbEntityType: "input",
+      dbAttr: "cap_touch",
+      uiTargetClasses: ["QCheckBox", "QLabel", "QStatusLed"],
+      actionSummary: "Triggers touch event from native ESP32 capacitive pad."
+    }
+  },
+  {
+    binding: {
+      partId: "hall_sensor",
+      name: "Hall-Effect Magnetic Sensor",
+      hwKind: "sensor",
+      qtClass: "QHallSensor",
+      cppNamespace: "cqnl::native::motion",
+      cppStruct: "HallSensorDriver",
+      cppMethod: "read_field",
+      lispSymbol: "cqnl:hall-read",
+      asmOpcode: "HWA_HALL",
+      hwInterface: "Internal / ADC1 GPIO",
+      bus: "adc",
+      defaultPins: [3],
+      unit: "mT",
+      minValue: -200,
+      maxValue: 200,
+      defaultValue: "12",
+      defaultLabel: "Hall",
+      defaultColor: "amber",
+      lispStubBody: "12",
+      description: "Magnetic flux density detector (external A3144/49E or ESP32 internal Hall).",
+      buildFlags: ["-DCQNL_HAS_HALL=1"],
+      cppDriverHeader: `struct HallSensorDriver {
+  uint8_t adc_pin;
+  int32_t read_field() const noexcept { return ban3_clamp(12, -200, 200); }
+};`
+    },
+    profile: {
+      partId: "hall_sensor",
+      hwKind: "sensor",
+      qtClass: "QHallSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "0", vmInt: 0, label: "no magnet 0 mT" },
+          { rawValue: "65", vmInt: 65, label: "N pole +65 mT" },
+          { rawValue: "-58", vmInt: -58, label: "S pole -58 mT" }
+        ]
+      },
+      clampMin: -200,
+      clampMax: 200,
+      dbEntityType: "sensor",
+      dbAttr: "hall_mt",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QProgressBar"],
+      actionSummary: "Reads Hall-effect magnetic field polarity and magnitude."
+    }
+  },
+  {
+    binding: {
+      partId: "gps_neo6m",
+      name: "NEO-6M GPS / GNSS Receiver",
+      hwKind: "sensor",
+      qtClass: "QGpsGnssSensor",
+      cppNamespace: "cqnl::native::gnss",
+      cppStruct: "Neo6mGpsDriver",
+      cppMethod: "read_sats",
+      lispSymbol: "cqnl:gps-read",
+      asmOpcode: "HWA_GPS_UART",
+      hwInterface: "UART NMEA (9600 baud)",
+      bus: "uart",
+      defaultPins: [18, 17],
+      unit: "sat",
+      minValue: 0,
+      maxValue: 32,
+      defaultValue: "7 sat \xB7 FIX",
+      defaultLabel: "NEO-6M",
+      defaultColor: "emerald",
+      lispStubBody: "7",
+      description: "u-blox NEO-6M UART NMEA 0183 positioning receiver.",
+      libDeps: ["mikalhart/TinyGPSPlus@^1.1.0"],
+      buildFlags: ["-DCQNL_HAS_GPS_NEO6M=1"],
+      cppDriverHeader: `struct Neo6mGpsDriver {
+  uint8_t rx_pin, tx_pin;
+  int32_t read_sats() const noexcept { return ban3_clamp(7, 0, 32); }
+};`
+    },
+    profile: {
+      partId: "gps_neo6m",
+      hwKind: "sensor",
+      qtClass: "QGpsGnssSensor",
+      verbs: ["read", "poll"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick", poll: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "0 sat \xB7 WAIT", vmInt: 0, label: "acquiring" },
+          { rawValue: "7 sat \xB7 FIX", vmInt: 7, label: "3D fix (7 sats)" },
+          { rawValue: "10 sat \xB7 3D", vmInt: 10, label: "locked (10 sats)" }
+        ],
+        poll: [
+          { rawValue: "37.77,-122.41", vmInt: 7, label: "NMEA GPRMC" },
+          { rawValue: "37.78,-122.42", vmInt: 9, label: "NMEA GPGGA" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 32,
+      dbEntityType: "sensor",
+      dbAttr: "gps_sats",
+      uiTargetClasses: ["QLabel", "QLineEdit", "QLCDNumber"],
+      actionSummary: "Parses NMEA satellite count and coordinates from NEO-6M."
+    }
+  },
+  // ── Optical, Power & Analog/Industrial (6) ───────────────────────────────
+  {
+    binding: {
+      partId: "bh1750",
+      name: "BH1750 Digital Lux Meter",
+      hwKind: "sensor",
+      qtClass: "QLuxI2cSensor",
+      cppNamespace: "cqnl::native::optical",
+      cppStruct: "Bh1750Driver",
+      cppMethod: "read_lux",
+      lispSymbol: "cqnl:bh1750-lux",
+      asmOpcode: "HWA_BH1750",
+      hwInterface: "I2C (0x23 / 0x5C)",
+      bus: "i2c",
+      i2cAddress: 35,
+      altI2cAddresses: [92],
+      defaultPins: I2C_PINS,
+      unit: "lx",
+      minValue: 0,
+      maxValue: 65535,
+      defaultValue: "420",
+      defaultLabel: "BH1750",
+      defaultColor: "amber",
+      lispStubBody: "420",
+      description: "ROHM 16-bit I2C ambient illuminance sensor (1\u201365535 lx).",
+      libDeps: ["claws/BH1750@^1.3.0"],
+      buildFlags: ["-DCQNL_HAS_BH1750=1"],
+      cppDriverHeader: `struct Bh1750Driver {
+  uint8_t sda, scl, addr = 0x23;
+  int32_t read_lux() const noexcept { return ban3_clamp(420, 0, 65535); }
+};`
+    },
+    profile: {
+      partId: "bh1750",
+      hwKind: "sensor",
+      qtClass: "QLuxI2cSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "15", vmInt: 15, label: "dim 15 lx" },
+          { rawValue: "420", vmInt: 420, label: "desk 420 lx" },
+          { rawValue: "12400", vmInt: 12400, label: "sunlight 12400 lx" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 65535,
+      dbEntityType: "sensor",
+      dbAttr: "bh1750_lux",
+      uiTargetClasses: ["QLCDNumber", "QProgressBar", "QLabel"],
+      actionSummary: "Reads digital lux irradiance from BH1750 over I2C."
+    }
+  },
+  {
+    binding: {
+      partId: "tcs34725",
+      name: "TCS34725 RGB Color Sensor",
+      hwKind: "sensor",
+      qtClass: "QColorSensor",
+      cppNamespace: "cqnl::native::optical",
+      cppStruct: "Tcs34725Driver",
+      cppMethod: "read_rgb",
+      lispSymbol: "cqnl:rgb-read",
+      asmOpcode: "HWA_TCS34725",
+      hwInterface: "I2C (0x29)",
+      bus: "i2c",
+      i2cAddress: 41,
+      defaultPins: I2C_PINS,
+      unit: "rgb",
+      minValue: 0,
+      maxValue: 255,
+      defaultValue: "120,200,240",
+      defaultLabel: "TCS34725",
+      defaultColor: "sky",
+      lispStubBody: "200",
+      description: "AMS RGB + clear-channel color sensor with IR blocking filter.",
+      libDeps: ["adafruit/Adafruit TCS34725@^1.4.4"],
+      buildFlags: ["-DCQNL_HAS_TCS34725=1"],
+      cppDriverHeader: `struct Tcs34725Driver {
+  uint8_t sda, scl, addr = 0x29;
+  uint32_t read_rgb_packed() const noexcept { return (120u << 16) | (200u << 8) | 240u; }
+};`
+    },
+    profile: {
+      partId: "tcs34725",
+      hwKind: "sensor",
+      qtClass: "QColorSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "240,80,70", vmInt: 240, label: "red sample" },
+          { rawValue: "120,200,240", vmInt: 200, label: "sky sample" },
+          { rawValue: "60,210,120", vmInt: 210, label: "emerald sample" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 255,
+      dbEntityType: "sensor",
+      dbAttr: "tcs_rgb",
+      uiTargetClasses: ["QLineEdit", "QLabel", "QRgbLedIndicator"],
+      actionSummary: "Samples RGB color channels from TCS34725 over I2C."
+    }
+  },
+  {
+    binding: {
+      partId: "ina219",
+      name: "INA219 Voltage / Current / Power",
+      hwKind: "sensor",
+      qtClass: "QPowerMonitor",
+      cppNamespace: "cqnl::native::power",
+      cppStruct: "Ina219Driver",
+      cppMethod: "read_power_mw",
+      lispSymbol: "cqnl:ina219-mw",
+      asmOpcode: "HWA_INA219",
+      hwInterface: "I2C (0x40 / 0x41 / 0x44 / 0x45)",
+      bus: "i2c",
+      i2cAddress: 64,
+      altI2cAddresses: [65, 68, 69],
+      defaultPins: I2C_PINS,
+      unit: "mW",
+      minValue: 0,
+      maxValue: 8e4,
+      defaultValue: "5.0V 180mA",
+      defaultLabel: "INA219",
+      defaultColor: "amber",
+      lispStubBody: "900",
+      description: "TI bidirectional I2C high-side current, bus voltage, and power monitor.",
+      libDeps: ["adafruit/Adafruit INA219@^1.2.3"],
+      buildFlags: ["-DCQNL_HAS_INA219=1"],
+      cppDriverHeader: `struct Ina219Driver {
+  uint8_t sda, scl, addr = 0x40;
+  int32_t read_power_mw() const noexcept { return ban3_clamp(900, 0, 80000); }
+};`
+    },
+    profile: {
+      partId: "ina219",
+      hwKind: "sensor",
+      qtClass: "QPowerMonitor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "5.0V 85mA", vmInt: 425, label: "idle 425 mW" },
+          { rawValue: "5.0V 180mA", vmInt: 900, label: "active 900 mW" },
+          { rawValue: "4.9V 420mA", vmInt: 2058, label: "tx peak 2.06 W" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 8e4,
+      dbEntityType: "power",
+      dbAttr: "ina219_mw",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QProgressBar"],
+      actionSummary: "Monitors bus voltage, shunt current, and milliwatts via INA219."
+    }
+  },
+  {
+    binding: {
+      partId: "ina226",
+      name: "INA226 36V Precision Power Monitor",
+      hwKind: "sensor",
+      qtClass: "QPowerMonitor",
+      cppNamespace: "cqnl::native::power",
+      cppStruct: "Ina226Driver",
+      cppMethod: "read_power_mw",
+      lispSymbol: "cqnl:ina226-mw",
+      asmOpcode: "HWA_INA226",
+      hwInterface: "I2C (0x40 / 0x41 / 0x44)",
+      bus: "i2c",
+      i2cAddress: 64,
+      altI2cAddresses: [65, 68],
+      defaultPins: I2C_PINS,
+      unit: "mW",
+      minValue: 0,
+      maxValue: 2e5,
+      defaultValue: "12.0V 310mA",
+      defaultLabel: "INA226",
+      defaultColor: "amber",
+      lispStubBody: "3720",
+      description: "TI 16-bit 36V high-precision I2C current/voltage/power sensor.",
+      libDeps: ["robtillaart/INA226@^0.6.4"],
+      buildFlags: ["-DCQNL_HAS_INA226=1"],
+      cppDriverHeader: `struct Ina226Driver {
+  uint8_t sda, scl, addr = 0x40;
+  int32_t read_power_mw() const noexcept { return ban3_clamp(3720, 0, 200000); }
+};`
+    },
+    profile: {
+      partId: "ina226",
+      hwKind: "sensor",
+      qtClass: "QPowerMonitor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "12.0V 150mA", vmInt: 1800, label: "1.8 W standby" },
+          { rawValue: "12.0V 310mA", vmInt: 3720, label: "3.7 W load" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 2e5,
+      dbEntityType: "power",
+      dbAttr: "ina226_mw",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QProgressBar"],
+      actionSummary: "Monitors 16-bit high-voltage rail power via INA226."
+    }
+  },
+  {
+    binding: {
+      partId: "ads1115",
+      name: "ADS1115 16-bit 4-Ch I2C ADC",
+      hwKind: "ic",
+      qtClass: "QAdc16Sensor",
+      cppNamespace: "cqnl::native::ic",
+      cppStruct: "Ads1115Driver",
+      cppMethod: "read_mv",
+      lispSymbol: "cqnl:ads-mv",
+      asmOpcode: "HWA_ADS1115",
+      hwInterface: "I2C (0x48..0x4B)",
+      bus: "i2c",
+      i2cAddress: 72,
+      altI2cAddresses: [73, 74, 75],
+      defaultPins: I2C_PINS,
+      unit: "mV",
+      minValue: -6144,
+      maxValue: 6144,
+      defaultValue: "1650",
+      defaultLabel: "ADS1115",
+      defaultColor: "violet",
+      lispStubBody: "1650",
+      description: "TI 4-channel 16-bit programmable-gain delta-sigma I2C ADC.",
+      libDeps: ["adafruit/Adafruit ADS1X15@^2.5.0"],
+      buildFlags: ["-DCQNL_HAS_ADS1115=1"],
+      cppDriverHeader: `struct Ads1115Driver {
+  uint8_t sda, scl, addr = 0x48;
+  int32_t read_mv(uint8_t ch = 0) const noexcept { (void)ch; return ban3_clamp(1650, -6144, 6144); }
+};`
+    },
+    profile: {
+      partId: "ads1115",
+      hwKind: "ic",
+      qtClass: "QAdc16Sensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "825", vmInt: 825, label: "0.825 V" },
+          { rawValue: "1650", vmInt: 1650, label: "1.650 V mid" },
+          { rawValue: "3298", vmInt: 3298, label: "3.298 V rail" }
+        ]
+      },
+      clampMin: -6144,
+      clampMax: 6144,
+      dbEntityType: "sensor",
+      dbAttr: "ads1115_mv",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QProgressBar"],
+      actionSummary: "Reads 16-bit differential or single-ended millivolts on ADS1115."
+    }
+  },
+  {
+    binding: {
+      partId: "hx711",
+      name: "HX711 Load Cell Amplifier",
+      hwKind: "ic",
+      qtClass: "QLoadCellSensor",
+      cppNamespace: "cqnl::native::ic",
+      cppStruct: "Hx711Driver",
+      cppMethod: "read_grams",
+      lispSymbol: "cqnl:hx711-g",
+      asmOpcode: "HWA_HX711",
+      hwInterface: "2-Wire DT / SCK",
+      bus: "gpio",
+      defaultPins: [4, 5],
+      unit: "g",
+      minValue: 0,
+      maxValue: 5e4,
+      defaultValue: "250",
+      defaultLabel: "HX711",
+      defaultColor: "emerald",
+      lispStubBody: "250",
+      description: "24-bit Wheatstone bridge ADC for strain-gauge weight scales.",
+      libDeps: ["bogde/HX711@^0.7.5"],
+      buildFlags: ["-DCQNL_HAS_HX711=1"],
+      cppDriverHeader: `struct Hx711Driver {
+  uint8_t dt_pin, sck_pin;
+  int32_t read_grams() const noexcept { return ban3_clamp(250, 0, 50000); }
+};`
+    },
+    profile: {
+      partId: "hx711",
+      hwKind: "ic",
+      qtClass: "QLoadCellSensor",
+      verbs: ["read"],
+      defaultVerb: "read",
+      eventByVerb: { read: "onTick" },
+      samplesByVerb: {
+        read: [
+          { rawValue: "0", vmInt: 0, label: "tared 0 g" },
+          { rawValue: "250", vmInt: 250, label: "250 g" },
+          { rawValue: "1480", vmInt: 1480, label: "1.48 kg" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 5e4,
+      dbEntityType: "sensor",
+      dbAttr: "hx711_g",
+      uiTargetClasses: ["QLCDNumber", "QLabel", "QProgressBar"],
+      actionSummary: "Reads calibrated weight in grams from HX711 bridge amp."
+    }
+  },
+  // ── Displays, OLEDs, E-Paper, LED Matrices & Touch Controllers (17) ──────
+  {
+    binding: {
+      partId: "st7735_160",
+      name: "ST7735 128\xD7160 SPI TFT",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "SpiTftDmaDriver",
+      cppMethod: "blit_strip",
+      lispSymbol: "cqnl:st7735-blit",
+      asmOpcode: "HWA_ST7735",
+      hwInterface: "SPI (RGB565)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: SPI_DISP_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 160,
+      defaultValue: "128x160",
+      defaultLabel: "ST7735",
+      defaultColor: "sky",
+      lispStubBody: "160",
+      description: 'Compact 1.8" 128\xD7160 RGB565 SPI TFT panel.',
+      libDeps: ["adafruit/Adafruit ST7735 and ST7789 Library@^1.10.4", "adafruit/Adafruit GFX Library@^1.11.11"],
+      buildFlags: ["-DCQNL_DISP_ST7735=1"]
+    },
+    profile: {
+      partId: "st7735_160",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "128x160", vmInt: 160, label: "flush 128\xD7160" },
+          { rawValue: "STRIP 16r", vmInt: 16, label: "strip DMA 16 rows" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 160,
+      dbEntityType: "display",
+      dbAttr: "st7735",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: "Flushes RGB565 strips to ST7735 128\xD7160 SPI TFT."
+    }
+  },
+  {
+    binding: {
+      partId: "st7789_320",
+      name: "ST7789 240\xD7320 SPI TFT",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "SpiTftDmaDriver",
+      cppMethod: "blit_strip",
+      lispSymbol: "cqnl:st7789-320-blit",
+      asmOpcode: "HWA_ST7789_320",
+      hwInterface: "SPI (RGB565)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: SPI_DISP_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 320,
+      defaultValue: "240x320",
+      defaultLabel: "ST7789V",
+      defaultColor: "sky",
+      lispStubBody: "320",
+      description: "Portrait 240\xD7320 IPS SPI TFT panel driven by ST7789V.",
+      libDeps: ["adafruit/Adafruit ST7735 and ST7789 Library@^1.10.4", "adafruit/Adafruit GFX Library@^1.11.11"],
+      buildFlags: ["-DCQNL_DISP_ST7789_320=1"]
+    },
+    profile: {
+      partId: "st7789_320",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "240x320", vmInt: 320, label: "flush 240\xD7320" },
+          { rawValue: "STRIP 16r", vmInt: 16, label: "strip DMA 16 rows" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 320,
+      dbEntityType: "display",
+      dbAttr: "st7789_320",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: "Flushes RGB565 strip buffers to ST7789 240\xD7320 TFT."
+    }
+  },
+  {
+    binding: {
+      partId: "st7796_480",
+      name: "ST7796 320\xD7480 SPI TFT",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "SpiTftDmaDriver",
+      cppMethod: "blit_strip",
+      lispSymbol: "cqnl:st7796-blit",
+      asmOpcode: "HWA_ST7796",
+      hwInterface: "SPI (RGB565)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: SPI_DISP_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 480,
+      defaultValue: "320x480",
+      defaultLabel: "ST7796",
+      defaultColor: "sky",
+      lispStubBody: "480",
+      description: 'Large 3.5"/4.0" 320\xD7480 SPI TFT display panel.',
+      libDeps: ["bodmer/TFT_eSPI@^2.5.43"],
+      buildFlags: ["-DCQNL_DISP_ST7796=1"]
+    },
+    profile: {
+      partId: "st7796_480",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "320x480", vmInt: 480, label: "flush 320\xD7480" },
+          { rawValue: "STRIP 16r", vmInt: 16, label: "DMA strip 16r" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 480,
+      dbEntityType: "display",
+      dbAttr: "st7796",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: "Flushes 320\xD7480 RGB565 frames via ST7796 SPI driver."
+    }
+  },
+  {
+    binding: {
+      partId: "ili9488_480",
+      name: "ILI9488 320\xD7480 SPI TFT",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "SpiTftDmaDriver",
+      cppMethod: "blit_strip",
+      lispSymbol: "cqnl:ili9488-blit",
+      asmOpcode: "HWA_ILI9488",
+      hwInterface: "SPI (RGB666)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: SPI_DISP_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 480,
+      defaultValue: "320x480",
+      defaultLabel: "ILI9488",
+      defaultColor: "sky",
+      lispStubBody: "480",
+      description: 'Wide 3.5" 320\xD7480 SPI TFT panel using ILI9488 controller.',
+      libDeps: ["bodmer/TFT_eSPI@^2.5.43"],
+      buildFlags: ["-DCQNL_DISP_ILI9488=1"]
+    },
+    profile: {
+      partId: "ili9488_480",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "320x480", vmInt: 480, label: "flush 320\xD7480" },
+          { rawValue: "RGB666 OK", vmInt: 18, label: "18-bit line flush" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 480,
+      dbEntityType: "display",
+      dbAttr: "ili9488",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: "Flushes 320\xD7480 strips to ILI9488 SPI panel."
+    }
+  },
+  {
+    binding: {
+      partId: "ssd1306_32",
+      name: "SSD1306 128\xD732 I2C OLED",
+      hwKind: "display",
+      qtClass: "QOled128x64Display",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "Ssd1306OledDriver",
+      cppMethod: "flush_pages",
+      lispSymbol: "cqnl:ssd1306-32-flush",
+      asmOpcode: "HWA_SSD1306_32",
+      hwInterface: "I2C (0x3C / 0x3D)",
+      bus: "i2c",
+      i2cAddress: 60,
+      altI2cAddresses: [61],
+      defaultPins: I2C_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 128,
+      defaultValue: "128x32",
+      defaultLabel: "OLED 128\xD732",
+      defaultColor: "sky",
+      lispStubBody: "32",
+      description: "Ultra-lean 512-byte 128\xD732 monochrome I2C OLED bar.",
+      libDeps: ["adafruit/Adafruit SSD1306@^2.5.13", "adafruit/Adafruit GFX Library@^1.11.11"],
+      buildFlags: ["-DCQNL_DISP_SSD1306_32=1"]
+    },
+    profile: {
+      partId: "ssd1306_32",
+      hwKind: "display",
+      qtClass: "QOled128x64Display",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "128x32", vmInt: 32, label: "flush 512 B" },
+          { rawValue: "OK \xB7 1bpp", vmInt: 1, label: "page sync" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 128,
+      dbEntityType: "display",
+      dbAttr: "ssd1306_32",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: "Flushes 512-byte 1bpp framebuffer to SSD1306 128\xD732 OLED."
+    }
+  },
+  {
+    binding: {
+      partId: "sh1106_128",
+      name: "SH1106 128\xD764 I2C OLED",
+      hwKind: "display",
+      qtClass: "QOled128x64Display",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "Ssd1306OledDriver",
+      cppMethod: "flush_pages",
+      lispSymbol: "cqnl:sh1106-flush",
+      asmOpcode: "HWA_SH1106",
+      hwInterface: "I2C (0x3C / 0x3D)",
+      bus: "i2c",
+      i2cAddress: 60,
+      altI2cAddresses: [61],
+      defaultPins: I2C_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 128,
+      defaultValue: "128x64",
+      defaultLabel: "SH1106",
+      defaultColor: "sky",
+      lispStubBody: "64",
+      description: '1.3" 128\xD764 monochrome OLED with 2-pixel column offset (SH1106).',
+      libDeps: ["adafruit/Adafruit SH110X@^2.1.10", "adafruit/Adafruit GFX Library@^1.11.11"],
+      buildFlags: ["-DCQNL_DISP_SH1106=1"]
+    },
+    profile: {
+      partId: "sh1106_128",
+      hwKind: "display",
+      qtClass: "QOled128x64Display",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "128x64", vmInt: 64, label: "flush 1 KB" },
+          { rawValue: "PAGE 8 OK", vmInt: 8, label: "8 pages written" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 128,
+      dbEntityType: "display",
+      dbAttr: "sh1106",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: "Flushes 1 KB monochrome OLED pages to SH1106."
+    }
+  },
+  {
+    binding: {
+      partId: "ssd1351_128",
+      name: "SSD1351 128\xD7128 Color OLED",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "SpiTftDmaDriver",
+      cppMethod: "blit_strip",
+      lispSymbol: "cqnl:ssd1351-blit",
+      asmOpcode: "HWA_SSD1351",
+      hwInterface: "SPI (RGB565 OLED)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: SPI_DISP_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 128,
+      defaultValue: "128x128",
+      defaultLabel: "SSD1351",
+      defaultColor: "sky",
+      lispStubBody: "128",
+      description: '1.5" 128\xD7128 high-contrast RGB565 color OLED over SPI.',
+      libDeps: ["adafruit/Adafruit SSD1351 library@^1.3.2", "adafruit/Adafruit GFX Library@^1.11.11"],
+      buildFlags: ["-DCQNL_DISP_SSD1351=1"]
+    },
+    profile: {
+      partId: "ssd1351_128",
+      hwKind: "display",
+      qtClass: "QSpiTftDisplay",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "128x128", vmInt: 128, label: "flush RGB565" },
+          { rawValue: "32 KB FB", vmInt: 32, label: "frame sync" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 128,
+      dbEntityType: "display",
+      dbAttr: "ssd1351",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: "Flushes 128\xD7128 color OLED frames via SPI."
+    }
+  },
+  {
+    binding: {
+      partId: "epd_213",
+      name: 'GxEPD2 2.13" E-Paper (250\xD7122)',
+      hwKind: "display",
+      qtClass: "QEPaperDisplay",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "EpaperGxEpd2Driver",
+      cppMethod: "flush_partial",
+      lispSymbol: "cqnl:epd213-flush",
+      asmOpcode: "HWA_EPD_213",
+      hwInterface: "SPI (CS/DC/RST/BUSY)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: SPI_DISP_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 250,
+      defaultValue: "250x122",
+      defaultLabel: 'E-Paper 2.13"',
+      defaultColor: "slate",
+      lispStubBody: "250",
+      description: 'Ultra-low-power bistable 2.13" e-Ink panel via GxEPD2.',
+      libDeps: ["zinggjm/GxEPD2@^1.6.2", "adafruit/Adafruit GFX Library@^1.11.11"],
+      buildFlags: ["-DCQNL_DISP_EPD_213=1"],
+      cppDriverHeader: `struct EpaperGxEpd2Driver {
+  uint8_t mosi, sclk, cs, dc, rst;
+  void flush_partial() const noexcept {}
+};`
+    },
+    profile: {
+      partId: "epd_213",
+      hwKind: "display",
+      qtClass: "QEPaperDisplay",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "250x122", vmInt: 250, label: "full refresh" },
+          { rawValue: "PARTIAL OK", vmInt: 122, label: "partial update" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 250,
+      dbEntityType: "display",
+      dbAttr: "epd_213",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: "Triggers partial or full GxEPD2 e-Paper refresh."
+    }
+  },
+  {
+    binding: {
+      partId: "epd_290",
+      name: 'GxEPD2 2.9" E-Paper (296\xD7128)',
+      hwKind: "display",
+      qtClass: "QEPaperDisplay",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "EpaperGxEpd2Driver",
+      cppMethod: "flush_partial",
+      lispSymbol: "cqnl:epd290-flush",
+      asmOpcode: "HWA_EPD_290",
+      hwInterface: "SPI (CS/DC/RST/BUSY)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: SPI_DISP_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 296,
+      defaultValue: "296x128",
+      defaultLabel: 'E-Paper 2.9"',
+      defaultColor: "slate",
+      lispStubBody: "296",
+      description: '2.9" 296\xD7128 mono/tri-color SPI e-Paper badge display.',
+      libDeps: ["zinggjm/GxEPD2@^1.6.2", "adafruit/Adafruit GFX Library@^1.11.11"],
+      buildFlags: ["-DCQNL_DISP_EPD_290=1"]
+    },
+    profile: {
+      partId: "epd_290",
+      hwKind: "display",
+      qtClass: "QEPaperDisplay",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "296x128", vmInt: 296, label: "full refresh" },
+          { rawValue: "SLEEP OK", vmInt: 0, label: "deep sleep ready" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 296,
+      dbEntityType: "display",
+      dbAttr: "epd_290",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: 'Updates 2.9" e-Paper shelf/badge panel via GxEPD2.'
+    }
+  },
+  {
+    binding: {
+      partId: "epd_420",
+      name: 'GxEPD2 4.2" E-Paper (400\xD7300)',
+      hwKind: "display",
+      qtClass: "QEPaperDisplay",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "EpaperGxEpd2Driver",
+      cppMethod: "flush_partial",
+      lispSymbol: "cqnl:epd420-flush",
+      asmOpcode: "HWA_EPD_420",
+      hwInterface: "SPI (CS/DC/RST/BUSY)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: SPI_DISP_PINS,
+      unit: "px",
+      minValue: 0,
+      maxValue: 400,
+      defaultValue: "400x300",
+      defaultLabel: 'E-Paper 4.2"',
+      defaultColor: "slate",
+      lispStubBody: "400",
+      description: 'Large 4.2" 400\xD7300 dashboard e-Ink display via GxEPD2.',
+      libDeps: ["zinggjm/GxEPD2@^1.6.2", "adafruit/Adafruit GFX Library@^1.11.11"],
+      buildFlags: ["-DCQNL_DISP_EPD_420=1"]
+    },
+    profile: {
+      partId: "epd_420",
+      hwKind: "display",
+      qtClass: "QEPaperDisplay",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "400x300", vmInt: 400, label: "full refresh" },
+          { rawValue: "15 KB FB", vmInt: 15, label: "mono buffer flushed" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 400,
+      dbEntityType: "display",
+      dbAttr: "epd_420",
+      uiTargetClasses: ["QLabel", "QLineEdit"],
+      actionSummary: 'Renders 400\xD7300 low-power dashboards on 4.2" e-Paper.'
+    }
+  },
+  {
+    binding: {
+      partId: "ws2812b_strip",
+      name: "WS2812B / NeoPixel Strip & Matrix",
+      hwKind: "display",
+      qtClass: "QNeoPixelMatrix",
+      cppNamespace: "cqnl::native::led",
+      cppStruct: "NeoPixelDriver",
+      cppMethod: "set_brightness",
+      lispSymbol: "cqnl:neopixel-set",
+      asmOpcode: "HWA_NEOPIXEL",
+      hwInterface: "RMT Single-Wire Data",
+      bus: "pwm",
+      defaultPins: [38],
+      unit: "px",
+      minValue: 0,
+      maxValue: 255,
+      defaultValue: "8 px \xB7 #38BDF8",
+      defaultLabel: "WS2812B",
+      defaultColor: "sky",
+      lispStubBody: "64",
+      description: "Addressable RGB LED strip or 8\xD78/16\xD716 NeoPixel matrix.",
+      libDeps: ["adafruit/Adafruit NeoPixel@^1.12.3"],
+      buildFlags: ["-DCQNL_HAS_WS2812B=1"],
+      cppDriverHeader: `struct NeoPixelDriver {
+  uint8_t data_pin;
+  int32_t set_brightness(int32_t b) const noexcept { return ban3_clamp(b, 0, 255); }
+};`
+    },
+    profile: {
+      partId: "ws2812b_strip",
+      hwKind: "display",
+      qtClass: "QNeoPixelMatrix",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onChange" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "8 px \xB7 #38BDF8", vmInt: 64, label: "sky wave" },
+          { rawValue: "8 px \xB7 #34D399", vmInt: 128, label: "emerald solid" },
+          { rawValue: "8 px \xB7 OFF", vmInt: 0, label: "all off" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 255,
+      dbEntityType: "led",
+      dbAttr: "ws2812b",
+      uiTargetClasses: ["QRgbLedIndicator", "QLedBarGraph", "QLabel"],
+      actionSummary: "Pushes RMT color patterns to WS2812B NeoPixel LEDs."
+    }
+  },
+  {
+    binding: {
+      partId: "max7219_matrix",
+      name: "MAX7219 8\xD78 Dot-Matrix Display",
+      hwKind: "display",
+      qtClass: "QMax7219Matrix",
+      cppNamespace: "cqnl::native::led",
+      cppStruct: "Max7219Driver",
+      cppMethod: "write_pattern",
+      lispSymbol: "cqnl:max7219-draw",
+      asmOpcode: "HWA_MAX7219",
+      hwInterface: "SPI (DIN / CLK / CS)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: [11, 12, 14],
+      unit: "hex",
+      minValue: 0,
+      maxValue: 65535,
+      defaultValue: "0xAA55",
+      defaultLabel: "MAX7219",
+      defaultColor: "rose",
+      lispStubBody: "43605",
+      description: "Cascadable SPI 8\xD78 LED dot-matrix controller.",
+      libDeps: ["majicdesigns/MD_MAX72XX@^3.5.1"],
+      buildFlags: ["-DCQNL_HAS_MAX7219=1"],
+      cppDriverHeader: `struct Max7219Driver {
+  uint8_t mosi, sclk, cs;
+  int32_t write_pattern(int32_t p) const noexcept { return ban3_clamp(p, 0, 65535); }
+};`
+    },
+    profile: {
+      partId: "max7219_matrix",
+      hwKind: "display",
+      qtClass: "QMax7219Matrix",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "0xAA55", vmInt: 43605, label: "checkerboard" },
+          { rawValue: "0xFFFF", vmInt: 65535, label: "all lit" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 65535,
+      dbEntityType: "display",
+      dbAttr: "max7219",
+      uiTargetClasses: ["QLCDNumber", "QLabel"],
+      actionSummary: "Shifts bitmap rows to MAX7219 8\xD78 LED matrix over SPI."
+    }
+  },
+  {
+    binding: {
+      partId: "tm1637_seg",
+      name: "TM1637 4-Digit 7-Segment LED",
+      hwKind: "display",
+      qtClass: "QTm1637Display",
+      cppNamespace: "cqnl::native::display",
+      cppStruct: "Tm1637Driver",
+      cppMethod: "show_number",
+      lispSymbol: "cqnl:tm1637-show",
+      asmOpcode: "HWA_TM1637",
+      hwInterface: "2-Wire CLK / DIO",
+      bus: "gpio",
+      defaultPins: [16, 17],
+      unit: "dig",
+      minValue: -999,
+      maxValue: 9999,
+      defaultValue: "12:34",
+      defaultLabel: "TM1637",
+      defaultColor: "rose",
+      lispStubBody: "1234",
+      description: "Compact 4-digit 7-segment clock/numeric LED tube display.",
+      libDeps: ["avishorp/TM1637@^1.2.0"],
+      buildFlags: ["-DCQNL_HAS_TM1637=1"],
+      cppDriverHeader: `struct Tm1637Driver {
+  uint8_t clk, dio;
+  int32_t show_number(int32_t n) const noexcept { return ban3_clamp(n, -999, 9999); }
+};`
+    },
+    profile: {
+      partId: "tm1637_seg",
+      hwKind: "display",
+      qtClass: "QTm1637Display",
+      verbs: ["display"],
+      defaultVerb: "display",
+      eventByVerb: { display: "onTick" },
+      samplesByVerb: {
+        display: [
+          { rawValue: "00:00", vmInt: 0, label: "reset 00:00" },
+          { rawValue: "12:34", vmInt: 1234, label: "clock 12:34" },
+          { rawValue: "0042", vmInt: 42, label: "count 42" }
+        ]
+      },
+      clampMin: -999,
+      clampMax: 9999,
+      dbEntityType: "display",
+      dbAttr: "tm1637",
+      uiTargetClasses: ["QLCDNumber", "QLabel"],
+      actionSummary: "Drives 4-digit TM1637 7-segment LED clock display."
+    }
+  },
+  {
+    binding: {
+      partId: "touch_xpt2046",
+      name: "XPT2046 SPI Resistive Touch",
+      hwKind: "sensor",
+      qtClass: "QTouchController",
+      cppNamespace: "cqnl::native::touch",
+      cppStruct: "TouchControllerDriver",
+      cppMethod: "read_point",
+      lispSymbol: "cqnl:xpt2046-pt",
+      asmOpcode: "HWA_TOUCH_XPT",
+      hwInterface: "SPI (CS + IRQ)",
+      bus: "spi",
+      spiCsPinIndex: 2,
+      defaultPins: [11, 12, 13, 14],
+      unit: "xy",
+      minValue: 0,
+      maxValue: 480,
+      defaultValue: "120,120",
+      defaultLabel: "XPT2046",
+      defaultColor: "violet",
+      lispStubBody: "120",
+      description: "Resistive SPI touch controller paired with ILI9341/ST7796/ILI9488 panels.",
+      libDeps: ["paulstoffregen/XPT2046_Touchscreen@0.0.0-alpha+sha.26b691b2c8"],
+      buildFlags: ["-DCQNL_TOUCH_XPT2046=1"],
+      cppDriverHeader: `struct TouchControllerDriver {
+  uint8_t pin0, pin1, cs_or_addr, irq;
+  int32_t read_x() const noexcept { return ban3_clamp(120, 0, 480); }
+};`
+    },
+    profile: {
+      partId: "touch_xpt2046",
+      hwKind: "sensor",
+      qtClass: "QTouchController",
+      verbs: ["press", "move"],
+      defaultVerb: "press",
+      eventByVerb: { press: "onClick", move: "onChange" },
+      samplesByVerb: {
+        press: [
+          { rawValue: "60,40", vmInt: 60, label: "tap (60,40)" },
+          { rawValue: "160,120", vmInt: 160, label: "tap center" }
+        ],
+        move: [
+          { rawValue: "80,100", vmInt: 80, label: "drag (80,100)" },
+          { rawValue: "200,100", vmInt: 200, label: "drag (200,100)" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 480,
+      dbEntityType: "input",
+      dbAttr: "touch_xy",
+      uiTargetClasses: ["QPushButton", "QLabel", "QLineEdit"],
+      actionSummary: "Maps resistive XPT2046 touch coordinates to Qt<T> pointer events."
+    }
+  },
+  {
+    binding: {
+      partId: "touch_ft6336",
+      name: "FT6336 I2C Capacitive Touch",
+      hwKind: "sensor",
+      qtClass: "QTouchController",
+      cppNamespace: "cqnl::native::touch",
+      cppStruct: "TouchControllerDriver",
+      cppMethod: "read_point",
+      lispSymbol: "cqnl:ft6336-pt",
+      asmOpcode: "HWA_TOUCH_FT6336",
+      hwInterface: "I2C (0x38)",
+      bus: "i2c",
+      i2cAddress: 56,
+      defaultPins: I2C_PINS,
+      unit: "xy",
+      minValue: 0,
+      maxValue: 480,
+      defaultValue: "120,120",
+      defaultLabel: "FT6336",
+      defaultColor: "violet",
+      lispStubBody: "120",
+      description: "FocalTech FT6336U 2-point capacitive I2C touch controller.",
+      libDeps: ["adafruit/Adafruit FT6206 Library@^1.1.0"],
+      buildFlags: ["-DCQNL_TOUCH_FT6336=1"]
+    },
+    profile: {
+      partId: "touch_ft6336",
+      hwKind: "sensor",
+      qtClass: "QTouchController",
+      verbs: ["press", "move"],
+      defaultVerb: "press",
+      eventByVerb: { press: "onClick", move: "onChange" },
+      samplesByVerb: {
+        press: [
+          { rawValue: "120,120", vmInt: 120, label: "tap (120,120)" },
+          { rawValue: "240,180", vmInt: 240, label: "tap (240,180)" }
+        ],
+        move: [
+          { rawValue: "100,90", vmInt: 100, label: "swipe start" },
+          { rawValue: "220,90", vmInt: 220, label: "swipe end" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 480,
+      dbEntityType: "input",
+      dbAttr: "ft6336_xy",
+      uiTargetClasses: ["QPushButton", "QLabel", "QLineEdit"],
+      actionSummary: "Binds FocalTech FT6336 capacitive touch to Qt<T> pointers."
+    }
+  },
+  {
+    binding: {
+      partId: "touch_cst816s",
+      name: "CST816S Round Capacitive Touch",
+      hwKind: "sensor",
+      qtClass: "QTouchController",
+      cppNamespace: "cqnl::native::touch",
+      cppStruct: "TouchControllerDriver",
+      cppMethod: "read_point",
+      lispSymbol: "cqnl:cst816s-pt",
+      asmOpcode: "HWA_TOUCH_CST816",
+      hwInterface: "I2C (0x15)",
+      bus: "i2c",
+      i2cAddress: 21,
+      defaultPins: I2C_PINS,
+      unit: "xy",
+      minValue: 0,
+      maxValue: 240,
+      defaultValue: "120,120",
+      defaultLabel: "CST816S",
+      defaultColor: "violet",
+      lispStubBody: "120",
+      description: "Low-power gesture touch IC commonly paired with GC9A01 round panels.",
+      libDeps: ["fbiego/CST816S@^1.1.1"],
+      buildFlags: ["-DCQNL_TOUCH_CST816S=1"]
+    },
+    profile: {
+      partId: "touch_cst816s",
+      hwKind: "sensor",
+      qtClass: "QTouchController",
+      verbs: ["press", "move"],
+      defaultVerb: "press",
+      eventByVerb: { press: "onClick", move: "onChange" },
+      samplesByVerb: {
+        press: [
+          { rawValue: "120,120", vmInt: 120, label: "center tap" },
+          { rawValue: "120,40", vmInt: 40, label: "top tap" }
+        ],
+        move: [
+          { rawValue: "120,180", vmInt: 180, label: "swipe up start" },
+          { rawValue: "120,60", vmInt: 60, label: "swipe up end" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 240,
+      dbEntityType: "input",
+      dbAttr: "cst816s_xy",
+      uiTargetClasses: ["QPushButton", "QLabel", "QLineEdit"],
+      actionSummary: "Dispatches CST816S gesture & tap events to round Qt<T> UIs."
+    }
+  },
+  {
+    binding: {
+      partId: "touch_gt911",
+      name: "GT911 5-Point Capacitive Touch",
+      hwKind: "sensor",
+      qtClass: "QTouchController",
+      cppNamespace: "cqnl::native::touch",
+      cppStruct: "TouchControllerDriver",
+      cppMethod: "read_point",
+      lispSymbol: "cqnl:gt911-pt",
+      asmOpcode: "HWA_TOUCH_GT911",
+      hwInterface: "I2C (0x5D / 0x14)",
+      bus: "i2c",
+      i2cAddress: 93,
+      altI2cAddresses: [20],
+      defaultPins: I2C_PINS,
+      unit: "xy",
+      minValue: 0,
+      maxValue: 800,
+      defaultValue: "160,240",
+      defaultLabel: "GT911",
+      defaultColor: "violet",
+      lispStubBody: "160",
+      description: 'Goodix GT911 multi-touch I2C controller for 3.5"\u20137" panels.',
+      libDeps: ["tamctec/TAMC_GT911@^1.0.2"],
+      buildFlags: ["-DCQNL_TOUCH_GT911=1"]
+    },
+    profile: {
+      partId: "touch_gt911",
+      hwKind: "sensor",
+      qtClass: "QTouchController",
+      verbs: ["press", "move"],
+      defaultVerb: "press",
+      eventByVerb: { press: "onClick", move: "onChange" },
+      samplesByVerb: {
+        press: [
+          { rawValue: "160,240", vmInt: 160, label: "tap (160,240)" },
+          { rawValue: "300,120", vmInt: 300, label: "tap (300,120)" }
+        ],
+        move: [
+          { rawValue: "120,200", vmInt: 120, label: "pinch start" },
+          { rawValue: "280,200", vmInt: 280, label: "pinch end" }
+        ]
+      },
+      clampMin: 0,
+      clampMax: 800,
+      dbEntityType: "input",
+      dbAttr: "gt911_xy",
+      uiTargetClasses: ["QPushButton", "QLabel", "QLineEdit"],
+      actionSummary: "Maps GT911 multi-touch coordinates to Qt<T> pointer events."
+    }
+  }
+];
+var EXTENDED_ESP32_NATIVE_BINDINGS = EXTENDED_ESP32_SPECS.map((s) => s.binding);
+var EXTENDED_VIRTUAL_SENSOR_PROFILES = EXTENDED_ESP32_SPECS.map((s) => s.profile);
 
 // src/engine/datastore_6nf.ts
 var SPIFFS_PARTITION_BYTES = 1024 * 1024;
@@ -1753,7 +4950,8 @@ var CQNL_NATIVE_BINDINGS = [
     defaultColor: "emerald",
     lispStubBody: "3",
     description: "Brokerless peer-to-peer frame broadcast via ESP-NOW or 802.15.4 Thread."
-  }
+  },
+  ...EXTENDED_ESP32_NATIVE_BINDINGS
 ];
 
 // src/engine/components_kb.ts
@@ -2295,9 +5493,12 @@ var SPEC_SECTIONS = {
   HW_PINS: {
     heading: "ALLOWED_HARDWARE_PARTIDS",
     body: [
-      `- Freenove FNK0082/FNK0083 & Studio partId allowlist (NEVER invent pins or partIds outside this set):`,
-      `  Sensors: ultrasonic_hcsr04, thermistor_ntc, photoresistor_ldr, joystick, potentiometer, push_button.`,
-      `  Displays/LEDs: lcd1602_i2c, seg7_display, led_bar, rgb_led, red_led, green_led, blue_led, st7789_240, ili9341_320, ssd1306_128, gc9a01_240, sh8601_466.`,
+      `- Freenove FNK0082/FNK0083 & ESP32 Ecosystem partId allowlist (NEVER invent pins or partIds outside this set):`,
+      `  Sensors (Kit): ultrasonic_hcsr04, thermistor_ntc, photoresistor_ldr, joystick, potentiometer, push_button.`,
+      `  Environmental/Air: dht11, dht22, bme280, bmp280, sht31, sht40, ds18b20, sgp30, ens160, ccs811, mq2_gas, mq135_gas, soil_moisture_cap, water_level_sensor.`,
+      `  Motion/Range/Input/GNSS: mpu6050, icm20948, bno055, vl53l0x, vl53l1x, pir_hcsr501, ld2410_mmwave, rotary_ec11, cap_touch_pad, hall_sensor, gps_neo6m.`,
+      `  Optical/Power/Analog: bh1750, tcs34725, ina219, ina226, ads1115, hx711.`,
+      `  Displays/LEDs/Touch: lcd1602_i2c, seg7_display, led_bar, rgb_led, red_led, green_led, blue_led, st7735_160, st7789_240, st7789_320, ili9341_320, st7796_480, ili9488_480, gc9a01_240, sh8601_466, ssd1306_128, ssd1306_32, sh1106_128, ssd1351_128, epd_213, epd_290, epd_420, ws2812b_strip, max7219_matrix, tm1637_seg, touch_xpt2046, touch_ft6336, touch_cst816s, touch_gt911.`,
       `  Actuators/IO: servo_sg90, dc_motor, motor_driver_l293d, active_buzzer, passive_buzzer, speaker, shift_74hc595, camera_ov2640, microsd_1gb.`,
       `  Network: wifi_client, http_client, ws_client, mqtt_client, ble_gatt, mesh_peer.`,
       `- Leave partId as "" for pure UI widgets with no physical hardware binding.`
@@ -3085,8 +6286,8 @@ function registerOllamaRoutes(app) {
 }
 
 // server/routes/staticMirrors.ts
-import fs from "fs";
-import path from "path";
+import fs2 from "fs";
+import path2 from "path";
 var ROOT_DOC_ALLOWLIST = /* @__PURE__ */ new Set([
   "README.md",
   "COAUTHOR.md",
@@ -3126,23 +6327,23 @@ function resolveConfinedFile(baseDir, relPath) {
   if (!decoded || decoded.includes("\0")) return null;
   const normalized = decoded.replace(/^\/+/, "");
   if (!normalized) return null;
-  const resolved = path.resolve(baseDir, normalized);
-  if (!resolved.startsWith(baseDir + path.sep)) return null;
+  const resolved = path2.resolve(baseDir, normalized);
+  if (!resolved.startsWith(baseDir + path2.sep)) return null;
   return resolved;
 }
 function sendDirectMirror(res, absPath, opts) {
-  const ext = absPath.endsWith(".tar.gz") ? ".gz" : path.extname(absPath).toLowerCase();
+  const ext = absPath.endsWith(".tar.gz") ? ".gz" : path2.extname(absPath).toLowerCase();
   const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
   res.setHeader("Content-Type", contentType);
   res.setHeader("X-Content-Type-Options", "nosniff");
   if (opts?.attachment) {
-    const safeName = path.basename(absPath).replace(/[^A-Za-z0-9._-]/g, "_");
+    const safeName = path2.basename(absPath).replace(/[^A-Za-z0-9._-]/g, "_");
     res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
   }
   res.status(200).sendFile(absPath);
 }
-function registerStaticMirrorRoutes(app, rootDir = path.resolve(process.cwd())) {
-  const publicDir = path.resolve(rootDir, "public");
+function registerStaticMirrorRoutes(app, rootDir = path2.resolve(process.cwd())) {
+  const publicDir = path2.resolve(rootDir, "public");
   app.use((req, res, next) => {
     if (req.method === "GET" || req.method === "HEAD") {
       if (req.path === "/" || req.path === "/index.html") {
@@ -3159,8 +6360,8 @@ function registerStaticMirrorRoutes(app, rootDir = path.resolve(process.cwd())) 
     next();
   });
   app.get("/llms.txt", (_req, res) => {
-    const file = path.resolve(publicDir, "llms.txt");
-    if (!fs.existsSync(file)) {
+    const file = path2.resolve(publicDir, "llms.txt");
+    if (!fs2.existsSync(file)) {
       res.status(404).setHeader("X-Content-Type-Options", "nosniff").type("text/plain").send("llms.txt not found");
       return;
     }
@@ -3170,7 +6371,7 @@ function registerStaticMirrorRoutes(app, rootDir = path.resolve(process.cwd())) 
     const filename = req.params[0];
     if (ROOT_DOC_ALLOWLIST.has(filename)) {
       const file = resolveConfinedFile(rootDir, filename);
-      if (file && fs.existsSync(file) && fs.statSync(file).isFile()) {
+      if (file && fs2.existsSync(file) && fs2.statSync(file).isFile()) {
         sendDirectMirror(res, file);
         return;
       }
@@ -3179,7 +6380,7 @@ function registerStaticMirrorRoutes(app, rootDir = path.resolve(process.cwd())) 
     }
     if (filename.endsWith(".md") || filename.endsWith(".txt")) {
       const pubFile = resolveConfinedFile(publicDir, filename);
-      if (pubFile && fs.existsSync(pubFile) && fs.statSync(pubFile).isFile()) {
+      if (pubFile && fs2.existsSync(pubFile) && fs2.statSync(pubFile).isFile()) {
         sendDirectMirror(res, pubFile);
         return;
       }
@@ -3190,16 +6391,16 @@ function registerStaticMirrorRoutes(app, rootDir = path.resolve(process.cwd())) 
   });
   app.get(/^\/doc(?:\/(.*))?$/, (req, res) => {
     const sub = (req.params[0] || "index.html").replace(/^\/+/, "") || "index.html";
-    const docBase = path.resolve(publicDir, "doc");
+    const docBase = path2.resolve(publicDir, "doc");
     const file = resolveConfinedFile(docBase, sub);
-    if (!file || !fs.existsSync(file)) {
+    if (!file || !fs2.existsSync(file)) {
       res.status(404).setHeader("X-Content-Type-Options", "nosniff").type("text/plain").send("Documentation path not found");
       return;
     }
-    const stat = fs.statSync(file);
+    const stat = fs2.statSync(file);
     if (stat.isDirectory()) {
-      const idx = path.join(file, "index.html");
-      if (fs.existsSync(idx)) {
+      const idx = path2.join(file, "index.html");
+      if (fs2.existsSync(idx)) {
         sendDirectMirror(res, idx);
         return;
       }
@@ -3209,18 +6410,18 @@ function registerStaticMirrorRoutes(app, rootDir = path.resolve(process.cwd())) 
     sendDirectMirror(res, file);
   });
   app.get(/^\/assets\/aistudio\/(.+)$/, (req, res) => {
-    const assetsBase = path.resolve(publicDir, "assets", "aistudio");
+    const assetsBase = path2.resolve(publicDir, "assets", "aistudio");
     const file = resolveConfinedFile(assetsBase, req.params[0]);
-    if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    if (!file || !fs2.existsSync(file) || !fs2.statSync(file).isFile()) {
       res.status(404).setHeader("X-Content-Type-Options", "nosniff").type("text/plain").send("Asset not found");
       return;
     }
     sendDirectMirror(res, file);
   });
   app.get(/^\/downloads\/(.+)$/, (req, res) => {
-    const dlBase = path.resolve(publicDir, "downloads");
+    const dlBase = path2.resolve(publicDir, "downloads");
     const file = resolveConfinedFile(dlBase, req.params[0]);
-    if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    if (!file || !fs2.existsSync(file) || !fs2.statSync(file).isFile()) {
       res.status(404).setHeader("X-Content-Type-Options", "nosniff").type("text/plain").send("Download artifact not found");
       return;
     }
@@ -3230,21 +6431,22 @@ function registerStaticMirrorRoutes(app, rootDir = path.resolve(process.cwd())) 
 
 // server.ts
 dotenv.config();
-function createApiApp(rootDir = path2.resolve(process.cwd())) {
+function createApiApp(rootDir = path3.resolve(process.cwd())) {
   const app = express();
   app.use(express.json({ limit: "4mb" }));
   registerDevFbRoutes(app);
+  registerEsp32FlashRoutes(app, rootDir);
   registerOllamaRoutes(app);
   registerMc5dAiRoutes(app);
   registerStaticMirrorRoutes(app, rootDir);
   return app;
 }
 async function startServer() {
-  const rootDir = path2.resolve(process.cwd());
-  const distDir = path2.resolve(rootDir, "dist");
+  const rootDir = path3.resolve(process.cwd());
+  const distDir = path3.resolve(rootDir, "dist");
   const isProd = process.env.NODE_ENV === "production";
   const app = createApiApp(rootDir);
-  if (isProd && fs2.existsSync(distDir)) {
+  if (isProd && fs3.existsSync(distDir)) {
     app.use(
       express.static(distDir, {
         setHeaders: (res) => {
@@ -3254,7 +6456,7 @@ async function startServer() {
     );
     app.get(/^(?!\/api).*/, (_req, res) => {
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.sendFile(path2.join(distDir, "index.html"));
+      res.sendFile(path3.join(distDir, "index.html"));
     });
   } else {
     const { createServer: createViteServer } = await import("vite");
@@ -3273,7 +6475,7 @@ async function startServer() {
   server.headersTimeout = 0;
   server.timeout = 0;
 }
-var isDirectEntry = typeof process.argv[1] === "string" && path2.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var isDirectEntry = typeof process.argv[1] === "string" && path3.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectEntry) {
   startServer().catch((err) => {
     console.error("Failed to start server:", err);

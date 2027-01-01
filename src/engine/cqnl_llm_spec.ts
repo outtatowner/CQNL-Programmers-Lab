@@ -189,9 +189,12 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
   HW_PINS: {
     heading: 'ALLOWED_HARDWARE_PARTIDS',
     body: [
-      `- Freenove FNK0082/FNK0083 & Studio partId allowlist (NEVER invent pins or partIds outside this set):`,
-      `  Sensors: ultrasonic_hcsr04, thermistor_ntc, photoresistor_ldr, joystick, potentiometer, push_button.`,
-      `  Displays/LEDs: lcd1602_i2c, seg7_display, led_bar, rgb_led, red_led, green_led, blue_led, st7789_240, ili9341_320, ssd1306_128, gc9a01_240, sh8601_466.`,
+      `- Freenove FNK0082/FNK0083 & ESP32 Ecosystem partId allowlist (NEVER invent pins or partIds outside this set):`,
+      `  Sensors (Kit): ultrasonic_hcsr04, thermistor_ntc, photoresistor_ldr, joystick, potentiometer, push_button.`,
+      `  Environmental/Air: dht11, dht22, bme280, bmp280, sht31, sht40, ds18b20, sgp30, ens160, ccs811, mq2_gas, mq135_gas, soil_moisture_cap, water_level_sensor.`,
+      `  Motion/Range/Input/GNSS: mpu6050, icm20948, bno055, vl53l0x, vl53l1x, pir_hcsr501, ld2410_mmwave, rotary_ec11, cap_touch_pad, hall_sensor, gps_neo6m.`,
+      `  Optical/Power/Analog: bh1750, tcs34725, ina219, ina226, ads1115, hx711.`,
+      `  Displays/LEDs/Touch: lcd1602_i2c, seg7_display, led_bar, rgb_led, red_led, green_led, blue_led, st7735_160, st7789_240, st7789_320, ili9341_320, st7796_480, ili9488_480, gc9a01_240, sh8601_466, ssd1306_128, ssd1306_32, sh1106_128, ssd1351_128, epd_213, epd_290, epd_420, ws2812b_strip, max7219_matrix, tm1637_seg, touch_xpt2046, touch_ft6336, touch_cst816s, touch_gt911.`,
       `  Actuators/IO: servo_sg90, dc_motor, motor_driver_l293d, active_buzzer, passive_buzzer, speaker, shift_74hc595, camera_ov2640, microsd_1gb.`,
       `  Network: wifi_client, http_client, ws_client, mqtt_client, ble_gatt, mesh_peer.`,
       `- Leave partId as "" for pure UI widgets with no physical hardware binding.`,

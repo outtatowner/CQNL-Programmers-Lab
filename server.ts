@@ -11,6 +11,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { OLLAMA_BASE, OLLAMA_MODEL, PORT } from './server/config';
 import { registerDevFbRoutes } from './server/routes/devfb';
+import { registerEsp32FlashRoutes } from './server/routes/esp32_flash';
 import { registerMc5dAiRoutes } from './server/routes/mc5dAi';
 import { registerOllamaRoutes } from './server/routes/ollama';
 import { registerStaticMirrorRoutes } from './server/routes/staticMirrors';
@@ -26,6 +27,7 @@ export function createApiApp(rootDir = path.resolve(process.cwd())): Express {
   app.use(express.json({ limit: '4mb' }));
 
   registerDevFbRoutes(app);
+  registerEsp32FlashRoutes(app, rootDir);
   registerOllamaRoutes(app);
   registerMc5dAiRoutes(app);
   registerStaticMirrorRoutes(app, rootDir);

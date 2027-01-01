@@ -32,6 +32,7 @@ interface CodeEditorProps {
   variant?: 'adaptive' | 'dark';
   showDiagnosticsBar?: boolean;
   readOnly?: boolean;
+  jumpToTarget?: { line: number; col?: number; token: number } | null;
 }
 
 const ADAPTIVE_TOKEN_CLASSES: Record<TokenKind, string> = {
@@ -123,6 +124,7 @@ export function CodeEditor({
   variant = 'adaptive',
   showDiagnosticsBar = true,
   readOnly = false,
+  jumpToTarget = null,
 }: CodeEditorProps) {
   const gutterRef = useRef<HTMLDivElement>(null);
   const preRef = useRef<HTMLPreElement>(null);
@@ -310,6 +312,12 @@ export function CodeEditor({
     ta.setSelectionRange(offset, offset);
     setCursorIndex(offset);
   };
+
+  useEffect(() => {
+    if (!jumpToTarget) return;
+    jumpToLine(jumpToTarget.line, jumpToTarget.col ?? 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpToTarget?.token]);
 
   const surfaceBg =
     variant === 'dark'

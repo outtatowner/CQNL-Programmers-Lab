@@ -36,6 +36,7 @@ const EXCLUDED_DIRS = new Set([
   '.playwright-cli',
   'node_modules',
   'dist',
+  '.build',
   'dev-dist',
   'downloads', // excludes public/downloads to prevent recursive self-packing
 ]);

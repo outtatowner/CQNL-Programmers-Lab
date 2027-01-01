@@ -80,7 +80,30 @@ export type QtElementClass =
   | 'QWebSocket'
   | 'QMqttClient'
   | 'QBleGatt'
-  | 'QMeshPeer';
+  | 'QMeshPeer'
+  // Extended ESP32 Ecosystem Sensors, Displays, LED Matrices & Touch Controllers (22)
+  | 'QDhtSensor'
+  | 'QEnvI2cSensor'
+  | 'QAirQualitySensor'
+  | 'QGasAnalogSensor'
+  | 'QSoilMoistureSensor'
+  | 'QImuSensor'
+  | 'QTofRangeSensor'
+  | 'QPresenceSensor'
+  | 'QRotaryEncoder'
+  | 'QTouchPadSensor'
+  | 'QHallSensor'
+  | 'QGpsGnssSensor'
+  | 'QLuxI2cSensor'
+  | 'QColorSensor'
+  | 'QPowerMonitor'
+  | 'QAdc16Sensor'
+  | 'QLoadCellSensor'
+  | 'QEPaperDisplay'
+  | 'QNeoPixelMatrix'
+  | 'QMax7219Matrix'
+  | 'QTm1637Display'
+  | 'QTouchController';
 
 export type QtAccentColor = 'sky' | 'emerald' | 'violet' | 'amber' | 'rose' | 'slate';
 
@@ -166,6 +189,30 @@ export const QT_ELEMENT_CATALOG: ReadonlyArray<QtElementCatalogItem> = [
   { qtClass: 'QMqttClient', category: 'network', lispKind: 'display', shortLabel: 'QMqttClient', description: 'MQTT broker publish/subscribe telemetry topic.', defaultW: 120, defaultH: 46, defaultLabel: 'MQTT Pub', defaultAction: '(cqnl:mqtt-pub 42)', defaultValue: 'cqnl/t · 42', defaultColor: 'amber' },
   { qtClass: 'QBleGatt', category: 'network', lispKind: 'toggle', shortLabel: 'QBleGatt', description: 'BLE 5 GATT service advertise & notify characteristic.', defaultW: 116, defaultH: 44, defaultLabel: 'BLE GATT', defaultAction: '(cqnl:ble-notify 1)', defaultValue: 'ADV · 1 peer', defaultColor: 'sky' },
   { qtClass: 'QMeshPeer', category: 'network', lispKind: 'button', shortLabel: 'QMeshPeer', description: 'ESP-NOW / 802.15.4 Thread peer-to-peer mesh.', defaultW: 116, defaultH: 44, defaultLabel: 'Mesh Peer', defaultAction: '(cqnl:mesh-tx 4)', defaultValue: '3 peers · OK', defaultColor: 'emerald' },
+
+  // Extended ESP32 Ecosystem: Env, Air, Motion, Optical, Power, Displays, LED Matrices & Touch (22)
+  { qtClass: 'QDhtSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QDhtSensor', description: '1-Wire DHT11/DHT22 temperature & humidity sensor.', defaultW: 118, defaultH: 46, defaultLabel: 'DHT22', defaultAction: '(cqnl:dht-read 4)', defaultValue: '23°C 48%', defaultColor: 'sky' },
+  { qtClass: 'QEnvI2cSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QEnvI2cSensor', description: 'I2C environmental probe (BME280/BMP280/SHT31/SHT40).', defaultW: 128, defaultH: 48, defaultLabel: 'BME280', defaultAction: '(cqnl:bme-read 41 42)', defaultValue: '22°C 1013hPa', defaultColor: 'emerald' },
+  { qtClass: 'QAirQualitySensor', category: 'hardware', lispKind: 'display', shortLabel: 'QAirQualitySensor', description: 'I2C eCO2/TVOC air quality sensor (SGP30/ENS160/CCS811).', defaultW: 126, defaultH: 46, defaultLabel: 'SGP30', defaultAction: '(cqnl:aq-read 41 42)', defaultValue: '450ppm', defaultColor: 'emerald' },
+  { qtClass: 'QGasAnalogSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QGasAnalogSensor', description: 'Analog MQ-2 / MQ-135 gas concentration sensor.', defaultW: 116, defaultH: 44, defaultLabel: 'MQ-2 Gas', defaultAction: '(cqnl:gas-read 4)', defaultValue: '185', defaultColor: 'amber' },
+  { qtClass: 'QSoilMoistureSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QSoilMoistureSensor', description: 'Capacitive soil moisture or water-level ADC probe.', defaultW: 120, defaultH: 44, defaultLabel: 'Soil %', defaultAction: '(cqnl:soil-pct 5)', defaultValue: '58', defaultColor: 'sky' },
+  { qtClass: 'QImuSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QImuSensor', description: '6/9-DOF IMU motion sensor (MPU6050/ICM-20948/BNO055).', defaultW: 128, defaultH: 48, defaultLabel: 'MPU6050', defaultAction: '(cqnl:imu-read 41 42)', defaultValue: '0,0,98', defaultColor: 'violet' },
+  { qtClass: 'QTofRangeSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QTofRangeSensor', description: 'I2C Time-of-Flight laser rangefinder (VL53L0X/VL53L1X).', defaultW: 122, defaultH: 46, defaultLabel: 'VL53L0X', defaultAction: '(cqnl:tof-mm 41 42)', defaultValue: '320', defaultColor: 'sky' },
+  { qtClass: 'QPresenceSensor', category: 'hardware', lispKind: 'toggle', shortLabel: 'QPresenceSensor', description: 'PIR (HC-SR501) or mmWave radar (LD2410) presence detector.', defaultW: 116, defaultH: 44, defaultLabel: 'Presence', defaultAction: '(cqnl:pir-read 15)', defaultValue: 'CLEAR', defaultColor: 'emerald' },
+  { qtClass: 'QRotaryEncoder', category: 'hardware', lispKind: 'slider', shortLabel: 'QRotaryEncoder', description: 'EC11 quadrature rotary encoder with push switch.', defaultW: 96, defaultH: 58, defaultLabel: 'EC11', defaultAction: '(cqnl:ec11-read 16 17)', defaultValue: '12', defaultColor: 'violet' },
+  { qtClass: 'QTouchPadSensor', category: 'hardware', lispKind: 'button', shortLabel: 'QTouchPadSensor', description: 'Native ESP32 capacitive touch pad electrode.', defaultW: 90, defaultH: 44, defaultLabel: 'Touch', defaultAction: '(cqnl:touch-read 6)', defaultValue: '0', defaultColor: 'sky' },
+  { qtClass: 'QHallSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QHallSensor', description: 'Hall-effect magnetic field detector.', defaultW: 108, defaultH: 44, defaultLabel: 'Hall', defaultAction: '(cqnl:hall-read 3)', defaultValue: '12', defaultColor: 'amber' },
+  { qtClass: 'QGpsGnssSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QGpsGnssSensor', description: 'UART NMEA GPS/GNSS receiver (NEO-6M).', defaultW: 132, defaultH: 46, defaultLabel: 'NEO-6M', defaultAction: '(cqnl:gps-read 18 17)', defaultValue: '7 sat · FIX', defaultColor: 'emerald' },
+  { qtClass: 'QLuxI2cSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QLuxI2cSensor', description: 'I2C ambient light meter (BH1750, lux).', defaultW: 116, defaultH: 44, defaultLabel: 'BH1750', defaultAction: '(cqnl:bh1750-lux 41 42)', defaultValue: '420', defaultColor: 'amber' },
+  { qtClass: 'QColorSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QColorSensor', description: 'I2C RGB color sensor (TCS34725).', defaultW: 116, defaultH: 46, defaultLabel: 'TCS34725', defaultAction: '(cqnl:rgb-read 41 42)', defaultValue: '120,200,240', defaultColor: 'sky' },
+  { qtClass: 'QPowerMonitor', category: 'hardware', lispKind: 'display', shortLabel: 'QPowerMonitor', description: 'I2C bus voltage/current/power sensor (INA219/INA226).', defaultW: 126, defaultH: 46, defaultLabel: 'INA219', defaultAction: '(cqnl:ina-mw 41 42)', defaultValue: '5.0V 180mA', defaultColor: 'amber' },
+  { qtClass: 'QAdc16Sensor', category: 'hardware', lispKind: 'display', shortLabel: 'QAdc16Sensor', description: '16-bit precision I2C ADC (ADS1115).', defaultW: 118, defaultH: 44, defaultLabel: 'ADS1115', defaultAction: '(cqnl:ads-mv 41 42)', defaultValue: '1650', defaultColor: 'violet' },
+  { qtClass: 'QLoadCellSensor', category: 'hardware', lispKind: 'display', shortLabel: 'QLoadCellSensor', description: 'HX711 24-bit bridge load cell amplifier (grams).', defaultW: 118, defaultH: 44, defaultLabel: 'HX711', defaultAction: '(cqnl:hx711-g 4 5)', defaultValue: '250', defaultColor: 'emerald' },
+  { qtClass: 'QEPaperDisplay', category: 'hardware', lispKind: 'display', shortLabel: 'QEPaperDisplay', description: 'GxEPD2 SPI e-Paper / e-Ink low-power display panel.', defaultW: 132, defaultH: 64, defaultLabel: 'E-Paper', defaultAction: '(cqnl:epd-flush 10 9)', defaultValue: '250x122', defaultColor: 'slate' },
+  { qtClass: 'QNeoPixelMatrix', category: 'hardware', lispKind: 'display', shortLabel: 'QNeoPixelMatrix', description: 'WS2812B addressable RGB LED strip or matrix.', defaultW: 128, defaultH: 44, defaultLabel: 'WS2812B', defaultAction: '(cqnl:neopixel-set 38 64)', defaultValue: '8 px · #38BDF8', defaultColor: 'sky' },
+  { qtClass: 'QMax7219Matrix', category: 'hardware', lispKind: 'display', shortLabel: 'QMax7219Matrix', description: 'MAX7219 SPI 8×8 LED dot-matrix display.', defaultW: 88, defaultH: 72, defaultLabel: 'MAX7219', defaultAction: '(cqnl:max7219-draw 10 12)', defaultValue: '0xAA55', defaultColor: 'rose' },
+  { qtClass: 'QTm1637Display', category: 'hardware', lispKind: 'display', shortLabel: 'QTm1637Display', description: 'TM1637 4-digit 7-segment LED clock display.', defaultW: 120, defaultH: 44, defaultLabel: 'TM1637', defaultAction: '(cqnl:tm1637-show 16 17)', defaultValue: '12:34', defaultColor: 'rose' },
+  { qtClass: 'QTouchController', category: 'hardware', lispKind: 'button', shortLabel: 'QTouchController', description: 'Touch panel controller (XPT2046 SPI / FT6336 / CST816S / GT911 I2C).', defaultW: 118, defaultH: 46, defaultLabel: 'Touch IC', defaultAction: '(cqnl:touch-pt 41 42)', defaultValue: '120,120', defaultColor: 'violet' },
 ];
 
 export interface QtCanvasWidget {

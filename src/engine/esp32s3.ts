@@ -33,11 +33,21 @@ export type Esp32ChipVariantId =
 
 export type Esp32DisplayProfile =
   | 'headless'
+  | 'st7735_160'
   | 'st7789_240'
+  | 'st7789_320'
   | 'ili9341_320'
+  | 'st7796_480'
+  | 'ili9488_480'
   | 'ssd1306_128'
+  | 'ssd1306_32'
+  | 'sh1106_128'
+  | 'ssd1351_128'
   | 'gc9a01_240'
-  | 'sh8601_466';
+  | 'sh8601_466'
+  | 'epd_213'
+  | 'epd_290'
+  | 'epd_420';
 
 export interface Esp32Pins {
   mosi: number;
@@ -582,6 +592,126 @@ export const ESP32_PROFILES: ReadonlyArray<Esp32ProfileMeta> = [
     hasScreen: true,
     shape: 'round',
     summary: 'High-DPI circular AMOLED (434 KB full frame vs 14.9 KB Strip DMA — massive SRAM savings!).',
+  },
+  {
+    id: 'st7735_160',
+    label: 'ST7735 · 128×160 SPI TFT',
+    short: 'ST7735',
+    width: 128,
+    height: 160,
+    bpp: 16,
+    driver: 'ST7735_SPI',
+    hasScreen: true,
+    shape: 'rect',
+    summary: 'Compact 1.8" 128×160 RGB565 SPI display for pocket nodes.',
+  },
+  {
+    id: 'st7789_320',
+    label: 'ST7789 · 240×320 SPI TFT',
+    short: 'ST7789V',
+    width: 240,
+    height: 320,
+    bpp: 16,
+    driver: 'ST7789_320',
+    hasScreen: true,
+    shape: 'rect',
+    summary: 'Portrait 240×320 IPS SPI TFT panel with wide viewing angles.',
+  },
+  {
+    id: 'st7796_480',
+    label: 'ST7796 · 320×480 SPI TFT',
+    short: 'ST7796',
+    width: 320,
+    height: 480,
+    bpp: 16,
+    driver: 'ST7796_SPI',
+    hasScreen: true,
+    shape: 'rect',
+    summary: 'High-resolution 3.5"–4.0" 320×480 SPI panel ideal for Strip DMA.',
+  },
+  {
+    id: 'ili9488_480',
+    label: 'ILI9488 · 320×480 SPI TFT',
+    short: 'ILI9488',
+    width: 320,
+    height: 480,
+    bpp: 16,
+    driver: 'ILI9488_SPI',
+    hasScreen: true,
+    shape: 'rect',
+    summary: '3.5" 320×480 SPI TFT commonly paired with XPT2046 resistive touch.',
+  },
+  {
+    id: 'ssd1306_32',
+    label: 'SSD1306 · 128×32 OLED',
+    short: 'OLED32',
+    width: 128,
+    height: 32,
+    bpp: 1,
+    driver: 'SSD1306_32',
+    hasScreen: true,
+    shape: 'rect',
+    summary: 'Minimal 512-byte 1bpp monochrome OLED status strip.',
+  },
+  {
+    id: 'sh1106_128',
+    label: 'SH1106 · 128×64 OLED',
+    short: 'SH1106',
+    width: 128,
+    height: 64,
+    bpp: 1,
+    driver: 'SH1106_I2C',
+    hasScreen: true,
+    shape: 'rect',
+    summary: '1.3" 128×64 monochrome I2C OLED (1 KB framebuffer, 2px column offset).',
+  },
+  {
+    id: 'ssd1351_128',
+    label: 'SSD1351 · 128×128 Color OLED',
+    short: 'SSD1351',
+    width: 128,
+    height: 128,
+    bpp: 16,
+    driver: 'SSD1351_SPI',
+    hasScreen: true,
+    shape: 'rect',
+    summary: '1.5" RGB565 high-contrast OLED over SPI (32 KB full frame).',
+  },
+  {
+    id: 'epd_213',
+    label: 'GxEPD2 · 2.13" E-Paper',
+    short: 'EPD 2.13"',
+    width: 250,
+    height: 122,
+    bpp: 1,
+    driver: 'GXEPD2_213',
+    hasScreen: true,
+    shape: 'rect',
+    summary: 'Bistable ultra-low-power 250×122 e-Ink panel.',
+  },
+  {
+    id: 'epd_290',
+    label: 'GxEPD2 · 2.9" E-Paper',
+    short: 'EPD 2.9"',
+    width: 296,
+    height: 128,
+    bpp: 1,
+    driver: 'GXEPD2_290',
+    hasScreen: true,
+    shape: 'rect',
+    summary: 'Bistable 296×128 e-Ink badge display.',
+  },
+  {
+    id: 'epd_420',
+    label: 'GxEPD2 · 4.2" E-Paper',
+    short: 'EPD 4.2"',
+    width: 400,
+    height: 300,
+    bpp: 1,
+    driver: 'GXEPD2_420',
+    hasScreen: true,
+    shape: 'rect',
+    summary: 'Large 400×300 e-Ink dashboard panel (15 KB monochrome buffer).',
   },
 ];
 

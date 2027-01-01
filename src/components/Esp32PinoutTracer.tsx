@@ -1,10 +1,12 @@
 import { AlertTriangle, ChevronLeft, ChevronRight, Cpu, Monitor, Terminal } from 'lucide-react';
 import { getEsp32Chip, getEsp32Profile, type Esp32BoardConfig, type PinIssue } from '../engine/esp32s3';
+import type { BusPinIssue } from '../engine/esp32_bus_validator';
 import type { ActiveWireId, DataTraceFrame } from '../engine/esp32_ide';
 
 interface Esp32PinoutTracerProps {
   config: Esp32BoardConfig;
   pinIssues: PinIssue[];
+  busIssues?: BusPinIssue[];
   frames: DataTraceFrame[];
   activeStep: number;
   displayValue: string;
@@ -39,6 +41,7 @@ const SIGNAL_ROWS: Array<{
 export function Esp32PinoutTracer({
   config,
   pinIssues,
+  busIssues = [],
   frames,
   activeStep,
   displayValue,
@@ -735,6 +738,32 @@ export function Esp32PinoutTracer({
           </table>
         </div>
       </div>
+
+      {busIssues.length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-[11px] dark:border-amber-500/30 dark:bg-amber-950/25">
+          <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>Bus &amp; Peripheral Validation ({busIssues.length})</span>
+          </div>
+          <ul className="space-y-1 font-mono text-[10.5px]">
+            {busIssues.map((issue, idx) => (
+              <li
+                key={`${issue.category}-${issue.pinName}-${idx}`}
+                className={
+                  issue.severity === 'error'
+                    ? 'text-rose-700 dark:text-rose-300'
+                    : 'text-amber-800 dark:text-amber-200'
+                }
+              >
+                <span className="mr-1.5 rounded bg-black/10 px-1 py-0.5 text-[9px] uppercase dark:bg-white/10">
+                  {issue.category.replace(/_/g, ' ')}
+                </span>
+                {issue.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

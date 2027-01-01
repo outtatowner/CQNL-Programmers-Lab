@@ -18,7 +18,12 @@ import { hex16, hex32 } from './cqnl';
 import { generateMoclessHeader } from './qt_mocless';
 import { createDiskFromDataset, export6nfJson, generate6nfHeader } from './datastore_6nf';
 import { generateFreenoveHeader } from './freenove_kit';
-import { generateCqnlNativeHeader, generateCqnlNativeLispBindings } from './cqnl_native';
+import {
+  computePlatformioDepsAndFlags,
+  generateCqnlNativeHeader,
+  generateCqnlNativeLispBindings,
+} from './cqnl_native';
+import type { QtCanvasWidget } from './qt_wysiwyg';
 import {
   computeFb0QuadGeometry,
   encodeRgbTo8Bit,
@@ -688,6 +693,7 @@ export function buildFlashPackageFiles(
     epocManifestJson?: string;
     planetSpecMd?: string;
     libraryFiles?: FlashProjectFile[];
+    activeWidgets?: ReadonlyArray<QtCanvasWidget>;
   }
 ): FlashProjectFile[] {
   const base = generateEsp32Bundle(config);
@@ -800,12 +806,20 @@ static constexpr uint16_t CQNL_HANDLER_COUNT = 0u;
       2
     );
 
+  const pioAuto = computePlatformioDepsAndFlags(opts?.activeWidgets ?? [], config);
+  const autoFlagsBlock = pioAuto.buildFlags.length
+    ? `\n  ${pioAuto.buildFlags.join('\n  ')}`
+    : '';
+  const autoLibDepsBlock = pioAuto.libDeps.length
+    ? `\nlib_deps =\n  ${pioAuto.libDeps.join('\n  ')}`
+    : '';
+
   const livePlatformioIni = `${base.platformioIni}
   ; Live-synced IDE build flags (CRC ${summary.checksumHex})
   -DCQNL_APP_ASM_OPS=${summary.asmLines.length}
   -DCQNL_APP_WIDGET_CNT=${summary.widgetCount}
   -DCQNL_APP_CHECKSUM=${summary.checksumHex}u
-  -DCQNL_HAS_SPI_DISPLAY=${meta.hasScreen ? 1 : 0}`;
+  -DCQNL_HAS_SPI_DISPLAY=${meta.hasScreen ? 1 : 0}${autoFlagsBlock}${autoLibDepsBlock}`;
 
   const cmakeLists = `cmake_minimum_required(VERSION 3.16.0)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

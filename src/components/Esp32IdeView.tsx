@@ -115,7 +115,9 @@ import { CodeEditor } from './CodeEditor';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
 import { Datastore6nfPanel } from './Datastore6nfPanel';
 import { EpocPlanetPanel } from './EpocPlanetPanel';
+import { validatePeripheralBusConflicts } from '../engine/esp32_bus_validator';
 import { Esp32Fb0Preview } from './Esp32Fb0Preview';
+import { Esp32FlashPanel } from './Esp32FlashPanel';
 import { Esp32GuidePanel } from './Esp32GuidePanel';
 import { Esp32HttpFb0Panel } from './Esp32HttpFb0Panel';
 import { Esp32PinoutTracer } from './Esp32PinoutTracer';
@@ -577,6 +579,11 @@ export function Esp32IdeView({
   const chip = getEsp32Chip(config.chip);
   const meta = getEsp32Profile(config.profile);
   const pinIssues = useMemo(() => validateEsp32Pins(config), [config]);
+  const busIssues = useMemo(
+    () => validatePeripheralBusConflicts(config, wysiwygWidgets),
+    [config, wysiwygWidgets]
+  );
+  const [codeJumpTarget, setCodeJumpTarget] = useState<{ line: number; col?: number; token: number } | null>(null);
   const budget = useMemo(() => estimateEsp32Budget(config), [config]);
   const radioWarnings = useMemo(() => {
     const out: string[] = [];
@@ -1166,6 +1173,7 @@ export function Esp32IdeView({
       planetSpecMd,
       napkinSvg: napkinCompiledForExport.napkinSvg,
       libraryFiles: esp32CqnlQtLibFiles,
+      activeWidgets: wysiwygWidgets,
     });
     if (appliedAppName.startsWith('CQNL_NET_')) {
       const role = appliedAppName.includes('NET_B') ? 'node_b' : 'node_a';
@@ -1206,6 +1214,7 @@ export function Esp32IdeView({
     planetSpecMd,
     napkinCompiledForExport.napkinSvg,
     esp32CqnlQtLibFiles,
+    wysiwygWidgets,
     appliedAppName,
   ]);
 
@@ -3199,6 +3208,7 @@ export function Esp32IdeView({
           <Esp32PinoutTracer
             config={config}
             pinIssues={pinIssues}
+            busIssues={busIssues}
             frames={frames}
             activeStep={clampedStep}
             displayValue={effectiveDisplayValue}
@@ -4031,6 +4041,7 @@ export function Esp32IdeView({
               variant="dark"
               intellisense={activeFileLang === 'cpp'}
               intellisenseSymbols={cppIntellisenseSymbols}
+              jumpToTarget={codeJumpTarget}
               ariaLabel={`Edit package file ${activeFile.path}`}
               heightClass={lastReverseSync ? 'h-[390px] min-h-[300px] flex-1' : 'h-[520px] min-h-[420px] flex-1'}
             />
@@ -4102,6 +4113,22 @@ export function Esp32IdeView({
               </div>
             )}
           </section>
+          <div className="lg:col-span-2">
+            <Esp32FlashPanel
+              config={config}
+              projectId={appliedAppName || wysiwygAppName || 'cqnl_app'}
+              files={flashFiles}
+              onJumpToFileLine={(filePath, line, col) => {
+                const match = flashFiles.find(
+                  (f) => f.path === filePath || filePath.endsWith(`/${f.path}`) || filePath.endsWith(f.path)
+                );
+                if (match) {
+                  setSelectedFilePath(match.path);
+                  setCodeJumpTarget({ line, col, token: Date.now() });
+                }
+              }}
+            />
+          </div>
         </div>
       )}
 

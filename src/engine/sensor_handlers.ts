@@ -24,6 +24,7 @@ import {
   type LispLogicBlock,
   type QtLispHandler,
 } from './lisp_handlers';
+import { EXTENDED_VIRTUAL_SENSOR_PROFILES } from './esp32_ecosystem_catalog';
 import type { QtCanvasWidget, QtElementClass } from './qt_wysiwyg';
 
 export type VirtualInteractionVerb =
@@ -865,6 +866,7 @@ export const VIRTUAL_SENSOR_PROFILES: ReadonlyArray<VirtualSensorProfile> = [
     uiTargetClasses: ['QLCDNumber', 'QLabel', 'QLineEdit'],
     actionSummary: 'Broadcasts brokerless ESP-NOW / 802.15.4 Thread peer-to-peer frames.',
   },
+  ...EXTENDED_VIRTUAL_SENSOR_PROFILES,
 ];
 
 function sanitizeId(raw: string): string {

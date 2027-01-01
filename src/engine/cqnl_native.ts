@@ -11,6 +11,11 @@
 import { getEsp32Chip, getEsp32Profile, type Esp32BoardConfig, type Esp32DisplayProfile } from './esp32s3';
 import { ESP32S3_RESERVED_PINS } from './freenove_kit';
 import { hex32 } from './cqnl';
+import {
+  buildExtendedCppDriversBlock,
+  EXTENDED_ESP32_NATIVE_BINDINGS,
+  type CqnlBusKind,
+} from './esp32_ecosystem_catalog';
 import { nextUniqueWidgetId } from './qt_fb1';
 import {
   clampWidgetToCircle,
@@ -43,6 +48,20 @@ export interface CqnlNativeBinding {
   defaultColor: QtAccentColor;
   lispStubBody: string;
   description: string;
+  /** Optional physical bus metadata for conflict checking and driver codegen. */
+  bus?: CqnlBusKind;
+  /** Primary 7-bit I2C address when `bus === 'i2c'`. */
+  i2cAddress?: number;
+  /** Alternate jumper-selectable I2C addresses. */
+  altI2cAddresses?: number[];
+  /** Index inside `defaultPins` representing SPI chip-select (`CS`). */
+  spiCsPinIndex?: number;
+  /** PlatformIO `lib_deps` entries automatically added when active. */
+  libDeps?: ReadonlyArray<string>;
+  /** Extra PlatformIO `build_flags` emitted when active. */
+  buildFlags?: ReadonlyArray<string>;
+  /** Concise zero-moc header-only C++17 driver struct with BAN3 clamping. */
+  cppDriverHeader?: string;
 }
 
 export const CQNL_NATIVE_BINDINGS: ReadonlyArray<CqnlNativeBinding> = [
@@ -746,6 +765,7 @@ export const CQNL_NATIVE_BINDINGS: ReadonlyArray<CqnlNativeBinding> = [
     lispStubBody: '3',
     description: 'Brokerless peer-to-peer frame broadcast via ESP-NOW or 802.15.4 Thread.',
   },
+  ...EXTENDED_ESP32_NATIVE_BINDINGS,
 ];
 
 export function getNativeBindingForPart(partId: string): CqnlNativeBinding | undefined {
@@ -1183,6 +1203,9 @@ struct MeshPeerDriver {
   int32_t broadcast_peer(int32_t hops) const noexcept { return ban3_clamp(hops, 0, 32); }
 };
 
+// Extended ESP32 Ecosystem Drivers (env, air, motion, optical, power, displays, touch)
+${buildExtendedCppDriversBlock()}
+
 // Runtime init & hwa poll hook invoked from src/main.cpp
 inline bool cqnl_native_init() noexcept {
   for (size_t i = 0; i < kActiveBindings; ++i) {
@@ -1207,6 +1230,38 @@ inline void cqnl_native_poll_bindings(HwaDispatchFn&& hwa_emit) noexcept {
 using cqnl::native::cqnl_native_init;
 using cqnl::native::cqnl_native_poll_bindings;
 `;
+}
+
+/**
+ * Deduplicates PlatformIO `lib_deps` and `build_flags` for all active hardware
+ * widgets plus the selected target display profile.
+ */
+export function computePlatformioDepsAndFlags(
+  widgets: ReadonlyArray<QtCanvasWidget>,
+  config: Esp32BoardConfig
+): { libDeps: string[]; buildFlags: string[] } {
+  const libDepSet = new Set<string>();
+  const flagSet = new Set<string>();
+
+  const profileBinding = getNativeBindingForPart(config.profile);
+  if (profileBinding) {
+    for (const d of profileBinding.libDeps ?? []) libDepSet.add(d);
+    for (const f of profileBinding.buildFlags ?? []) flagSet.add(f);
+  }
+
+  for (const w of widgets) {
+    const b =
+      (w.partId && getNativeBindingForPart(w.partId)) ||
+      (isHardwareQtClass(w.qtClass) ? getNativeBindingForQtClass(w.qtClass) : undefined);
+    if (!b) continue;
+    for (const d of b.libDeps ?? []) libDepSet.add(d);
+    for (const f of b.buildFlags ?? []) flagSet.add(f);
+  }
+
+  return {
+    libDeps: Array.from(libDepSet),
+    buildFlags: Array.from(flagSet),
+  };
 }
 
 /**

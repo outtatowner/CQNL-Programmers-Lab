@@ -15,7 +15,7 @@ import {
 } from './sensor_handlers';
 
 test('every CQNL_NATIVE_BINDINGS entry has a valid virtual sensor profile with verbs and samples', () => {
-  assert.equal(CQNL_NATIVE_BINDINGS.length, 33);
+  assert.equal(CQNL_NATIVE_BINDINGS.length, 81);
   for (const binding of CQNL_NATIVE_BINDINGS) {
     const profile = getVirtualProfileForPart(binding.partId);
     assert.ok(profile, `Missing virtual sensor profile for partId=${binding.partId}`);

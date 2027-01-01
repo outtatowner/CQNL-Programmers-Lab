@@ -16,8 +16,8 @@ import {
 import { compileLispToAsm } from './lisp';
 import { assemble, createInitialVMState, runVM } from './vm';
 
-test('QT_ELEMENT_CATALOG defines all 56 typed mocless Qt<T> elements including core UI, network, and hardware bindings', () => {
-  assert.equal(QT_ELEMENT_CATALOG.length, 56);
+test('QT_ELEMENT_CATALOG defines all 78 typed mocless Qt<T> elements including core UI, network, and hardware bindings', () => {
+  assert.equal(QT_ELEMENT_CATALOG.length, 78);
   const classes = new Set(QT_ELEMENT_CATALOG.map((item) => item.qtClass));
   for (const core of [
     'QLabel',
