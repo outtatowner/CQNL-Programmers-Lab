@@ -183,33 +183,33 @@ export interface SecondaryDropdownGroup {
 
 export const SECONDARY_IDE_GROUPS: ReadonlyArray<SecondaryDropdownGroup> = [
   {
-    id: 'models',
-    label: 'Teachings · Analysis & Modeling',
+    id: 'learn',
+    label: '1 · Learn & Explore',
     items: [
+      { id: 'guide', label: 'Labs', desc: '8-session guided classroom labs' },
+      { id: 'kit', label: 'Lab Kit', desc: 'ESP32-S3 sensor & actuator lab kit' },
       { id: 'voxel', label: 'Voxel 5D · IDE', desc: '4D block-world spatial IDE lens' },
       { id: 'tensor', label: '5D 3D', desc: '3D code-paths tensor graph' },
-      { id: 'sketch', label: 'Napkin', desc: 'Sketch-to-firmware concept studio' },
-      { id: 'idea', label: 'Idea', desc: 'Blueprint brainstorm & starter seeds' },
     ],
   },
   {
-    id: 'runtime',
-    label: 'Teachings · Runtime & Comms',
+    id: 'ai_build',
+    label: '2 · AI-Assisted Build',
+    items: [
+      { id: 'idea', label: 'Idea', desc: 'Blueprint brainstorm & starter seeds' },
+      { id: 'sketch', label: 'Napkin', desc: 'Sketch-to-firmware concept studio' },
+      { id: 'library', label: 'QT<T> Lib', desc: 'Header-only ESP32_CQNL_QT<T> library' },
+    ],
+  },
+  {
+    id: 'manual_build',
+    label: '3 · Manual Build & Debug',
     items: [
       { id: 'debug', label: 'VM', desc: 'Interactive Lisp/ASM register debugger' },
       { id: 'trace', label: 'Sim', desc: 'ESP32 pinout & SPI logic analyzer' },
       { id: 'http', label: 'HTTP', desc: '/dev/fb0 + /dev/fb1 web mirror' },
       { id: 'cqnlnet', label: 'CQNL_NET A|B', desc: 'Dual-node Wi-Fi/BLE mesh lab' },
-    ],
-  },
-  {
-    id: 'hardware',
-    label: 'Teachings · Hardware & Export',
-    items: [
-      { id: 'kit', label: 'Lab Kit', desc: 'ESP32-S3 sensor & actuator lab kit' },
-      { id: 'library', label: 'QT<T> Lib', desc: 'Header-only ESP32_CQNL_QT<T> library' },
       { id: 'package', label: 'ZIP', desc: 'PlatformIO & ESP-IDF flash bundle' },
-      { id: 'guide', label: 'Labs', desc: '8-session guided classroom labs' },
     ],
   },
 ];

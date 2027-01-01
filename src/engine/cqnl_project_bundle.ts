@@ -951,6 +951,13 @@ export function buildPrintableSpecHtml(rawSpec: SpecificationDocument): string {
     </header>
 
     <section>
+      <h2>Preamble</h2>
+      ${(spec.prosePreamble || '')
+        .split(/\n\n+/)
+        .filter((p) => p.trim().length > 0)
+        .map((p) => `<p style="margin:0 0 8px 0;line-height:1.55;color:#1e293b;">${escapeHtml(p)}</p>`)
+        .join('\n      ')}
+      <h3>Executive Summary</h3>
       <p>${escapeHtml(spec.executiveSummary)}</p>
       <div class="axiom">${escapeHtml(spec.groundingAxiom)}</div>
       <div class="meta-grid">
@@ -1045,7 +1052,24 @@ export function buildPrintableSpecHtml(rawSpec: SpecificationDocument): string {
     </section>
 
     <section>
-      <h2>7. Appendix — LLM-Equivalent Contract (cqnl-llm-contract-v1)</h2>
+      <h2>7. Generation &amp; Provenance Logs (${spec.generationLogs.length})</h2>
+      <table>
+        <thead><tr><th>#</th><th>Timestamp</th><th>Level</th><th>Stage / Actor</th><th>Message &amp; Detail</th></tr></thead>
+        <tbody>${
+          spec.generationLogs.length > 0
+            ? spec.generationLogs
+                .map(
+                  (e) =>
+                    `<tr><td class="mono">${String(e.seq).padStart(4, '0')}</td><td class="mono">${escapeHtml(e.timestamp)}</td><td class="mono"><strong>${escapeHtml(e.level.toUpperCase())}</strong></td><td class="mono">${escapeHtml(e.stage)}${e.actor ? `<br/><span style="color:#64748b;">${escapeHtml(e.actor)}</span>` : ''}</td><td>${escapeHtml(e.message)}${e.detail ? `<pre class="mono" style="margin:4px 0 0 0;white-space:pre-wrap;word-break:break-word;color:#475569;">${escapeHtml(e.detail)}</pre>` : ''}</td></tr>`
+                )
+                .join('')
+            : '<tr><td colspan="5" class="muted">No generation provenance entries recorded yet.</td></tr>'
+        }</tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>8. Appendix — LLM-Equivalent Contract (cqnl-llm-contract-v1)</h2>
       <p class="mono">Canonical machine-readable twin sharing semantic hash ${escapeHtml(spec.semanticHash)} (CRC32 ${escapeHtml(spec.semanticCrc32)}).</p>
       <pre class="mono" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px;white-space:pre-wrap;word-break:break-word;font-size:9px;line-height:1.4;">${escapeHtml(llmJson)}</pre>
     </section>

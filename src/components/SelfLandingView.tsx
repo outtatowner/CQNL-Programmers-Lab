@@ -28,10 +28,16 @@ import {
   DEFAULT_PIPELINE_STEPS,
   DEFAULT_STAGE_STEPS,
   deriveStageStepsFromPipeline,
+  getTeamDisplayLabel,
   loadOllamaConfig,
-  normalizePipelineSteps,
+  normalizePipelineTeamSelection,
+  normalizeStudioTeams,
+  resolveTeamPipelineSteps,
+  saveOllamaConfig,
   type PipelineStepSlot,
+  type PipelineTeamSelection,
   type StageRecursionConfig,
+  type StudioTeam,
 } from '../engine/ollama_config';
 import {
   runRecursiveAppPipeline,
@@ -97,14 +103,14 @@ const LANGS: Array<{ id: EmitTargetLang; label: string }> = [
 ];
 
 const NAV_LINKS: Array<{ id: Exclude<ActiveTab, 'landing'>; label: string }> = [
-  { id: 'esp32ide', label: 'ESP32 IDE' },
-  { id: 'book', label: 'Book' },
-  { id: 'workbench', label: 'Workbench' },
+  { id: 'book', label: 'Textbook' },
+  { id: 'examples', label: 'Examples' },
   { id: 'lab', label: 'Lab' },
+  { id: 'esp32ide', label: 'Studio 5D' },
+  { id: 'workbench', label: 'Workbench' },
   { id: 'fb0', label: 'fb0 & HWA' },
   { id: 'memory', label: 'Memory' },
   { id: 'instructions', label: 'ISA' },
-  { id: 'examples', label: 'Examples' },
 ];
 
 const SAMPLE_QUERIES = ['klein', 'penrose cat', 'ottawa helix', 'e+pi lattice', '()'];
@@ -732,6 +738,10 @@ export function SelfLandingView({
   const [genChip, setGenChip] = useState<Esp32ChipVariantId>(DEFAULT_ESP32_CONFIG.chip ?? 'esp32_s3');
   const [genProfile, setGenProfile] = useState<Esp32DisplayProfile>(DEFAULT_ESP32_CONFIG.profile);
   const [genEpoc, setGenEpoc] = useState<'single' | 'planet'>('planet');
+  const [genTeam, setGenTeam] = useState<PipelineTeamSelection>(() =>
+    normalizePipelineTeamSelection(loadOllamaConfig().activePipelineTeam)
+  );
+  const [genTeams] = useState<StudioTeam[]>(() => normalizeStudioTeams(loadOllamaConfig().teams));
   const [genBusy, setGenBusy] = useState(false);
   const [genStages, setGenStages] = useState<PipelineStageStatus[]>([]);
   const [genErr, setGenErr] = useState<string | null>(null);
@@ -1018,13 +1028,51 @@ export function SelfLandingView({
           self&amp;&amp;self[256] · 56 Qt&lt;T&gt; · 33 CQNL · Virtual Handlers · 6NF · Stand-alone ESP32 IDE
         </p>
 
+        {/* Compact 3-Goal Quick-Start Strip */}
+        <div
+          aria-label="Three primary workflows"
+          className="pointer-events-auto mt-3 flex w-full max-w-2xl flex-wrap items-center justify-center gap-1.5 font-mono text-[10.5px]"
+        >
+          <button
+            type="button"
+            onClick={() => onNavigate('book')}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-400/35 bg-emerald-500/12 px-2.5 py-1 font-semibold text-emerald-100 backdrop-blur-md transition-colors hover:border-emerald-300/60 hover:bg-emerald-500/22"
+          >
+            <BookOpen className="h-3 w-3 text-emerald-300" />
+            <span>1 · Learn Textbook</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('examples')}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-400/25 bg-slate-950/60 px-2.5 py-1 font-medium text-emerald-200 backdrop-blur-md transition-colors hover:border-emerald-300/50 hover:bg-emerald-500/15"
+          >
+            <span>Examples</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => document.getElementById('self-query-input')?.focus()}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-violet-400/40 bg-violet-500/15 px-2.5 py-1 font-semibold text-violet-100 backdrop-blur-md transition-colors hover:border-violet-300/70 hover:bg-violet-500/25"
+          >
+            <Sparkles className="h-3 w-3 text-violet-300" />
+            <span>2 · AI Build App</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('esp32ide')}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 font-semibold text-sky-100 backdrop-blur-md transition-colors hover:border-sky-300/70 hover:bg-sky-500/25"
+          >
+            <span>3 · Build + AI Parts</span>
+            <ArrowRight className="h-3 w-3 text-sky-300" />
+          </button>
+        </div>
+
         {/* Interactive user query / idea bar: () -> UML Spec -> Recursive Pipeline -> Studio 5D */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             handleProjectQuery();
           }}
-          className="pointer-events-auto mt-6 flex w-full max-w-xl flex-col gap-2 rounded-xl border border-white/18 bg-[#05070E]/75 p-2.5 backdrop-blur-md transition-colors focus-within:border-sky-400/60"
+          className="pointer-events-auto mt-3 flex w-full max-w-2xl flex-col gap-1.5 rounded-xl border border-white/18 bg-[#05070E]/78 p-2 backdrop-blur-md transition-colors focus-within:border-sky-400/60"
         >
           <div className="flex items-center gap-1.5 px-1">
             <span className="shrink-0 font-mono text-sm font-medium text-sky-300/90">(</span>
@@ -1078,6 +1126,30 @@ export function SelfLandingView({
                 <option value="planet">EPOC 4-Lane</option>
                 <option value="single">Single ()</option>
               </select>
+              <select
+                aria-label="Pipeline team selector"
+                value={genTeam}
+                onChange={(e) => {
+                  const next = e.target.value as PipelineTeamSelection;
+                  setGenTeam(next);
+                  const latest = loadOllamaConfig();
+                  const teams = normalizeStudioTeams(latest.teams);
+                  saveOllamaConfig({
+                    ...latest,
+                    teams,
+                    activePipelineTeam: next,
+                    pipelineSteps: resolveTeamPipelineSteps(teams, next),
+                  });
+                }}
+                className="rounded border border-violet-400/40 bg-slate-900/90 px-2 py-1 text-violet-200 focus:border-violet-400 focus:outline-none"
+              >
+                <option value="all">All 3 Teams</option>
+                {genTeams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -1093,7 +1165,9 @@ export function SelfLandingView({
                 onClick={async () => {
                   const idea = queryInput.trim() || 'Rotary dial ambient status controller with tactile button and warm RGB glow';
                   const ollamaCfg = loadOllamaConfig();
-                  const roster = normalizePipelineSteps(ollamaCfg.pipelineSteps, ollamaCfg.stageSteps);
+                  const latestTeams = normalizeStudioTeams(ollamaCfg.teams);
+                  const teamLabel = getTeamDisplayLabel(latestTeams, genTeam);
+                  const roster = resolveTeamPipelineSteps(latestTeams, genTeam);
                   const steps = deriveStageStepsFromPipeline(roster);
                   genAbortRef.current?.abort();
                   const controller = new AbortController();
@@ -1126,6 +1200,7 @@ export function SelfLandingView({
                       epocPlanet: planet,
                       stageSteps: steps,
                       pipelineSteps: roster,
+                      teamLabel,
                       visualModel: ollamaCfg.visualModel,
                       useLlm: true,
                       streamThinking: true,
@@ -1219,7 +1294,7 @@ export function SelfLandingView({
         <div
           role="tablist"
           aria-label="HWA projection dimension"
-          className="pointer-events-auto mt-4 flex items-center gap-1 rounded-md border border-white/12 bg-[#05070E]/60 p-1 backdrop-blur-md"
+          className="pointer-events-auto mt-3 flex items-center gap-1 rounded-md border border-white/12 bg-[#05070E]/60 p-0.5 backdrop-blur-md"
         >
           {DIMS.map((item) => {
             const active = dim === item.id;
@@ -1230,7 +1305,7 @@ export function SelfLandingView({
                 type="button"
                 aria-selected={active}
                 onClick={() => handleSwitchDim(item.id)}
-                className={`whitespace-nowrap shrink-0 rounded px-3 py-1 font-mono text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                className={`whitespace-nowrap shrink-0 rounded px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
                   active
                     ? 'bg-white text-slate-950'
                     : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -1243,14 +1318,14 @@ export function SelfLandingView({
         </div>
 
         {/* Clean primary/secondary CTA row */}
-        <div className="pointer-events-auto mt-5 flex flex-wrap items-center justify-center gap-2">
+        <div className="pointer-events-auto mt-3 flex flex-wrap items-center justify-center gap-1.5">
           <button
             type="button"
             onClick={() => onNavigate('esp32ide')}
-            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-md bg-white px-4 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
           >
-            <span>ESP32 IDE</span>
-            <ArrowRight className="h-4 w-4" />
+            <span>Open Studio 5D</span>
+            <ArrowRight className="h-3.5 w-3.5" />
           </button>
 
           <button

@@ -219,7 +219,7 @@ export function normalizeAiAtoms(raw: unknown): NormalizedAtom6nf[] {
       entityType: sanitizeIdent(item.entityType, 'device'),
       entityId: sanitizeIdent(item.entityId, `node_${i + 1}`),
       attr: sanitizeIdent(item.attr, `metric_${i + 1}`),
-      value: String(item.value ?? '0').slice(0, 48),
+      value: String(item.value ?? '0').slice(0, 240),
       valueType,
     });
   }
@@ -247,7 +247,7 @@ export function normalizeAiSingleHandler(
     id,
     widgetId: targetWidgetId,
     event,
-    label: typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 36) : 'AI Handler',
+    label: typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 64) : 'AI Handler',
     fromState: sanitizeIdent(obj.fromState, 'BOOT').toUpperCase(),
     targetState: sanitizeIdent(obj.targetState, 'RUN').toUpperCase(),
     guardExpr: '1',
@@ -397,7 +397,7 @@ export function normalizeAiAppBundle(
       : 'onClick';
     const hid = `ai_h_${i + 1}`;
     const label =
-      typeof rh.label === 'string' && rh.label.trim() ? rh.label.trim().slice(0, 32) : `Rule ${i + 1}`;
+      typeof rh.label === 'string' && rh.label.trim() ? rh.label.trim().slice(0, 64) : `Rule ${i + 1}`;
     const fromState = sanitizeIdent(rh.fromState, 'BOOT').toUpperCase();
     const targetState = sanitizeIdent(rh.targetState, 'RUN').toUpperCase();
 
@@ -452,7 +452,7 @@ export function normalizeAiAppBundle(
         : 'fsm';
     const dbValue =
       typeof rh.dbValue === 'string' && rh.dbValue.trim()
-        ? rh.dbValue.trim().slice(0, 32)
+        ? rh.dbValue.trim().slice(0, 240)
         : targetState;
     blocks.push({
       id: `${hid}_db`,

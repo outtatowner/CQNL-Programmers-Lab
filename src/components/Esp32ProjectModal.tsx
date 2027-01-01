@@ -167,17 +167,17 @@ export function Esp32ProjectModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-1.5 sm:p-2"
       role="dialog"
       aria-modal="true"
       aria-label="Stand-alone ESP32 projects and USB serial"
       onClick={onClose}
     >
       <div
-        className="flex w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-[#0F141F]"
+        className="flex h-[94vh] max-h-[94vh] w-[96vw] max-w-none flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-[#0F141F]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -215,7 +215,7 @@ export function Esp32ProjectModal({
         </div>
 
         {tab === 'projects' ? (
-          <div className="flex flex-col gap-3 p-4">
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-3">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
@@ -319,7 +319,7 @@ export function Esp32ProjectModal({
               </div>
             )}
 
-            <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">
+            <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">
               {savedProjects.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
                   No local snapshots yet. Save your current napkin sketch, widgets, handlers, and 6NF state to work offline.
@@ -372,8 +372,8 @@ export function Esp32ProjectModal({
             </div>
           </div>
         ) : (
-          <div className="flex flex-col gap-3 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-3">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-slate-600 dark:text-slate-300">
                 Direct browser-to-ESP32 USB CDC monitor @{' '}
                 <span className="font-mono font-semibold tabular-nums">{serialBaud}</span> baud.
@@ -398,7 +398,7 @@ export function Esp32ProjectModal({
               )}
             </div>
 
-            <pre className="h-48 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+            <pre className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
               {serialLog.join('\n')}
             </pre>
 

@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ArrowRight,
-  BookOpen,
   Box,
   Bug,
   Check,
@@ -130,8 +129,20 @@ import { SensorSimPanel } from './SensorSimPanel';
 import { Tensor5dView } from './Tensor5dView';
 import { UmlSchemeStudio } from './UmlSchemeStudio';
 import { OllamaModelConfig } from './OllamaModelConfig';
+import { TeamsPanel } from './TeamsPanel';
+import { ComponentsTextbookPanel } from './ComponentsTextbookPanel';
 import { SpecDocumentPanel } from './SpecDocumentPanel';
 import { CqnlNetProofPanel } from './CqnlNetProofPanel';
+import {
+  clearProjectAutosave,
+  hasMeaningfulProjectState,
+  loadProjectAutosave,
+  markSessionClean,
+  markSessionDirty,
+  saveProjectAutosave,
+  wasPreviousSessionDirty,
+  type ProjectAutosaveEnvelope,
+} from '../engine/project_autosave';
 import {
   approveContractByAi,
   approveContractByHuman,
@@ -278,6 +289,8 @@ export type IdeTab =
   | 'epoc'
   | 'uml'
   | 'cqnlnet'
+  | 'teams'
+  | 'components'
   | 'package'
   | 'guide';
 
@@ -384,6 +397,15 @@ export function Esp32IdeView({
     []
   );
   const [ideTab, setIdeTab] = useState<IdeTab>(initialIdeTab);
+  const [recoveryBanner, setRecoveryBanner] = useState<{
+    envelope: ProjectAutosaveEnvelope;
+    crashed: boolean;
+  } | null>(null);
+  const [lastAutosaveAt, setLastAutosaveAt] = useState<string | null>(null);
+  const autosaveBootCheckedRef = useRef(false);
+  const latestWorkingSetRef = useRef<CqnlProjectWorkingSet | null>(null);
+  const latestIdeTabRef = useRef<IdeTab>(initialIdeTab);
+  latestIdeTabRef.current = ideTab;
   const [config, setConfig] = useState<Esp32BoardConfig>(() => ({
     ...DEFAULT_ESP32_CONFIG,
     pins: { ...DEFAULT_ESP32_CONFIG.pins },
@@ -985,6 +1007,13 @@ export function Esp32IdeView({
 
   const handleRefineActiveSpec = useCallback(async () => {
     if (specRefining) return;
+    if (latestWorkingSetRef.current) {
+      const saved = saveProjectAutosave(latestWorkingSetRef.current, {
+        activeTab: latestIdeTabRef.current,
+        reason: 'before_ai',
+      });
+      if (saved.ok && saved.envelope) setLastAutosaveAt(saved.envelope.savedAt);
+    }
     const wasSealed = specDoc?.status === 'contract_sealed';
     setSpecRefining(true);
     try {
@@ -1757,8 +1786,8 @@ export function Esp32IdeView({
     ]);
   }, [config, epocPlanet, ideaPrompt, liveSummary.safeIdent, specDoc, umlModel]);
 
-  const handleSaveProjectToDisk = useCallback(() => {
-    const workingSet: CqnlProjectWorkingSet = {
+  const buildWorkingSet = useCallback((): CqnlProjectWorkingSet => {
+    return {
       schema: 'cqnl-working-set-v1',
       projectId: activeProjectId,
       name: wysiwygAppName || napkinDoc.title || liveSummary.safeIdent || 'cqnl_project',
@@ -1790,20 +1819,6 @@ export function Esp32IdeView({
       napkinDoc: cloneNapkinDoc(napkinDoc),
       specDoc,
     };
-    const sealed = sealCqnlProject(workingSet, flashFiles);
-    downloadBytes(
-      new TextEncoder().encode(sealed.text),
-      sealed.filename,
-      'application/octet-stream'
-    );
-    setToasts([
-      {
-        id: `cqnl-save-${Date.now().toString(36)}`,
-        severity: 'ok',
-        source: 'CQNL · Sealed',
-        message: `Saved "${sealed.filename}" · CRC32 ${sealed.seal.payloadCrc32} · ${sealed.seal.deploymentFileCount} deployment files.`,
-      },
-    ]);
   }, [
     activeKitProjectId,
     activeProjectId,
@@ -1817,7 +1832,6 @@ export function Esp32IdeView({
     epocPlanet,
     fbBindTarget,
     fileOverrides,
-    flashFiles,
     fsmStateId,
     handlers,
     hwaStore,
@@ -1837,6 +1851,123 @@ export function Esp32IdeView({
     wysiwygWidgets,
   ]);
 
+  const applyWorkingSet = useCallback(
+    (ws: CqnlProjectWorkingSet) => {
+      setActiveProjectId(ws.projectId ?? null);
+      setConfig({ ...ws.config, pins: { ...ws.config.pins } });
+      setUiSpec(ws.uiSpec);
+      setLogicMode(ws.logicMode);
+      setDisplaySource(ws.displaySource);
+      setLispCode(ws.lispCode);
+      setAsmCode(ws.asmCode);
+      setQtLayoutCpp(ws.qtLayoutCpp);
+      setWysiwygAppName(ws.wysiwygAppName);
+      setWysiwygWidgets(ws.wysiwygWidgets);
+      setAppliedAppName(ws.appliedAppName);
+      setAppliedWidgets(ws.appliedWidgets);
+      setIdeaPrompt(ws.ideaPrompt);
+      setFbBindTarget(ws.fbBindTarget);
+      setFileOverrides(ws.fileOverrides ? { ...ws.fileOverrides } : {});
+      setCustomFiles(ws.customFiles ? ws.customFiles.map((cf) => ({ ...cf })) : []);
+      setHandlers(ws.handlers);
+      setFsmStateId(ws.fsmStateId || 'BOOT');
+      updateDisk(() => ws.disk6nf);
+      setHwaStore(ws.hwaStore);
+      setQuadbitLattice(ws.quadbitLattice);
+      setVoxelWorld(ws.voxelWorld);
+      setEpocPlanet(ws.epocPlanet);
+      setUmlModel(ws.umlModel);
+      setProjectScope(ws.projectScope);
+      setActiveKitProjectId(ws.activeKitProjectId ?? null);
+      setNapkinDoc(cloneNapkinDoc(ws.napkinDoc));
+      setSpecDoc(ws.specDoc ? ensureSpecContractFields(ws.specDoc) : null);
+      setCustomOutOverride(null);
+      setFb0Epoch((e) => e + 1);
+    },
+    [updateDisk]
+  );
+
+  // Keep latest working set ref fresh for synchronous unload/visibility flushes
+  latestWorkingSetRef.current = useMemo(() => buildWorkingSet(), [buildWorkingSet]);
+
+  // Recover auto-saved project on mount (detecting unexpected exit / LLM crash via dirty sentinel)
+  useEffect(() => {
+    if (autosaveBootCheckedRef.current) return;
+    autosaveBootCheckedRef.current = true;
+    const crashed = wasPreviousSessionDirty();
+    if (!initialGeneratedApp) {
+      const loaded = loadProjectAutosave();
+      if (loaded.found && loaded.valid && loaded.envelope) {
+        if (hasMeaningfulProjectState(loaded.envelope.workingSet)) {
+          applyWorkingSet(loaded.envelope.workingSet);
+          setLastAutosaveAt(loaded.envelope.savedAt);
+          setRecoveryBanner({ envelope: loaded.envelope, crashed });
+        }
+      }
+    }
+    markSessionDirty();
+  }, [applyWorkingSet, initialGeneratedApp]);
+
+  // Debounced auto-save whenever working set mutates
+  useEffect(() => {
+    if (!autosaveBootCheckedRef.current) return;
+    const ws = latestWorkingSetRef.current;
+    if (!ws || !hasMeaningfulProjectState(ws)) return;
+    const timer = window.setTimeout(() => {
+      markSessionDirty();
+      const res = saveProjectAutosave(ws, {
+        activeTab: latestIdeTabRef.current,
+        reason: 'debounced',
+      });
+      if (res.ok && res.envelope) {
+        setLastAutosaveAt(res.envelope.savedAt);
+      }
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [buildWorkingSet, ideTab]);
+
+  // Flush synchronously before unload/hide so crashes or reloads preserve the exact latest state
+  useEffect(() => {
+    const flush = (reason: 'unload' | 'visibility') => {
+      const ws = latestWorkingSetRef.current;
+      if (!ws || !hasMeaningfulProjectState(ws)) return;
+      saveProjectAutosave(ws, { activeTab: latestIdeTabRef.current, reason });
+    };
+    const onBeforeUnload = () => flush('unload');
+    const onPageHide = () => flush('unload');
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flush('visibility');
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const handleSaveProjectToDisk = useCallback(() => {
+    const workingSet = buildWorkingSet();
+    const res = saveProjectAutosave(workingSet, { activeTab: ideTab, reason: 'manual' });
+    if (res.ok && res.envelope) setLastAutosaveAt(res.envelope.savedAt);
+    const sealed = sealCqnlProject(workingSet, flashFiles);
+    downloadBytes(
+      new TextEncoder().encode(sealed.text),
+      sealed.filename,
+      'application/octet-stream'
+    );
+    setToasts([
+      {
+        id: `cqnl-save-${Date.now().toString(36)}`,
+        severity: 'ok',
+        source: 'CQNL · Sealed',
+        message: `Saved "${sealed.filename}" · CRC32 ${sealed.seal.payloadCrc32} · ${sealed.seal.deploymentFileCount} deployment files.`,
+      },
+    ]);
+  }, [buildWorkingSet, flashFiles, ideTab]);
+
   const handleOpenProjectFromDisk = useCallback(
     async (file: File) => {
       try {
@@ -1855,36 +1986,10 @@ export function Esp32IdeView({
           return;
         }
         const ws = result.workingSet;
-        setActiveProjectId(ws.projectId ?? null);
-        setConfig({ ...ws.config, pins: { ...ws.config.pins } });
-        setUiSpec(ws.uiSpec);
-        setLogicMode(ws.logicMode);
-        setDisplaySource(ws.displaySource);
-        setLispCode(ws.lispCode);
-        setAsmCode(ws.asmCode);
-        setQtLayoutCpp(ws.qtLayoutCpp);
-        setWysiwygAppName(ws.wysiwygAppName);
-        setWysiwygWidgets(ws.wysiwygWidgets);
-        setAppliedAppName(ws.appliedAppName);
-        setAppliedWidgets(ws.appliedWidgets);
-        setIdeaPrompt(ws.ideaPrompt);
-        setFbBindTarget(ws.fbBindTarget);
-        setFileOverrides(ws.fileOverrides ? { ...ws.fileOverrides } : {});
-        setCustomFiles(ws.customFiles ? ws.customFiles.map((cf) => ({ ...cf })) : []);
-        setHandlers(ws.handlers);
-        setFsmStateId(ws.fsmStateId || 'BOOT');
-        updateDisk(() => ws.disk6nf);
-        setHwaStore(ws.hwaStore);
-        setQuadbitLattice(ws.quadbitLattice);
-        setVoxelWorld(ws.voxelWorld);
-        setEpocPlanet(ws.epocPlanet);
-        setUmlModel(ws.umlModel);
-        setProjectScope(ws.projectScope);
-        setActiveKitProjectId(ws.activeKitProjectId ?? null);
-        setNapkinDoc(cloneNapkinDoc(ws.napkinDoc));
-        setSpecDoc(ws.specDoc ? ensureSpecContractFields(ws.specDoc) : null);
-        setCustomOutOverride(null);
-        setFb0Epoch((e) => e + 1);
+        applyWorkingSet(ws);
+        setRecoveryBanner(null);
+        const res = saveProjectAutosave(ws, { activeTab: ideTab, reason: 'manual' });
+        if (res.ok && res.envelope) setLastAutosaveAt(res.envelope.savedAt);
         setHandlerFireLog([
           `[cqnl] Restored "${ws.name}" · seal ${result.seal.payloadCrc32} verified (${result.deploymentPackage.fileCount} deployment files).`,
         ]);
@@ -1907,7 +2012,7 @@ export function Esp32IdeView({
         ]);
       }
     },
-    [updateDisk]
+    [applyWorkingSet, ideTab]
   );
 
   const handleDownloadSingleFile = () => {
@@ -2226,8 +2331,13 @@ export function Esp32IdeView({
     setNapkinDoc({ title: CLEAN_STUDIO_APP_NAME, note: '', strokes: [], stamps: [], wires: [] });
     setUiSpec({ ...EMPTY_UI_SPEC, widgets: [] });
     updateDisk(() => createDiskFromDataset('empty'));
+    setSpecDoc(null);
     setFileOverrides({});
     setCustomFiles([]);
+    clearProjectAutosave();
+    markSessionClean();
+    setLastAutosaveAt(null);
+    setRecoveryBanner(null);
     setFb0Epoch((e) => e + 1);
   };
 
@@ -2304,9 +2414,59 @@ export function Esp32IdeView({
     setFb0Epoch((e) => e + 1);
   };
 
+  const recoveryBannerNode = recoveryBanner ? (
+    <div
+      role="status"
+      aria-label="Project auto-save recovery"
+      className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 font-mono text-[11px] ${
+        recoveryBanner.crashed
+          ? 'border-amber-400/70 bg-amber-50 text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-100'
+          : 'border-emerald-400/60 bg-emerald-50 text-emerald-950 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-100'
+      }`}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="font-bold">
+          {recoveryBanner.crashed
+            ? 'Recovered state after unexpected exit'
+            : 'Restored auto-saved draft'}
+        </span>
+        <span className="truncate opacity-85">
+          &ldquo;{recoveryBanner.envelope.workingSet.name || 'cqnl_project'}&rdquo; ·{' '}
+          {new Date(recoveryBanner.envelope.savedAt).toLocaleTimeString()} · CRC32{' '}
+          {recoveryBanner.envelope.crc32}
+          {recoveryBanner.envelope.compacted ? ' · compacted' : ''}
+        </span>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setRecoveryBanner(null)}
+          className="rounded bg-emerald-600 px-2 py-0.5 text-[10.5px] font-bold text-white hover:bg-emerald-500 dark:bg-emerald-500 dark:text-slate-950"
+        >
+          Keep Recovered
+        </button>
+        <button
+          type="button"
+          onClick={handleSaveProjectToDisk}
+          className="rounded border border-slate-400/60 bg-white/80 px-2 py-0.5 text-[10.5px] font-semibold text-slate-800 hover:bg-white dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+        >
+          Download .cqnl
+        </button>
+        <button
+          type="button"
+          onClick={handleResetCleanProject}
+          className="rounded border border-rose-400/60 bg-rose-50 px-2 py-0.5 text-[10.5px] font-semibold text-rose-800 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200"
+        >
+          Start Fresh
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   if (ideTab === 'studio') {
     return (
       <>
+        {recoveryBannerNode}
         <Mc5dFlowStudio
           theme={theme}
           config={config}
@@ -2397,6 +2557,8 @@ export function Esp32IdeView({
           onApplyAiApp={handleApplyAiApp}
           specDoc={specDoc}
           umlModel={umlModel}
+          ideaPrompt={ideaPrompt}
+          onChangeIdeaPrompt={setIdeaPrompt}
           onOpenSpecPanel={() => setSpecModalOpen(true)}
           onApplyPipelineResult={handleApplyPipelineResult}
           onResetCleanProject={handleResetCleanProject}
@@ -2455,15 +2617,16 @@ export function Esp32IdeView({
           role="dialog"
           aria-modal="true"
           aria-label="Specification Document"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-1.5 backdrop-blur-xs sm:p-2"
           onClick={() => setSpecModalOpen(false)}
         >
           <div
-            className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl shadow-2xl"
+            className="flex h-[96vh] max-h-[96vh] w-[98vw] max-w-none flex-col overflow-hidden rounded-xl shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <SpecDocumentPanel
               spec={specDoc}
+              fullHeight
               refining={specRefining}
               onRefineRound={() => void handleRefineActiveSpec()}
               onHumanApprove={handleHumanApproveSpec}
@@ -2491,7 +2654,7 @@ export function Esp32IdeView({
 
       <div className="relative z-10 flex min-h-0 flex-1 flex-col">
         {/* Frosted Studio 5D Top Bar */}
-        <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/85 px-2.5 py-1.5 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0D121C]/85">
+        <header className="sticky top-0 z-30 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/85 px-2 py-1 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0D121C]/85">
           <div className="flex min-w-0 items-center gap-2">
             <NerdyAppHeaderExpr
               appName={wysiwygAppName}
@@ -2615,16 +2778,8 @@ export function Esp32IdeView({
           </nav>
 
           {/* Compact Right Action Cluster */}
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             <nav aria-label="Suite navigation" className="hidden items-center gap-0.5 lg:flex">
-              <button
-                type="button"
-                onClick={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-              >
-                <BookOpen className="h-3 w-3" />
-                <span>Textbook</span>
-              </button>
               <button
                 type="button"
                 onClick={() => onNavigate('workbench')}
@@ -2707,6 +2862,7 @@ export function Esp32IdeView({
           onSelectPrimary={(tab) => setIdeTab(tab)}
           onSelectSecondary={(tab) => setIdeTab(tab)}
           onOpenTextbook={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
+          onOpenExamples={() => onNavigate('examples')}
           onOpenSpec={() => setSpecModalOpen(true)}
           specScore={specDoc?.ratificationScore ?? null}
           isContractSealed={specDoc?.status === 'contract_sealed'}
@@ -2773,6 +2929,15 @@ export function Esp32IdeView({
                 </>
               )}
 
+              {lastAutosaveAt && (
+                <span
+                  title={`Auto-saved locally at ${new Date(lastAutosaveAt).toLocaleString()}`}
+                  className="hidden font-mono text-[10px] text-emerald-700 tabular-nums 2xl:inline dark:text-emerald-300"
+                >
+                  Saved {new Date(lastAutosaveAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                </span>
+              )}
+
               <span className="hidden font-mono text-[10px] text-slate-500 tabular-nums xl:inline dark:text-slate-400">
                 {(budget.totalSramBytes / 1024).toFixed(0)}KB ({sramPct}%) ·{' '}
                 {meta.width > 0 ? `${meta.width}×${meta.height}${meta.shape === 'round' ? 'Ø' : ''}` : 'headless'}
@@ -2780,6 +2945,8 @@ export function Esp32IdeView({
             </>
           }
         />
+
+        {recoveryBannerNode}
 
         <main className="flex w-full flex-1 flex-col gap-2 overflow-x-hidden p-2">
 
@@ -2795,7 +2962,7 @@ export function Esp32IdeView({
 
       {/* Portal-in Breadcrumb: shown for secondary tools (Scope-family panels render their own unified instrument header) */}
       {ideTab !== 'voxel' &&
-        !['oscilloscope', 'epoc', 'uml', 'quadbit5d', 'narrative', 'hwa', 'wysiwyg', 'logic', 'datastore', 'handlers'].includes(ideTab) &&
+        !['oscilloscope', 'epoc', 'uml', 'quadbit5d', 'narrative', 'hwa', 'wysiwyg', 'logic', 'datastore', 'handlers', 'teams', 'components'].includes(ideTab) &&
         (() => {
         if (ideTab === 'cqnlnet') {
           return (
@@ -2817,7 +2984,13 @@ export function Esp32IdeView({
             </div>
           );
         }
-        if (ideTab === 'epoc' || ideTab === 'uml' || ideTab === 'oscilloscope') {
+        if (
+          ideTab === 'epoc' ||
+          ideTab === 'uml' ||
+          ideTab === 'oscilloscope' ||
+          ideTab === 'teams' ||
+          ideTab === 'components'
+        ) {
           return null;
         }
         const activePortal = getPortalByTab(ideTab);
@@ -3605,6 +3778,31 @@ export function Esp32IdeView({
         <CqnlNetProofPanel onLoadProjectBundle={handleLoadCqnlNetBundle} />
       )}
 
+      {ideTab === 'teams' && (
+        <TeamsPanel
+          onBackToStudio={() => setIdeTab('studio')}
+          onOpenOllama={() => setOllamaModalOpen(true)}
+        />
+      )}
+
+      {ideTab === 'components' && (
+        <ComponentsTextbookPanel
+          onBackToStudio={() => setIdeTab('studio')}
+          onLoadUmlEntities={(model) => {
+            setUmlModel(model);
+            setIdeTab('uml');
+            setToasts([
+              {
+                id: `kb-uml-${Date.now().toString(36)}`,
+                severity: 'ok',
+                source: 'Components KB → UML',
+                message: `Loaded ${model.classes.length} HWA entities and ${model.relations.length} relations into UML→Scheme.`,
+              },
+            ]);
+          }}
+        />
+      )}
+
       {ideTab === 'oscilloscope' && (
         <OscilloscopeDebuggerView
           variant="panel"
@@ -4013,14 +4211,17 @@ export function Esp32IdeView({
           role="dialog"
           aria-modal="true"
           aria-label="Ollama Configuration"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-1.5 backdrop-blur-xs sm:p-2"
           onClick={() => setOllamaModalOpen(false)}
         >
           <div
-            className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl shadow-2xl"
+            className="max-h-[96vh] h-[96vh] w-[98vw] max-w-none overflow-y-auto rounded-xl shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <OllamaModelConfig onClose={() => setOllamaModalOpen(false)} />
+            <OllamaModelConfig
+              onClose={() => setOllamaModalOpen(false)}
+              onOpenTeams={() => setIdeTab('teams')}
+            />
           </div>
         </div>
       )}
@@ -4029,15 +4230,16 @@ export function Esp32IdeView({
           role="dialog"
           aria-modal="true"
           aria-label="Specification Document"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-1.5 backdrop-blur-xs sm:p-2"
           onClick={() => setSpecModalOpen(false)}
         >
           <div
-            className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl shadow-2xl"
+            className="flex h-[96vh] max-h-[96vh] w-[98vw] max-w-none flex-col overflow-hidden rounded-xl shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <SpecDocumentPanel
               spec={specDoc}
+              fullHeight
               refining={specRefining}
               onRefineRound={() => void handleRefineActiveSpec()}
               onHumanApprove={handleHumanApproveSpec}

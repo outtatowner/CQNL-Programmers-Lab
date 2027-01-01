@@ -27,6 +27,7 @@ import {
   Lock,
   Printer,
   RefreshCw,
+  ScrollText,
   ShieldCheck,
   Sparkles,
   Unlock,
@@ -53,9 +54,10 @@ interface SpecDocumentPanelProps {
   onSendToStudio?: () => void;
   onClose?: () => void;
   compact?: boolean;
+  fullHeight?: boolean;
 }
 
-type SpecTab = 'overview' | 'rounds' | 'markdown' | 'llm';
+type SpecTab = 'overview' | 'rounds' | 'logs' | 'markdown' | 'llm';
 
 export function SpecDocumentPanel({
   spec: rawSpec,
@@ -69,9 +71,11 @@ export function SpecDocumentPanel({
   onSendToStudio,
   onClose,
   compact = false,
+  fullHeight = false,
 }: SpecDocumentPanelProps) {
   const [tab, setTab] = useState<SpecTab>('overview');
-  const [copiedMode, setCopiedMode] = useState<'md' | 'json' | 'prompt' | null>(null);
+  const [logFilter, setLogFilter] = useState<'all' | 'info' | 'out' | 'error'>('all');
+  const [copiedMode, setCopiedMode] = useState<'md' | 'json' | 'prompt' | 'logs' | null>(null);
   const [reopening, setReopening] = useState(false);
   const [reopenReason, setReopenReason] = useState('');
 
@@ -79,8 +83,46 @@ export function SpecDocumentPanel({
   const equivalence = useMemo(() => (spec ? verifySpecEquivalence(spec) : null), [spec]);
   const llmJson = useMemo(() => (spec ? renderLlmContractJson(spec) : ''), [spec]);
   const llmPrompt = useMemo(() => (spec ? renderLlmSystemPromptBundle(spec) : ''), [spec]);
+  const genLogs = spec?.generationLogs ?? [];
+  const filteredLogs = useMemo(
+    () => (logFilter === 'all' ? genLogs : genLogs.filter((entry) => entry.level === logFilter)),
+    [genLogs, logFilter]
+  );
+  const logCounts = useMemo(() => {
+    let info = 0;
+    let out = 0;
+    let error = 0;
+    for (const e of genLogs) {
+      if (e.level === 'info') info += 1;
+      else if (e.level === 'out') out += 1;
+      else if (e.level === 'error') error += 1;
+    }
+    return { all: genLogs.length, info, out, error };
+  }, [genLogs]);
+  const formattedLogsText = useMemo(() => {
+    if (!spec) return '';
+    const lines = [
+      `# ${spec.title} — Generation & Provenance Log`,
+      `# Spec ID: ${spec.id} | Version: v${spec.version} | CRC32: ${spec.semanticCrc32}`,
+      `# Idea: ${spec.ideaPrompt}`,
+      `# Entries: ${genLogs.length} (INFO=${logCounts.info}, OUT=${logCounts.out}, ERROR=${logCounts.error})`,
+      '--------------------------------------------------------------------------------',
+      ...genLogs.map((e) => {
+        const actor = e.actor ? ` (${e.actor})` : '';
+        const slot = e.slotId ? `#${e.slotId}` : '';
+        const dur = typeof e.durationMs === 'number' ? ` [${e.durationMs}ms]` : '';
+        const head = `[${e.timestamp}] #${String(e.seq).padStart(4, '0')} [${e.level.toUpperCase().padEnd(5, ' ')}] [${e.stage}${slot}]${actor}${dur} ${e.message}`;
+        if (!e.detail) return head;
+        return `${head}\n${e.detail
+          .split(/\r?\n/)
+          .map((d) => `    | ${d}`)
+          .join('\n')}`;
+      }),
+    ];
+    return `${lines.join('\n')}\n`;
+  }, [spec, genLogs, logCounts]);
 
-  const copyText = async (mode: 'md' | 'json' | 'prompt', text: string) => {
+  const copyText = async (mode: 'md' | 'json' | 'prompt' | 'logs', text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedMode(mode);
@@ -139,13 +181,15 @@ export function SpecDocumentPanel({
   return (
     <section
       className={`flex flex-col rounded-xl border bg-white text-slate-900 dark:bg-[#0E131D] dark:text-slate-100 ${
+        fullHeight ? 'h-full min-h-0' : ''
+      } ${
         isSealed
           ? 'border-emerald-400/70 dark:border-emerald-500/50'
           : 'border-slate-200 dark:border-slate-800'
-      } ${compact ? 'p-3' : 'p-4'}`}
+      } ${compact ? 'p-2.5' : 'p-2.5 sm:p-3'}`}
     >
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+      <div className="flex shrink-0 flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             {isSealed ? (
@@ -203,7 +247,7 @@ export function SpecDocumentPanel({
 
       {/* Human-AI Quorum Contract Strip */}
       <div
-        className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
+        className={`mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 ${
           isSealed
             ? 'border-emerald-300/80 bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-emerald-500/10'
             : 'border-amber-300/70 bg-amber-50/60 dark:border-amber-500/35 dark:bg-amber-500/10'
@@ -307,7 +351,7 @@ export function SpecDocumentPanel({
       )}
 
       {/* Readiness Progress + Hardware Preset Strip */}
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-[#0B0F17]">
+      <div className="mt-1.5 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0B0F17]">
         <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
           <span className="inline-flex items-center gap-1 rounded bg-slate-200/80 px-1.5 py-0.5 font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
             <Cpu className="h-3 w-3" />
@@ -332,12 +376,13 @@ export function SpecDocumentPanel({
       </div>
 
       {/* Tabs + Action Buttons */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-[#0B0F17]">
           {(
             [
               { id: 'overview', label: 'Overview & Qualia', icon: FileText },
               { id: 'rounds', label: `History (${spec.rounds.length})`, icon: History },
+              { id: 'logs', label: `Logs (${genLogs.length})`, icon: ScrollText },
               { id: 'markdown', label: 'Human MD', icon: Copy },
               { id: 'llm', label: 'LLM Spec', icon: Braces },
             ] as const
@@ -421,9 +466,36 @@ export function SpecDocumentPanel({
       </div>
 
       {/* Tab Content */}
-      <div className={`mt-3 min-h-0 flex-1 overflow-y-auto ${compact ? 'max-h-[420px]' : 'max-h-[60vh]'}`}>
+      <div className={`mt-2 min-h-0 flex-1 overflow-y-auto ${fullHeight ? '' : compact ? 'max-h-[420px]' : 'max-h-[68vh]'}`}>
         {tab === 'overview' && (
-          <div className="space-y-3 text-xs">
+          <div className="space-y-2 text-xs">
+            {/* Prose Preamble */}
+            <div className="rounded-lg border border-sky-200/80 bg-sky-50/40 p-3 dark:border-sky-500/30 dark:bg-sky-500/5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-mono text-[10px] font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+                  Preamble &amp; Provenance Narrative
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setTab('logs')}
+                  className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-sky-700 hover:underline dark:text-sky-300"
+                >
+                  <ScrollText className="h-3 w-3" />
+                  <span>View {genLogs.length} generation log{genLogs.length === 1 ? '' : 's'}</span>
+                </button>
+              </div>
+              <div className="mt-1.5 space-y-2 text-[11.5px] leading-relaxed text-slate-800 dark:text-slate-200">
+                {spec.prosePreamble
+                  .split(/\n\n+/)
+                  .filter((p) => p.trim().length > 0)
+                  .map((paragraph, idx) => (
+                    <p key={idx} className="break-words">
+                      {paragraph}
+                    </p>
+                  ))}
+              </div>
+            </div>
+
             <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-[#0B0F17]">
               <h3 className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Executive Summary
@@ -431,8 +503,11 @@ export function SpecDocumentPanel({
               <p className="mt-1 leading-relaxed text-slate-800 dark:text-slate-200">
                 {spec.executiveSummary}
               </p>
-              <div className="mt-2 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+              <div className="mt-2 break-words font-mono text-[10px] text-slate-500 dark:text-slate-400">
                 Idea: &ldquo;{spec.ideaPrompt}&rdquo;
+              </div>
+              <div className="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                Scope: {spec.classes.length} classes · {spec.relations.length} relations · {spec.states.length} transitions · {spec.bindings.length} bindings · {spec.stories.storyCount} user stories · {spec.rounds.length} rounds · {genLogs.length} logs
               </div>
             </div>
 
@@ -444,7 +519,7 @@ export function SpecDocumentPanel({
                 </div>
                 <ul className="mt-1 space-y-1 text-[11px] text-sky-950 dark:text-sky-100">
                   {spec.stories.datum.length > 0 ? (
-                    spec.stories.datum.map((d, i) => <li key={i}>• {d}</li>)
+                    spec.stories.datum.map((d, i) => <li key={i} className="break-words leading-relaxed">• {d}</li>)
                   ) : (
                     <li className="italic opacity-65">No datum clauses yet</li>
                   )}
@@ -456,7 +531,7 @@ export function SpecDocumentPanel({
                 </div>
                 <ul className="mt-1 space-y-1 text-[11px] text-violet-950 dark:text-violet-100">
                   {spec.stories.factum.length > 0 ? (
-                    spec.stories.factum.map((f, i) => <li key={i}>• {f}</li>)
+                    spec.stories.factum.map((f, i) => <li key={i} className="break-words leading-relaxed">• {f}</li>)
                   ) : (
                     <li className="italic opacity-65">No factum rules yet</li>
                   )}
@@ -468,7 +543,7 @@ export function SpecDocumentPanel({
                 </div>
                 <ul className="mt-1 space-y-1 text-[11px] text-emerald-950 dark:text-emerald-100">
                   {spec.stories.qualia.length > 0 ? (
-                    spec.stories.qualia.map((q, i) => <li key={i}>• {q}</li>)
+                    spec.stories.qualia.map((q, i) => <li key={i} className="break-words leading-relaxed">• {q}</li>)
                   ) : (
                     <li className="italic opacity-65">No qualia specifics yet</li>
                   )}
@@ -483,7 +558,7 @@ export function SpecDocumentPanel({
                   <span>Compounded Datum+Factum Splits ({spec.stories.compounded.length})</span>
                 </div>
                 {spec.stories.compounded.map((c, i) => (
-                  <div key={i} className="truncate">
+                  <div key={i} className="leading-relaxed break-words">
                     • &ldquo;{c.clause}&rdquo; → datum: <strong>{c.datumHint}</strong> | factum:{' '}
                     <strong>{c.factumHint}</strong>
                   </div>
@@ -501,15 +576,17 @@ export function SpecDocumentPanel({
                       <th className="px-2.5 py-1.5">Kind</th>
                       <th className="px-2.5 py-1.5">Pins</th>
                       <th className="px-2.5 py-1.5">Qt&lt;T&gt; / Bus</th>
+                      <th className="px-2.5 py-1.5">Grounding</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {spec.bindings.map((b) => (
                       <tr key={b.partId}>
-                        <td className="px-2.5 py-1.5 font-semibold">{b.label} ({b.partId})</td>
-                        <td className="px-2.5 py-1.5 uppercase">{b.hwKind}</td>
-                        <td className="px-2.5 py-1.5">{b.pins}</td>
-                        <td className="px-2.5 py-1.5 text-slate-600 dark:text-slate-300">{b.role}</td>
+                        <td className="px-2.5 py-1.5 align-top font-semibold">{b.label} ({b.partId})</td>
+                        <td className="px-2.5 py-1.5 align-top uppercase">{b.hwKind}</td>
+                        <td className="px-2.5 py-1.5 align-top">{b.pins}</td>
+                        <td className="px-2.5 py-1.5 align-top text-slate-600 dark:text-slate-300">{b.role}</td>
+                        <td className="px-2.5 py-1.5 align-top break-words text-slate-600 dark:text-slate-300">{b.datumSource}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -517,46 +594,97 @@ export function SpecDocumentPanel({
               </div>
             )}
 
-            {/* Classes & Invariants */}
+            {/* Classes, Attributes, Operations, Relations & Invariants */}
             <div className="grid gap-2 md:grid-cols-2">
               <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-[#0B0F17]">
                 <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                  Classes &amp; Invariants ({spec.classes.length})
+                  Classes, Members &amp; Invariants ({spec.classes.length})
                 </div>
                 <div className="mt-1.5 space-y-1.5">
                   {spec.classes.map((c) => (
                     <div key={c.name} className="rounded border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-800 dark:bg-[#0E131D]">
-                      <div className="font-mono text-[11px] font-bold">
-                        {c.name}{' '}
-                        <span className="font-normal text-slate-500">&lt;&lt;{c.stereotype}&gt;&gt;</span>
+                      <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] font-bold">
+                        <span>
+                          {c.name}{' '}
+                          <span className="font-normal text-slate-500">&lt;&lt;{c.stereotype}&gt;&gt;</span>
+                        </span>
+                        <span className="text-[9.5px] font-normal text-slate-500">
+                          core {c.core} · slot {c.threadSlot}
+                        </span>
                       </div>
+                      {c.attributes.length > 0 && (
+                        <div className="mt-1 break-words font-mono text-[10px] text-slate-700 dark:text-slate-300">
+                          <span className="font-semibold text-slate-500">attr:</span> {c.attributes.join('; ')}
+                        </div>
+                      )}
+                      {c.operations.length > 0 && (
+                        <div className="mt-0.5 break-words font-mono text-[10px] text-sky-800 dark:text-sky-300">
+                          <span className="font-semibold text-slate-500">ops:</span> {c.operations.join('; ')}
+                        </div>
+                      )}
                       {c.invariants.length > 0 && (
-                        <div className="mt-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
-                          inv: {c.invariants.join(' ∧ ')}
+                        <div className="mt-0.5 break-words font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                          <span className="font-semibold text-slate-500">inv:</span> {c.invariants.join(' ∧ ')}
                         </div>
                       )}
                     </div>
                   ))}
                 </div>
+                {spec.relations.length > 0 && (
+                  <div className="mt-2 border-t border-slate-200 pt-2 dark:border-slate-800">
+                    <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                      Relations ({spec.relations.length})
+                    </div>
+                    <ul className="mt-1 space-y-0.5 font-mono text-[10px] text-slate-700 dark:text-slate-300">
+                      {spec.relations.map((r, i) => (
+                        <li key={i} className="break-words">
+                          • {r.from} --({r.kind}: {r.label})--&gt; {r.to}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
-              <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-[#0B0F17]">
-                <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                  States &amp; Verification ({spec.verification.passedCount}/{spec.verification.contractCount})
-                </div>
-                <div className="mt-1.5 space-y-1 font-mono text-[10px]">
-                  {spec.states.map((s, i) => (
-                    <div key={i} className="text-slate-700 dark:text-slate-300">
-                      {s.owner}: <strong>{s.from}</strong> → <strong>{s.to}</strong> ({s.event})
-                    </div>
-                  ))}
-                  {spec.states.length === 0 && (
-                    <div className="italic text-slate-500">No explicit FSM transitions yet</div>
-                  )}
-                  <div className="mt-2 border-t border-slate-200 pt-1.5 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                    VM: {spec.verification.asmOps} ops · {spec.verification.vmCycles} cycles ·{' '}
-                    {spec.verification.allContractsPass ? 'CONTRACTS PASS' : 'CHECK CONTRACTS'}
+              <div className="space-y-2">
+                <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-[#0B0F17]">
+                  <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                    State Transitions ({spec.states.length})
                   </div>
+                  <div className="mt-1.5 space-y-1 font-mono text-[10px]">
+                    {spec.states.map((s, i) => (
+                      <div key={i} className="break-words rounded border border-slate-200/70 bg-white px-2 py-1 text-slate-700 dark:border-slate-800 dark:bg-[#0E131D] dark:text-slate-300">
+                        <strong>{s.owner}</strong>: <code>{s.from}</code> → <code>{s.to}</code> on <strong>{s.event}</strong>
+                        <span className="text-slate-500"> [guard: {s.guard}]</span>
+                        <span className="text-sky-700 dark:text-sky-300"> ⇒ {s.action}</span>
+                      </div>
+                    ))}
+                    {spec.states.length === 0 && (
+                      <div className="italic text-slate-500">No explicit FSM transitions yet</div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-[#0B0F17]">
+                  <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                    Verification, Boundaries &amp; Non-Claims ({spec.verification.passedCount}/{spec.verification.contractCount})
+                  </div>
+                  <div className="mt-1 font-mono text-[10px] text-slate-700 dark:text-slate-300">
+                    VM: {spec.verification.asmOps} ops · {spec.verification.vmCycles} cycles · output=[{spec.verification.vmOutput.join(', ')}] ·{' '}
+                    <strong className={spec.verification.allContractsPass ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}>
+                      {spec.verification.allContractsPass ? 'CONTRACTS PASS' : 'CHECK CONTRACTS'}
+                    </strong>
+                  </div>
+                  <ul className="mt-1.5 space-y-0.5 font-mono text-[10px] text-emerald-800 dark:text-emerald-300">
+                    {spec.verification.boundaryChecks.map((b, i) => (
+                      <li key={i} className="break-words">✓ {b}</li>
+                    ))}
+                  </ul>
+                  <ul className="mt-1.5 space-y-0.5 border-t border-slate-200 pt-1.5 font-mono text-[10px] text-amber-800 dark:border-slate-800 dark:text-amber-300">
+                    {spec.verification.nonClaims.map((n, i) => (
+                      <li key={i} className="break-words">! Non-claim: {n}</li>
+                    ))}
+                  </ul>
                 </div>
               </div>
             </div>
@@ -630,6 +758,121 @@ export function SpecDocumentPanel({
                   )}
                 </div>
               ))
+            )}
+          </div>
+        )}
+
+        {tab === 'logs' && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 font-mono text-[10.5px] dark:border-slate-800 dark:bg-[#0B0F17]">
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    { id: 'all', label: `All (${logCounts.all})` },
+                    { id: 'info', label: `Info (${logCounts.info})` },
+                    { id: 'out', label: `Out (${logCounts.out})` },
+                    { id: 'error', label: `Error (${logCounts.error})` },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setLogFilter(item.id)}
+                    className={`rounded px-2 py-0.5 font-semibold transition-colors ${
+                      logFilter === item.id
+                        ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                        : 'text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void copyText('logs', formattedLogsText)}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-200"
+                >
+                  {copiedMode === 'logs' ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                  <span>{copiedMode === 'logs' ? 'Copied' : 'Copy Log'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadFile(
+                      `${spec.id || 'spec'}_v${spec.version}_provenance.log`,
+                      formattedLogsText,
+                      'text/plain;charset=utf-8'
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0E131D] dark:text-slate-200"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>.log</span>
+                </button>
+              </div>
+            </div>
+
+            {filteredLogs.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                No {logFilter === 'all' ? '' : `${logFilter.toUpperCase()} `}generation log entries recorded yet.
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {filteredLogs.map((entry) => (
+                  <div
+                    key={`${entry.seq}_${entry.timestamp}`}
+                    className={`rounded-lg border p-2.5 font-mono text-[10.5px] ${
+                      entry.level === 'error'
+                        ? 'border-rose-300/80 bg-rose-50/70 dark:border-rose-500/40 dark:bg-rose-500/10'
+                        : entry.level === 'out'
+                          ? 'border-emerald-300/70 bg-emerald-50/60 dark:border-emerald-500/35 dark:bg-emerald-500/10'
+                          : 'border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#0B0F17]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        #{String(entry.seq).padStart(4, '0')}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase ${
+                          entry.level === 'error'
+                            ? 'bg-rose-500/20 text-rose-800 dark:text-rose-200'
+                            : entry.level === 'out'
+                              ? 'bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
+                              : 'bg-sky-500/15 text-sky-800 dark:text-sky-200'
+                        }`}
+                      >
+                        {entry.level}
+                      </span>
+                      <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                        {entry.stage}
+                        {entry.slotId ? `#${entry.slotId}` : ''}
+                      </span>
+                      {entry.actor && (
+                        <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9.5px] text-violet-800 dark:text-violet-200">
+                          {entry.actor}
+                        </span>
+                      )}
+                      {typeof entry.durationMs === 'number' && (
+                        <span className="text-[9.5px] text-slate-500">{entry.durationMs}ms</span>
+                      )}
+                      <span className="ml-auto text-[9.5px] text-slate-400">
+                        {entry.timestamp}
+                      </span>
+                    </div>
+                    <div className="mt-1 break-words font-sans text-[11.5px] text-slate-900 dark:text-slate-100">
+                      {entry.message}
+                    </div>
+                    {entry.detail && (
+                      <pre className="mt-1.5 whitespace-pre-wrap break-words rounded border border-slate-200/80 bg-white/80 p-2 font-mono text-[10px] leading-relaxed text-slate-700 select-text dark:border-slate-800 dark:bg-[#0E131D] dark:text-slate-300">
+                        {entry.detail}
+                      </pre>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}

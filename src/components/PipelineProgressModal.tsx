@@ -353,9 +353,9 @@ export function PipelineProgressModal({
       role="dialog"
       aria-modal="true"
       aria-label="Recursive LLM generation progress"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 p-2 backdrop-blur-xs sm:p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/80 p-1.5 backdrop-blur-xs sm:p-2"
     >
-      <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-[#0B0F17] text-slate-100 shadow-2xl">
+      <div className="flex h-[96vh] max-h-[96vh] w-[98vw] max-w-none flex-col overflow-hidden rounded-xl border border-slate-700 bg-[#0B0F17] text-slate-100 shadow-2xl">
         {/* Header */}
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F141F] px-4 py-3">
           <div className="min-w-0 flex-1">
@@ -694,7 +694,7 @@ export function PipelineProgressModal({
               <div className="relative min-h-0 flex-1 overflow-hidden">
                 <pre
                   ref={bufRef}
-                  className="h-full max-h-[55vh] overflow-y-auto whitespace-pre-wrap break-words p-3.5 font-mono text-[11.5px] leading-relaxed text-slate-200"
+                  className="h-full min-h-0 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono text-[11.5px] leading-relaxed text-slate-200"
                 >
                   {activeBuffer
                     ? activeBuffer
@@ -714,7 +714,7 @@ export function PipelineProgressModal({
                 )}
               </div>
             ) : tab === 'handoffs' ? (
-              <div className="max-h-[55vh] flex-1 space-y-2 overflow-y-auto p-3.5">
+              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
                 {handoffs.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-slate-700 p-6 text-center font-mono text-xs text-slate-400">
                     {running
@@ -799,7 +799,7 @@ export function PipelineProgressModal({
                 </div>
                 <pre
                   ref={bufRef}
-                  className="max-h-[50vh] flex-1 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed"
+                  className="min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed"
                 >
                   {filteredDebugEntries.length === 0 ? (
                     <span className="text-slate-500">
@@ -836,7 +836,7 @@ export function PipelineProgressModal({
                 </pre>
               </div>
             ) : (
-              <div className="max-h-[55vh] flex-1 overflow-y-auto p-3.5">
+              <div className="min-h-0 flex-1 overflow-y-auto p-3">
                 {!visualReport ? (
                   <div className="rounded-lg border border-dashed border-slate-700 p-6 text-center font-mono text-xs text-slate-400">
                     {running

@@ -152,14 +152,14 @@ export function DevFbPreviewModal({
       role="dialog"
       aria-modal="true"
       aria-label="/dev/fb* UI Validation Preview"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-2 backdrop-blur-xs sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-1.5 backdrop-blur-xs sm:p-2"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#0B0F17]">
+      <div className="flex h-[96vh] max-h-[96vh] w-[98vw] max-w-none flex-col overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#0B0F17]">
         {/* Header */}
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-[#0F141F]">
           <div className="flex min-w-0 items-center gap-2.5">
             <Monitor className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
             <div className="min-w-0">
@@ -258,8 +258,8 @@ export function DevFbPreviewModal({
         </header>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-4">
-          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_310px]">
+        <div className="min-h-0 flex-1 overflow-y-auto p-2.5 sm:p-3">
+          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
             {/* Live Framebuffer Surface(s) */}
             <div className="flex flex-col gap-3">
               {mode === 'side_by_side' ? (
@@ -324,7 +324,7 @@ export function DevFbPreviewModal({
                   <iframe
                     title="/dev/fb HTTP Interactive Wrapper"
                     src="/api/devfb"
-                    className="h-[440px] w-full border-0 bg-[#050a14]"
+                    className="h-[74vh] min-h-[440px] w-full border-0 bg-[#050a14]"
                   />
                 </div>
               ) : (

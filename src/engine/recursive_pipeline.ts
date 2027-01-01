@@ -26,6 +26,7 @@ import {
   DEFAULT_STAGE_STEPS,
   buildPipelineStepsFromStageSteps,
   deriveStageStepsFromPipeline,
+  expandStepsByIterations,
   loadOllamaConfig,
   normalizePipelineSteps,
   normalizeStageSteps,
@@ -54,12 +55,14 @@ import {
   synthesizeFallbackFromStories,
 } from './uml_user_stories';
 import {
+  appendSpecGenerationLog,
   applyLlmUmlCritique,
   applyLlmUmlDraft,
   buildSpecGroundingDigest,
   buildSpecificationDocument,
   deterministicCritiqueAndRefine,
   synthesizeUmlDraftFromIdea,
+  type SpecGenerationLogEntry,
   type SpecRefinementRound,
   type SpecificationDocument,
 } from './uml_spec_doc';
@@ -145,6 +148,8 @@ export interface RecursivePipelineOptions {
   stageSteps?: Partial<StageRecursionConfig>;
   /** Custom ordered team roster supporting back-and-forth loops & per-step models. */
   pipelineSteps?: PipelineStepSlot[];
+  /** Optional display name of the selected team (e.g. "Research", "UX", "All 3 Teams"). */
+  teamLabel?: string;
   /** Optional vision-capable model override for /dev/fb visual verification. */
   visualModel?: string;
   useLlm?: boolean;
@@ -222,8 +227,8 @@ function resolvePipelinePlan(opts: RecursivePipelineOptions): {
 } {
   if (opts.pipelineSteps && opts.pipelineSteps.length > 0) {
     const normalized = normalizePipelineSteps(opts.pipelineSteps);
-    const active = normalized.filter((s) => s.enabled !== false);
-    const effective = active.length > 0 ? active : DEFAULT_PIPELINE_STEPS;
+    const expanded = expandStepsByIterations(normalized);
+    const effective = expanded.length > 0 ? expanded : DEFAULT_PIPELINE_STEPS;
     return {
       activeSlots: effective,
       stageSteps: deriveStageStepsFromPipeline(effective),
@@ -245,8 +250,8 @@ function resolvePipelinePlan(opts: RecursivePipelineOptions): {
   const saved = typeof window !== 'undefined' ? loadOllamaConfig() : null;
   if (saved?.pipelineSteps && saved.pipelineSteps.length > 0) {
     const normalized = normalizePipelineSteps(saved.pipelineSteps, saved.stageSteps);
-    const active = normalized.filter((s) => s.enabled !== false);
-    const effective = active.length > 0 ? active : DEFAULT_PIPELINE_STEPS;
+    const expanded = expandStepsByIterations(normalized);
+    const effective = expanded.length > 0 ? expanded : DEFAULT_PIPELINE_STEPS;
     return {
       activeSlots: effective,
       stageSteps: deriveStageStepsFromPipeline(effective),
@@ -363,6 +368,14 @@ export async function runSpecRefinementRound(opts: {
     });
   }
   const rounds = [...(existingSpec?.rounds ?? []), roundLog];
+  let refineLogs = appendSpecGenerationLog(existingSpec?.generationLogs, {
+    level: roundLog.source === 'llm' ? 'out' : 'info',
+    stage: 'uml_critique',
+    actor: roundLog.model ? `ollama:${roundLog.model}` : roundLog.source,
+    message: `Refinement round ${round}: ${roundLog.summary}`,
+    detail: `score=${roundLog.score}%, ratified=${roundLog.ratified}, +inv=${roundLog.addedInvariants}, +states=${roundLog.addedStates}, +stories=${roundLog.addedStories}${roundLog.resolvedIssues.length ? ` | resolved=${roundLog.resolvedIssues.join('; ')}` : ''}${roundLog.openQuestions.length ? ` | open=${roundLog.openQuestions.join('; ')}` : ''}`,
+    timestamp: roundLog.timestamp,
+  });
   const spec = buildSpecificationDocument(nextModel, compiledAfter, config, {
     ideaPrompt: ideaPrompt ?? existingSpec?.ideaPrompt ?? model.description,
     epocPlanet,
@@ -370,6 +383,7 @@ export async function runSpecRefinementRound(opts: {
     version: (existingSpec?.version ?? 0) + 1,
     previousId: existingSpec?.id,
     reopenHistory: priorReopenHistory,
+    generationLogs: refineLogs,
     status: 'open_spec',
     contractSeal: null,
     quorum: {
@@ -439,6 +453,9 @@ export async function runRecursiveAppPipeline(
 
   const stages: PipelineStageStatus[] = [];
   let debugLogEntries: PipelineDebugLogEntry[] = [];
+  let specGenerationLogs: SpecGenerationLogEntry[] = existingSpec?.generationLogs
+    ? [...existingSpec.generationLogs]
+    : [];
   let usedLlmStages = 0;
   let lastModelLabel = 'deterministic-fallback';
   let aborted = false;
@@ -447,8 +464,17 @@ export async function runRecursiveAppPipeline(
     level: PipelineDebugLogLevel,
     stage: string,
     message: string,
-    meta?: { slotId?: string; model?: string; detail?: string }
+    meta?: { slotId?: string; model?: string; detail?: string; durationMs?: number }
   ) => {
+    specGenerationLogs = appendSpecGenerationLog(specGenerationLogs, {
+      level,
+      stage,
+      actor: meta?.model ? `ollama:${meta.model}` : 'pipeline',
+      slotId: meta?.slotId,
+      message,
+      detail: meta?.detail,
+      durationMs: meta?.durationMs,
+    });
     if (!debugLogEnabled) return;
     debugLogEntries = appendDebugLog(debugLogEntries, level, stage, message, meta);
     onDebugLog?.(debugLogEntries[debugLogEntries.length - 1]);
@@ -480,6 +506,10 @@ export async function runRecursiveAppPipeline(
   ) => {
     const t0 = Date.now();
     const activeModel = modelOverride ?? savedCfg?.model;
+    const slotNotes = slot.notes?.trim();
+    const effectivePrompt = slotNotes
+      ? `${prompt}\n\n[MEMBER NOTES — ${label}]: ${slotNotes}`
+      : prompt;
     const groundedContext = {
       ...(context ?? {}),
       ...(specReview?.cqnlQuery && !context?.rewrittenQuery
@@ -488,15 +518,19 @@ export async function runRecursiveAppPipeline(
       ...(existingSpecBlock && !context?.existingSpecBlock
         ? { existingSpecBlock }
         : {}),
+      ...(slotNotes ? { stepNotes: slotNotes } : {}),
     };
     logDebug('info', slot.stage, `Requesting LLM pass ${step}/${totalSteps}`, {
       slotId: slot.id,
       model: activeModel,
-      detail: prompt.slice(0, 200),
+      detail: slotNotes ? `[notes: ${slotNotes}] ${prompt.slice(0, 600)}` : prompt.slice(0, 600),
     });
+    if (slotNotes) {
+      onThinkingNote?.(slot.stage, step, `[notes] ${slotNotes}`);
+    }
     if (streamThinking) {
       let tokenBuf = '';
-      const resp = await requestMc5dAiStream(slot.stage, prompt, groundedContext, {
+      const resp = await requestMc5dAiStream(slot.stage, effectivePrompt, groundedContext, {
         signal,
         modelOverride,
         enableThinking: savedCfg?.enableThinkingStream !== false,
@@ -525,18 +559,22 @@ export async function runRecursiveAppPipeline(
           }
         },
       });
-      logDebug('out', slot.stage, `LLM stream completed in ${Date.now() - t0}ms`, {
+      const dur = Date.now() - t0;
+      logDebug('out', slot.stage, `LLM stream completed in ${dur}ms`, {
         slotId: slot.id,
         model: resp.model,
-        detail: (tokenBuf || JSON.stringify(resp.data ?? {})).slice(0, 500),
+        durationMs: dur,
+        detail: (tokenBuf || JSON.stringify(resp.data ?? {})).slice(0, 800),
       });
       return resp;
     }
-    const resp = await requestMc5dAiAssist(slot.stage, prompt, groundedContext, { signal, modelOverride });
-    logDebug('out', slot.stage, `LLM response received in ${Date.now() - t0}ms`, {
+    const resp = await requestMc5dAiAssist(slot.stage, effectivePrompt, groundedContext, { signal, modelOverride });
+    const dur = Date.now() - t0;
+    logDebug('out', slot.stage, `LLM response received in ${dur}ms`, {
       slotId: slot.id,
       model: resp.model,
-      detail: JSON.stringify(resp.data ?? {}).slice(0, 500),
+      durationMs: dur,
+      detail: JSON.stringify(resp.data ?? {}).slice(0, 800),
     });
     return resp;
   };
@@ -549,7 +587,7 @@ export async function runRecursiveAppPipeline(
   const seenByStage: Partial<Record<ConfigurableStageKey, number>> = {};
 
   // Stage 0: () preset anchor
-  const initDetail = `Anchored to ${config.chip ?? 'esp32_s3'} · ${config.profile} · ${activeSlots.length} custom step(s)${existingSpec ? ` · revising Spec v${existingSpec.version}` : ''}${boardGameMode ? ' · 3×3 board detected' : ''}`;
+  const initDetail = `Anchored to ${config.chip ?? 'esp32_s3'} · ${config.profile}${opts.teamLabel ? ` · Team: ${opts.teamLabel}` : ''} · ${activeSlots.length} step(s)${existingSpec ? ` · revising Spec v${existingSpec.version}` : ''}${boardGameMode ? ' · 3×3 board detected' : ''}`;
   emit({
     slotId: '__init__',
     slotIndex: -2,
@@ -562,7 +600,7 @@ export async function runRecursiveAppPipeline(
   });
   logDebug('info', 'init', initDetail, {
     slotId: '__init__',
-    detail: `Team: ${activeSlots.map((s) => (s.model ? `${s.stage}(${s.model})` : s.stage)).join(' -> ')}${existingSpec ? ` | existingSpec="${existingSpec.title}" v${existingSpec.version}` : ''}`,
+    detail: `Team: ${activeSlots.map((s) => `${s.stage}${s.model ? `(${s.model})` : ''}${s.notes ? '[notes]' : ''}`).join(' -> ')}${existingSpec ? ` | existingSpec="${existingSpec.title}" v${existingSpec.version}` : ''}`,
   });
 
   // Shared mutable state carried across ANY custom ordered / looping specialist sequence
@@ -614,6 +652,7 @@ export async function runRecursiveAppPipeline(
       version: spec.version,
       previousId: existingSpec?.id ?? spec.id,
       reopenHistory: priorReopenHistory,
+      generationLogs: specGenerationLogs,
     });
     baseBundle = materializeUmlToStudio5d(currentModel, config);
     aggregated = aggregateUmlUserStories(currentModel.userStories ?? []);
@@ -1747,6 +1786,15 @@ export async function runRecursiveAppPipeline(
     finalSource === 'llm' ? lastModelLabel : undefined
   );
 
+  const matDetail = `${aborted ? 'Stopped early · ' : ''}Loaded "${finalBundle.appName}" (${finalWidgets.length} UI · ${finalHandlers.length} HDL · ${finalAtoms.length} 6NF${existingSpec ? ` · Spec v${existingSpec.version + 1}` : ''}${visualReport ? ` · FB ${visualReport.score}%` : ''})`;
+  const producedKinds = Object.keys(board.lastProducerByArtifact) as SpecialistArtifactKind[];
+  emitHandoff(lastProducer, 'materialize', producedKinds, matDetail, '__materialize__');
+  logDebug('out', 'materialize', matDetail, {
+    slotId: '__materialize__',
+    model: finalSource === 'llm' ? lastModelLabel : 'deterministic-fallback',
+    detail: `usedLlmStages=${usedLlmStages}, handoffs=${board.handoffs.length}, specVersion=${existingSpec ? existingSpec.version + 1 : spec.version}`,
+  });
+
   compiled = compileUmlToScheme(currentModel, config);
   spec = buildSpecificationDocument(currentModel, compiled, config, {
     ideaPrompt: trimmedIdea,
@@ -1755,15 +1803,7 @@ export async function runRecursiveAppPipeline(
     version: existingSpec ? existingSpec.version + 1 : spec.version,
     previousId: existingSpec?.id ?? spec.id,
     reopenHistory: priorReopenHistory,
-  });
-
-  const matDetail = `${aborted ? 'Stopped early · ' : ''}Loaded "${finalBundle.appName}" (${finalWidgets.length} UI · ${finalHandlers.length} HDL · ${finalAtoms.length} 6NF${existingSpec ? ` · Spec v${spec.version}` : ''}${visualReport ? ` · FB ${visualReport.score}%` : ''})`;
-  const producedKinds = Object.keys(board.lastProducerByArtifact) as SpecialistArtifactKind[];
-  emitHandoff(lastProducer, 'materialize', producedKinds, matDetail, '__materialize__');
-  logDebug('out', 'materialize', matDetail, {
-    slotId: '__materialize__',
-    model: finalSource === 'llm' ? lastModelLabel : 'deterministic-fallback',
-    detail: `usedLlmStages=${usedLlmStages}, handoffs=${board.handoffs.length}, specScore=${spec.ratificationScore}%, specVersion=${spec.version}`,
+    generationLogs: specGenerationLogs,
   });
 
   emit({

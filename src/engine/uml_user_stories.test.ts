@@ -231,4 +231,95 @@ describe('UML User Story Annotation Superset (Datum / Factum / Qualia)', () => {
     const lispCheck = compileLispToAsm(fallback.lispCode);
     assert.equal(lispCheck.errors.length, 0, `fallback lisp error: ${lispCheck.errors[0]?.message}`);
   });
+
+  it('preserves long (>64 char) datum, factum, and qualia clauses without start/end mid-word truncation', async () => {
+    const { buildSpecificationDocument, buildSpecGroundingDigest, renderSpecificationMarkdown } =
+      await import('./uml_spec_doc');
+    const longDatumClause =
+      'when the calibrated thermistor reading climbs steadily past eighty five degrees Celsius inside the sealed enclosure';
+    const longFactumClause =
+      'commit the thermal cutoff transition immediately and record an immutable fault ledger entry into persistent 6NF storage';
+    const longQualiaClause =
+      'the status indicator should remain reassuringly calm, softly luminous, clearly glanceable, and unmistakably readable across dim workshop lighting';
+    const story: UmlUserStoryAnnotation = {
+      id: 'long_1',
+      text: `As a facility engineer, ${longDatumClause}, ${longFactumClause} so that ${longQualiaClause}.`,
+    };
+
+    const parsed = parseStoryIntoDatumFactumQualia(story);
+    assert.equal(parsed.compounded.length, 1);
+    const comp = parsed.compounded[0];
+    assert.equal(comp.datumHint, longDatumClause);
+    assert.equal(comp.factumHint, longFactumClause);
+    assert.ok(comp.datumHint.length > 64, 'datumHint must not be capped below 64 chars');
+    assert.ok(comp.factumHint.length > 64, 'factumHint must not be capped below 64 chars');
+    assert.ok(
+      parsed.qualia.includes(longQualiaClause),
+      'qualia must include the full experiential clause'
+    );
+    assert.ok(
+      parsed.qualia.every((q) => q.length > 64),
+      'all extracted qualia clauses must remain full length (>64 chars)'
+    );
+
+    const model = {
+      ...createUmlPreset('reactor_fsm'),
+      userStories: [story],
+    };
+    const base = materializeUmlToStudio5d(model, DEFAULT_ESP32_CONFIG);
+    const agg = aggregateUmlUserStories([story]);
+    const fallback = synthesizeFallbackFromStories(model, base, agg, DEFAULT_ESP32_CONFIG);
+
+    // Provenance header must keep full text past the old 120-char slice
+    assert.ok(
+      fallback.lispCode.includes(longDatumClause),
+      'Lisp DATUM provenance header should contain full datum clause'
+    );
+    assert.ok(
+      fallback.lispCode.includes(longFactumClause),
+      'Lisp FACTUM provenance header should contain full factum clause'
+    );
+    assert.ok(
+      fallback.lispCode.includes(longQualiaClause),
+      'Lisp QUALIA provenance header should contain full qualia clause'
+    );
+
+    // Fallback 6NF atoms and normalizeAiAppBundle must preserve >64-char values
+    const datumAtom = fallback.atoms6nf?.find((a) => a.entityType === 'datum');
+    const factumAtom = fallback.atoms6nf?.find((a) => a.entityType === 'factum');
+    assert.equal(datumAtom?.value, longDatumClause);
+    assert.equal(factumAtom?.value, longFactumClause);
+    assert.ok(
+      fallback.atoms6nf?.some((a) => a.entityType === 'qualia' && a.value === longQualiaClause),
+      '6NF qualia atoms should preserve full qualia clause'
+    );
+
+    const renormalized = normalizeAiAppBundle(
+      {
+        appName: 'Long Clause Check',
+        summary: 'Ensure long atom values survive normalization.',
+        lispLoop: '(emit 1)',
+        widgets: [],
+        handlers: [],
+        atoms6nf: fallback.atoms6nf,
+      },
+      DEFAULT_ESP32_CONFIG.profile
+    );
+    assert.equal(
+      renormalized.atoms6nf.find((a) => a.entityType === 'datum')?.value,
+      longDatumClause
+    );
+
+    // Spec Markdown matrix and grounding digest must preserve full datum/factum/qualia
+    const spec = buildSpecificationDocument(model, base.compiled, DEFAULT_ESP32_CONFIG, {
+      ideaPrompt: 'Thermal cutoff monitor',
+      rounds: [],
+    });
+    const md = renderSpecificationMarkdown(spec);
+    assert.ok(md.includes(longDatumClause), 'Markdown should preserve full datumSource without 48-char cut');
+    const digest = buildSpecGroundingDigest(spec);
+    assert.ok(digest.includes(longDatumClause), 'Spec digest should include full datum clause');
+    assert.ok(digest.includes(longFactumClause), 'Spec digest should include full factum clause');
+    assert.ok(digest.includes(longQualiaClause), 'Spec digest should include full qualia clause');
+  });
 });

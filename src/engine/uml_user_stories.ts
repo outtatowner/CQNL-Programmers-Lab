@@ -141,18 +141,58 @@ function stripUserStoryFrame(raw: string): { actor?: string; body: string } {
 
 function splitIntoClauses(body: string): string[] {
   return body
-    .split(/(?:[.!?;]+|\s+(?:so\s+that|in\s+order\s+to|because|while|whereas|and\s+then|before|after)\s+|,\s+(?:and|but|so|yet)\s+)/i)
+    .split(/(?:[.!?;]+|\s+(?:so\s+that|in\s+order\s+to|because|while|whereas|and\s+then|before|after)\s+|,\s+(?:but|so|yet)\s+)/i)
     .map((s) => s.trim().replace(/^[,\-–—]+|[,\-–—]+$/g, '').trim())
     .filter((s) => s.length >= 4);
 }
 
-function extractMatchedSnippet(clause: string, re: RegExp): string {
-  const m = clause.match(re);
-  if (!m || m.index === undefined) return clause.slice(0, 48);
-  const start = Math.max(0, m.index - 12);
-  const end = Math.min(clause.length, m.index + m[0].length + 22);
-  const frag = clause.slice(start, end).trim();
-  return frag.replace(/^[,.\s]+|[,.\s]+$/g, '');
+const MAX_CLAUSE_CHARS = 240;
+
+export function trimAtWordBoundary(text: string, maxChars = MAX_CLAUSE_CHARS): string {
+  const cleaned = text.trim().replace(/\s+/g, ' ').replace(/^[,\-–—;\s]+|[,\-–—;\s]+$/g, '');
+  if (cleaned.length <= maxChars) return cleaned;
+  const sliced = cleaned.slice(0, maxChars);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cutoff = lastSpace >= Math.floor(maxChars * 0.5) ? lastSpace : maxChars;
+  return sliced.slice(0, cutoff).trim().replace(/[,\-–—;\s]+$/g, '');
+}
+
+const COMPOUND_SPLIT_PATTERNS: RegExp[] = [
+  // Comma-separated trigger/effect clauses
+  /^(.{10,}?),\s+(.{10,})$/,
+  // Explicit "then" sequencing
+  /^(.{10,}?)\s+then\s+(.{10,})$/i,
+  // Subject transition ("it locks...", "the system saves...")
+  /^(.{10,}?)\s+(it\s+.{6,}|the\s+(?:system|device|app|controller|board|esp32)\s+.{6,})$/i,
+  // Direct action verb boundary ("when temperature rises above 45C trigger cutoff...")
+  /^(.{10,}?)\s+((?:locks?|unlocks?|commits?|confirms?|accepts?|rejects?|saves?|stores?|persists?|records?|logs?|archives?|triggers?|sounds?|alerts?|warns?|notifies|beeps?|emits?|sends?|publishes?|broadcasts?|switches?|enters?|starts?|stops?|pauses?|halts?|enforces?|prevents?|forbids?|seals?|guards?)\b.{4,})$/i,
+  // Coordinated action ("...and save the event...")
+  /^(.{10,}?)\s+and\s+((?:locks?|unlocks?|commits?|confirms?|accepts?|rejects?|saves?|stores?|persists?|records?|logs?|archives?|marks?|assigns?|sets?|updates?|clears?|resets?|toggles?|increments?|decrements?|switches?|enters?|arms?|disarms?|enables?|disables?|starts?|stops?|pauses?|halts?|seals?|verifies|guards?|enforces?|prevents?|forbids?|trips?|alerts?|warns?|notifies|beeps?|sounds?|emits?|sends?|publishes?|broadcasts?|syncs?|reports?|computes?|calculates?|clamps?|triggers?)\b.{4,})$/i,
+  // Infinitive goal/action ("...press button to lock beacon...")
+  /^(.{10,}?)\s+(to\s+(?:lock|unlock|commit|confirm|accept|reject|save|store|persist|record|log|archive|mark|assign|set|update|clear|reset|toggle|increment|decrement|switch|enter|arm|disarm|enable|disable|start|stop|pause|halt|seal|verify|guard|enforce|prevent|forbid|trip|alert|warn|notify|beep|sound|emit|send|publish|broadcast|sync|report|compute|calculate|clamp|trigger)\b.{4,})$/i,
+];
+
+function splitCompoundedClause(
+  clause: string,
+  datumRe: RegExp,
+  factumRe: RegExp
+): { datumHint: string; factumHint: string } {
+  const full = trimAtWordBoundary(clause, MAX_CLAUSE_CHARS);
+  for (const pattern of COMPOUND_SPLIT_PATTERNS) {
+    const m = full.match(pattern);
+    if (!m) continue;
+    const left = trimAtWordBoundary(m[1], MAX_CLAUSE_CHARS);
+    const right = trimAtWordBoundary(m[2], MAX_CLAUSE_CHARS);
+    if (left.length < 10 || right.length < 10) continue;
+    if (datumRe.test(left) && factumRe.test(right)) {
+      return { datumHint: left, factumHint: right };
+    }
+    if (factumRe.test(left) && datumRe.test(right)) {
+      return { datumHint: right, factumHint: left };
+    }
+  }
+  // Preserve the complete clause on both hints rather than chopping mid-word.
+  return { datumHint: full, factumHint: full };
 }
 
 /**
@@ -196,27 +236,26 @@ export function parseStoryIntoDatumFactumQualia(
     const hasQualia = qualiaHits.length > 0;
 
     if (hasDatum && hasFactum) {
-      const datumHint = extractMatchedSnippet(clause, datumHits[0].re);
-      const factumHint = extractMatchedSnippet(clause, factumHits[0].re);
-      compounded.push({
+      const { datumHint, factumHint } = splitCompoundedClause(
         clause,
+        datumHits[0].re,
+        factumHits[0].re
+      );
+      compounded.push({
+        clause: trimAtWordBoundary(clause, MAX_CLAUSE_CHARS),
         datumHint,
         factumHint,
       });
       datum.push(datumHint);
       factum.push(factumHint);
     } else if (hasDatum) {
-      datum.push(clause);
+      datum.push(trimAtWordBoundary(clause, MAX_CLAUSE_CHARS));
     } else if (hasFactum) {
-      factum.push(clause);
+      factum.push(trimAtWordBoundary(clause, MAX_CLAUSE_CHARS));
     }
 
     if (hasQualia) {
-      if (!hasDatum && !hasFactum) {
-        qualia.push(clause);
-      } else {
-        qualia.push(extractMatchedSnippet(clause, qualiaHits[0].re));
-      }
+      qualia.push(trimAtWordBoundary(clause, MAX_CLAUSE_CHARS));
     }
 
     // If a clause carried none of the lexical signals, keep it as humanist qualia intent
@@ -238,9 +277,9 @@ export function parseStoryIntoDatumFactumQualia(
   );
 
   return {
-    datum: uniqueStrings(datum, 10),
-    factum: uniqueStrings(factum, 10),
-    qualia: uniqueStrings(qualia, 10),
+    datum: uniqueStrings(datum, 24),
+    factum: uniqueStrings(factum, 24),
+    qualia: uniqueStrings(qualia, 24),
     compounded,
     suggestedPartIds: filteredParts,
     suggestedQtClasses: uniqueStrings(qtClasses, 6),
@@ -265,9 +304,9 @@ export function aggregateUmlUserStories(
     };
   });
 
-  const datum = uniqueStrings(perStory.flatMap((p) => p.breakdown.datum), 16);
-  const factum = uniqueStrings(perStory.flatMap((p) => p.breakdown.factum), 16);
-  const qualia = uniqueStrings(perStory.flatMap((p) => p.breakdown.qualia), 16);
+  const datum = uniqueStrings(perStory.flatMap((p) => p.breakdown.datum), 32);
+  const factum = uniqueStrings(perStory.flatMap((p) => p.breakdown.factum), 32);
+  const qualia = uniqueStrings(perStory.flatMap((p) => p.breakdown.qualia), 32);
   const compounded = perStory.flatMap((p) => p.breakdown.compounded);
   const suggestedPartIds = uniqueStrings(perStory.flatMap((p) => p.breakdown.suggestedPartIds), 6);
   const suggestedQtClasses = uniqueStrings(perStory.flatMap((p) => p.breakdown.suggestedQtClasses), 6);
@@ -414,13 +453,13 @@ function buildStoryProvenanceHeader(
     `; Stories: ${aggregated.storyCount} · Compounded splits: ${aggregated.compoundedCount}`,
   ];
   if (aggregated.datum.length > 0) {
-    lines.push(`; DATUM: ${aggregated.datum.slice(0, 3).join(' | ').slice(0, 120)}`);
+    lines.push(`; DATUM: ${aggregated.datum.slice(0, 8).join(' | ')}`);
   }
   if (aggregated.factum.length > 0) {
-    lines.push(`; FACTUM: ${aggregated.factum.slice(0, 3).join(' | ').slice(0, 120)}`);
+    lines.push(`; FACTUM: ${aggregated.factum.slice(0, 8).join(' | ')}`);
   }
   if (aggregated.qualia.length > 0) {
-    lines.push(`; QUALIA: ${aggregated.qualia.slice(0, 3).join(' | ').slice(0, 120)}`);
+    lines.push(`; QUALIA: ${aggregated.qualia.slice(0, 8).join(' | ')}`);
   }
   return lines.join('\n');
 }
@@ -526,12 +565,12 @@ export function synthesizeFallbackFromStories(
     // 2. Humanist Qualia header label
     const qualiaBadgeText =
       aggregated.qualia.length > 0
-        ? aggregated.qualia[0].slice(0, 22)
-        : model.name.slice(0, 20);
+        ? trimAtWordBoundary(aggregated.qualia[0], 28)
+        : trimAtWordBoundary(model.name, 24);
     const headerWidget: QtCanvasWidget = {
       id: 'qt_story_hdr',
       qtClass: 'QLabel',
-      label: model.name.slice(0, 18),
+      label: trimAtWordBoundary(model.name, 22),
       value: qualiaBadgeText,
       x: 10,
       y: 8,
@@ -576,7 +615,7 @@ export function synthesizeFallbackFromStories(
   // 4. Factum-driven handlers (compiled & verified through compileAndTestHandler)
   const handlers: QtLispHandler[] = [];
   const primaryWidget = widgets.find((w) => w.partId) ?? widgets[1] ?? widgets[0];
-  const factumItems = aggregated.factum.slice(0, 3);
+  const factumItems = aggregated.factum.slice(0, 6);
   const rulesToEmit = factumItems.length > 0 ? factumItems : [`Enforce ${model.name} contract`];
 
   rulesToEmit.forEach((rule, idx) => {
@@ -592,7 +631,7 @@ export function synthesizeFallbackFromStories(
       id: hid,
       widgetId: primaryWidget.id,
       event,
-      label: rule.slice(0, 30),
+      label: trimAtWordBoundary(rule, 64),
       fromState: idx === 0 ? 'IDLE' : 'ACTIVE',
       targetState,
       guardExpr: '1',
@@ -604,7 +643,7 @@ export function synthesizeFallbackFromStories(
           entityType: 'factum',
           entityId: sanitizeIdent(model.name, 'uml_app'),
           attr: `rule_${idx + 1}`,
-          value: rule.slice(0, 32),
+          value: trimAtWordBoundary(rule, MAX_CLAUSE_CHARS),
         },
       ],
     };
@@ -616,30 +655,30 @@ export function synthesizeFallbackFromStories(
   // 5. 6NF atoms capturing Datum, Factum, and Qualia provenance
   const atoms6nf: NormalizedAtom6nf[] = [];
   const entityId = sanitizeIdent(model.name, 'uml_app');
-  aggregated.datum.slice(0, 3).forEach((d, i) => {
+  aggregated.datum.slice(0, 6).forEach((d, i) => {
     atoms6nf.push({
       entityType: 'datum',
       entityId,
       attr: `input_${i + 1}`,
-      value: d.slice(0, 44),
+      value: trimAtWordBoundary(d, MAX_CLAUSE_CHARS),
       valueType: 'text',
     });
   });
-  aggregated.factum.slice(0, 3).forEach((f, i) => {
+  aggregated.factum.slice(0, 6).forEach((f, i) => {
     atoms6nf.push({
       entityType: 'factum',
       entityId,
       attr: `rule_${i + 1}`,
-      value: f.slice(0, 44),
+      value: trimAtWordBoundary(f, MAX_CLAUSE_CHARS),
       valueType: 'text',
     });
   });
-  aggregated.qualia.slice(0, 2).forEach((q, i) => {
+  aggregated.qualia.slice(0, 4).forEach((q, i) => {
     atoms6nf.push({
       entityType: 'qualia',
       entityId,
       attr: `feel_${i + 1}`,
-      value: q.slice(0, 44),
+      value: trimAtWordBoundary(q, MAX_CLAUSE_CHARS),
       valueType: 'text',
     });
   });

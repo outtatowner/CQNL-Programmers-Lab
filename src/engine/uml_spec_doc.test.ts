@@ -72,7 +72,7 @@ test('buildSpecificationDocument, renderSpecificationMarkdown, and buildSpecGrou
   assert.match(digest, /SPEC:/);
   assert.match(digest, /TARGET:/);
   assert.match(digest, /CLASSES:/);
-  assert.ok(digest.length <= 1100);
+  assert.ok(digest.length <= 3000);
 });
 
 test('deterministicCritiqueAndRefine adds FAULT_SAFE state and safety invariants toward ratification', () => {
@@ -228,4 +228,75 @@ test('runRecursiveAppPipeline runs all staged passes offline and yields a ratifi
   });
   assert.equal(refined.spec.version, result.spec.version + 1);
   assert.equal(refined.spec.rounds.length, result.spec.rounds.length + 1);
+});
+
+test('spec prose preamble and generation logs preserve full provenance across pipeline, refinement, quorum, reopen, legacy load, and printable HTML', async () => {
+  const {
+    approveContractByAi,
+    approveContractByHuman,
+    ensureSpecContractFields,
+    reopenContractAsWorkingSpec,
+    verifySpecEquivalence,
+  } = await import('./uml_spec_doc');
+  const { buildPrintableSpecHtml } = await import('./cqnl_project_bundle');
+
+  // Even when Ollama debugLog is OFF, spec.generationLogs MUST record full provenance
+  const result = await runRecursiveAppPipeline({
+    idea: 'Environmental monitor with thermistor, buzzer, and calm readable OLED status',
+    config: DEFAULT_ESP32_CONFIG,
+    useLlm: false,
+    debugLog: false,
+    maxRounds: 1,
+  });
+  assert.equal(result.debugLogEntries.length, 0);
+  assert.ok(result.spec.generationLogs.length >= 6, 'expected full pipeline provenance in spec.generationLogs');
+  assert.ok(result.spec.generationLogs.some((e) => e.stage === 'init'));
+  assert.ok(result.spec.generationLogs.some((e) => e.stage === 'materialize'));
+
+  // Prose preamble must be multi-paragraph and verbose
+  const paragraphs = result.spec.prosePreamble.split(/\n\n+/).filter(Boolean);
+  assert.ok(paragraphs.length >= 4, 'expected 4-paragraph prose preamble');
+  assert.ok(result.spec.prosePreamble.includes(result.spec.ideaPrompt));
+  assert.ok(result.spec.markdown.includes('## Preamble'));
+  assert.ok(result.spec.markdown.includes('## 8. Generation & Provenance Logs'));
+  assert.equal(result.spec.llmSpec.prose_preamble, result.spec.prosePreamble);
+  assert.equal(result.spec.llmSpec.provenance_log_count, result.spec.generationLogs.length);
+  assert.equal(verifySpecEquivalence(result.spec).equivalent, true);
+
+  // Refinement round appends provenance log
+  const refined = await runSpecRefinementRound({
+    model: result.model,
+    config: DEFAULT_ESP32_CONFIG,
+    existingSpec: result.spec,
+    useLlm: false,
+  });
+  assert.ok(refined.spec.generationLogs.length === result.spec.generationLogs.length + 1);
+  assert.equal(refined.spec.generationLogs[refined.spec.generationLogs.length - 1].stage, 'uml_critique');
+
+  // Quorum approve & reopen append provenance logs
+  const humanSigned = approveContractByHuman(refined.spec, 'melissa');
+  assert.ok(humanSigned.generationLogs.some((e) => e.stage === 'quorum_human'));
+  const sealed = approveContractByAi(humanSigned, 'cqnl-verifier');
+  assert.equal(sealed.status, 'contract_sealed');
+  assert.ok(sealed.generationLogs.some((e) => e.stage === 'quorum_ai'));
+  const reopened = reopenContractAsWorkingSpec(sealed, 'Add battery gauge pin', 'melissa');
+  assert.ok(reopened.generationLogs.some((e) => e.stage === 'contract_reopen'));
+  assert.equal(verifySpecEquivalence(reopened).equivalent, true);
+
+  // Printable HTML renders Preamble and Generation & Provenance Logs
+  const html = buildPrintableSpecHtml(reopened);
+  assert.ok(html.includes('<h2>Preamble</h2>'));
+  assert.ok(html.includes('Generation &amp; Provenance Logs'));
+  assert.ok(html.includes('contract_reopen'));
+
+  // Legacy spec without prosePreamble/generationLogs upgrades cleanly
+  const legacy = {
+    ...result.spec,
+    prosePreamble: '',
+    generationLogs: [],
+  };
+  const upgraded = ensureSpecContractFields(legacy);
+  assert.ok(upgraded.prosePreamble.length > 100);
+  assert.ok(upgraded.generationLogs.length >= 1);
+  assert.equal(verifySpecEquivalence(upgraded).equivalent, true);
 });

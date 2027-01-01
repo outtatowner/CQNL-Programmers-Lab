@@ -32,7 +32,13 @@ import {
   requestMc5dAiStream,
   type AiStreamEvent,
 } from './mc5d_ai_client';
-import { loadOllamaConfig } from './ollama_config';
+import {
+  clampStageStep,
+  loadOllamaConfig,
+  type ConfigurableStageKey,
+  type PipelineStepSlot,
+  type StudioTeam,
+} from './ollama_config';
 import {
   appendDebugLog,
   type PipelineDebugLogEntry,
@@ -219,9 +225,16 @@ export function synthesizeDeterministicCqnlRewrite(opts: {
   const hwBindings = spec.bindings.map((b) => `${b.partId}@${b.pins}`).slice(0, 6);
   const widgetIds = (opts.widgets ?? []).map((w) => `${w.id}:${w.qtClass}`).slice(0, 8);
   const fsmEdges = spec.states.map((s) => `${s.from}--${s.event}-->${s.to}`).slice(0, 5);
-  const datumHints = spec.stories.datum.slice(0, 3);
-  const factumHints = spec.stories.factum.slice(0, 3);
-  const qualiaHints = spec.stories.qualia.slice(0, 2);
+  const trimHint = (text: string, maxChars: number): string => {
+    const cleaned = text.trim();
+    if (cleaned.length <= maxChars) return cleaned;
+    const sliced = cleaned.slice(0, maxChars);
+    const lastSpace = sliced.lastIndexOf(' ');
+    return (lastSpace >= Math.floor(maxChars * 0.5) ? sliced.slice(0, lastSpace) : sliced).trim();
+  };
+  const datumHints = spec.stories.datum.slice(0, 6);
+  const factumHints = spec.stories.factum.slice(0, 6);
+  const qualiaHints = spec.stories.qualia.slice(0, 4);
 
   let relevantBindings: string[] = [];
   let directive = '';
@@ -233,7 +246,7 @@ export function synthesizeDeterministicCqnlRewrite(opts: {
       `target=${opts.config.chip ?? 'esp32_s3'}/${opts.config.profile}`,
       hwBindings.length ? `sensors=[${hwBindings.join(', ')}]` : '',
       widgetIds.length ? `existing_ui=[${widgetIds.slice(0, 6).join(', ')}]` : '',
-      qualiaHints.length ? `qualia="${qualiaHints.join(' | ').slice(0, 140)}"` : '',
+      qualiaHints.length ? `qualia="${trimHint(qualiaHints.join(' | '), 360)}"` : '',
       `goal="Synthesize non-overlapping Qt<T> UI, bezel-safe UX hierarchy, and native sensor/actuator bindings for: ${humanQuery}"`,
     ]
       .filter(Boolean)
@@ -244,7 +257,7 @@ export function synthesizeDeterministicCqnlRewrite(opts: {
       `spec="${spec.title}:v${spec.version}"`,
       widgetIds.length ? `widgets=[${widgetIds.slice(0, 6).join(', ')}]` : '',
       fsmEdges.length ? `fsm=[${fsmEdges.join('; ')}]` : '',
-      factumHints.length ? `factum="${factumHints.join(' | ').slice(0, 140)}"` : '',
+      factumHints.length ? `factum="${trimHint(factumHints.join(' | '), 360)}"` : '',
       `goal="Emit reactive event handler (onClick/onChange/onTick/onBoot/onDbCommit) enforcing guards & invariants for: ${humanQuery}"`,
     ]
       .filter(Boolean)
@@ -274,7 +287,7 @@ export function synthesizeDeterministicCqnlRewrite(opts: {
       `datastore=6NF_irreducible`,
       `virgin_boot_setup=entityType:boot_state,entityId:virgin,attr:init_mode`,
       `existing_atoms=${opts.atomCount ?? 0}`,
-      datumHints.length ? `datum="${datumHints.join(' | ').slice(0, 120)}"` : '',
+      datumHints.length ? `datum="${trimHint(datumHints.join(' | '), 360)}"` : '',
       `goal="Emit normalized 6NF datastore tuples and explicit virgin boot state setup location/defaults (int|q16|text|bool) for: ${humanQuery}"`,
     ]
       .filter(Boolean)
@@ -284,7 +297,7 @@ export function synthesizeDeterministicCqnlRewrite(opts: {
     directive = [
       `revise_spec="${spec.title}:v${spec.version}(${spec.status},score=${spec.ratificationScore}%)"`,
       `preserve_rounds=${spec.rounds.length}`,
-      openQuestions.length ? `resolve_open=[${openQuestions.join('; ').slice(0, 160)}]` : '',
+      openQuestions.length ? `resolve_open=[${trimHint(openQuestions.join('; '), 320)}]` : '',
       invariants.length ? `keep_invariants=[${invariants.slice(0, 3).join('; ')}]` : '',
       `goal="Re-process full ()->UML->5D pipeline carrying forward existing spec v${spec.version} for: ${humanQuery}"`,
     ]
@@ -575,6 +588,26 @@ function buildFallbackBundle(
   return built;
 }
 
+function resolveActionTeamSlot(
+  action: 'idea' | 'handler' | 'lisp_loop' | '6nf',
+  team?: StudioTeam
+): PipelineStepSlot | undefined {
+  if (!team) return undefined;
+  const enabled = team.steps.filter((s) => s.enabled !== false);
+  if (enabled.length === 0) return undefined;
+  const preferred: ConfigurableStageKey[] =
+    action === 'idea'
+      ? ['ui_synthesize', 'ux_pre_layout', 'ux_post_tidy']
+      : action === '6nf'
+        ? ['data_synthesize']
+        : ['logic_synthesize'];
+  for (const st of preferred) {
+    const found = enabled.find((s) => s.stage === st);
+    if (found) return found;
+  }
+  return enabled[0];
+}
+
 /**
  * Runs Build / Handler / Lisp / 6NF visibly with the exact same staged progress,
  * front-door Spec Review & CQNL Query Rewrite, peer handoffs, and append-only debug log
@@ -591,6 +624,8 @@ export async function runSingleAiActionWithModal(opts: {
   lispCode: string;
   atomCount: number;
   selectedBlock?: SelectedBlockAiContext;
+  /** Attached studio team whose matching member step supplies LLM model, notes, and # iterations. */
+  team?: StudioTeam;
   useLlm?: boolean;
   streamThinking?: boolean;
   debugLog?: boolean;
@@ -679,9 +714,24 @@ export async function runSingleAiActionWithModal(opts: {
   };
 
   const cleanHumanQuery = opts.humanQuery.trim() || spec?.ideaPrompt || appName || 'ESP32 sensor node';
+  const team = opts.team;
+  const teamSlot = resolveActionTeamSlot(action, team);
+  const totalIterations = clampStageStep(teamSlot?.iterations, 1);
+  const slotModelOverride = teamSlot?.model?.trim() || undefined;
+  const slotNotes = teamSlot?.notes?.trim() || undefined;
+  const teamNotesSummary = team
+    ? team.steps
+        .filter((s) => s.enabled !== false && s.notes?.trim())
+        .map((s) => `${s.label || s.stage}: ${s.notes!.trim()}`)
+        .join(' | ')
+        .slice(0, 500)
+    : '';
+  const memberNotes = slotNotes || (teamNotesSummary || undefined);
+  const effectiveModel = slotModelOverride ?? savedCfg?.model;
+
   const initDetail = spec
-    ? `Anchored to Spec "${spec.title}" v${spec.version} (${spec.ratificationScore}%) · Target: ${meta.roleTitle}`
-    : `No formal spec yet · Direct target: ${meta.roleTitle}`;
+    ? `Anchored to Spec "${spec.title}" v${spec.version} (${spec.ratificationScore}%) · Target: ${meta.roleTitle}${team ? ` · Team: ${team.name} (${totalIterations} pass${totalIterations === 1 ? '' : 'es'})` : ''}`
+    : `No formal spec yet · Direct target: ${meta.roleTitle}${team ? ` · Team: ${team.name} (${totalIterations} pass${totalIterations === 1 ? '' : 'es'})` : ''}`;
 
   emit({
     slotId: '__init__',
@@ -691,9 +741,14 @@ export async function runSingleAiActionWithModal(opts: {
     state: 'done',
     step: 1,
     totalSteps: 1,
+    model: effectiveModel,
     detail: initDetail,
   });
-  logDebug('info', 'init', initDetail, { slotId: '__init__', detail: `Human query: ${cleanHumanQuery}` });
+  logDebug('info', 'init', initDetail, {
+    slotId: '__init__',
+    model: effectiveModel,
+    detail: `Human query: ${cleanHumanQuery}${memberNotes ? ` | Notes: ${memberNotes}` : ''}`,
+  });
 
   // Step 2: Front-door Spec Review & Human→CQNL Query Rewrite
   const tReview = Date.now();
@@ -819,224 +874,270 @@ export async function runSingleAiActionWithModal(opts: {
   let stepSource: 'llm' | 'fallback' = 'fallback';
 
   if (!aborted) {
-    const tTarget = Date.now();
-    emit({
-      slotId: `__${action}__`,
-      slotIndex: 2,
-      stage: targetStageId,
-      label: meta.stageTitle,
-      state: 'running',
-      step: 1,
-      totalSteps: 1,
-      model: savedCfg?.model,
-      detail: `Executing ${meta.roleTitle} with CQNL rewritten query…`,
-    });
-
     const specDigest = buildSpecGroundingDigest(spec);
     const existingSpecBlock = buildExistingSpecContextSummary(spec);
-    const ctx = {
-      chip: config.chip,
-      profile: config.profile,
-      appName,
-      widgets: [...widgets],
-      activeBlock: selectedBlock?.layer,
-      selectedBlock,
-      specDigest,
-      existingSpecBlock,
-      rewrittenQuery: rewrite.cqnlQuery,
-      targetSpecialist: meta.id,
-      targetScope: meta.scopeDescription,
-      currentLisp: lispCode,
-      atomCount,
-    };
+    let currentLispDraft = lispCode;
+    let currentWidgetsDraft: QtCanvasWidget[] = [...widgets];
 
-    if (useLlm && !signal?.aborted) {
-      logDebug('info', action, `Requesting ${meta.roleTitle}`, {
-        slotId: `__${action}__`,
-        model: savedCfg?.model,
-        detail: rewrite.cqnlQuery,
+    for (let iter = 1; iter <= totalIterations && !aborted; iter += 1) {
+      const slotId = totalIterations > 1 ? `__${action}_it${iter}__` : `__${action}__`;
+      const slotIndex = 1 + iter;
+      const stepLabel =
+        totalIterations > 1
+          ? `${team?.shortName ? `${team.shortName} · ` : ''}${meta.stageTitle} (${iter}/${totalIterations})`
+          : team?.shortName
+            ? `${team.shortName} · ${meta.stageTitle}`
+            : meta.stageTitle;
+      const tTarget = Date.now();
+      let iterSource: 'llm' | 'fallback' = 'fallback';
+
+      const iterationPrompt = [
+        rewrite.cqnlQuery,
+        memberNotes ? `[TEAM NOTES — ${team?.name ?? 'Team'}]: ${memberNotes}` : '',
+        totalIterations > 1
+          ? `[ITERATION ${iter}/${totalIterations}]: ${iter > 1 ? 'Refine and tighten the previous pass output.' : 'Establish complete initial output.'}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      emit({
+        slotId,
+        slotIndex,
+        stage: targetStageId,
+        label: stepLabel,
+        state: 'running',
+        step: iter,
+        totalSteps: totalIterations,
+        model: effectiveModel,
+        detail: `Executing ${meta.roleTitle}${totalIterations > 1 ? ` pass ${iter}/${totalIterations}` : ''}${memberNotes ? ' with team notes' : ''}…`,
       });
-      try {
-        let tokenBuf = '';
-        const resp = streamThinking
-          ? await requestMc5dAiStream(action, rewrite.cqnlQuery, ctx, {
-              signal,
-              enableThinking: savedCfg?.enableThinkingStream !== false,
-              onEvent: (evt) => {
-                onStreamEvent?.(action, 1, evt);
-                if (evt.type === 'token') tokenBuf += evt.text;
-                if (evt.type === 'thinking' || evt.type === 'token') {
-                  emit({
-                    slotId: `__${action}__`,
-                    slotIndex: 2,
-                    stage: targetStageId,
-                    label: meta.stageTitle,
-                    state: 'streaming',
-                    step: 1,
-                    totalSteps: 1,
-                    model: savedCfg?.model,
-                    durationMs: Date.now() - tTarget,
-                    detail: evt.type === 'thinking' ? `Thinking in ${meta.roleTitle}…` : `Streaming ${action} JSON…`,
-                  });
-                }
-              },
-            })
-          : await requestMc5dAiAssist(action, rewrite.cqnlQuery, ctx, { signal });
+      if (memberNotes && iter === 1) {
+        onThinkingNote?.(action, iter, `[team:${team?.name ?? 'custom'} notes] ${memberNotes}`);
+      }
 
-        const data = (resp.data ?? {}) as Record<string, unknown>;
-        usedLlm = true;
-        stepSource = 'llm';
-        modelLabel = resp.model;
-        logDebug('out', action, `${meta.roleTitle} completed in ${Date.now() - tTarget}ms`, {
-          slotId: `__${action}__`,
-          model: resp.model,
-          detail: (tokenBuf || JSON.stringify(data)).slice(0, 500),
+      const ctx = {
+        chip: config.chip,
+        profile: config.profile,
+        appName,
+        widgets: currentWidgetsDraft,
+        activeBlock: selectedBlock?.layer,
+        selectedBlock,
+        specDigest,
+        existingSpecBlock,
+        rewrittenQuery: iterationPrompt,
+        stepNotes: memberNotes,
+        targetSpecialist: meta.id,
+        targetScope: meta.scopeDescription,
+        currentLisp: currentLispDraft,
+        atomCount,
+      };
+
+      if (useLlm && !signal?.aborted) {
+        logDebug('info', action, `Requesting ${meta.roleTitle} (pass ${iter}/${totalIterations})`, {
+          slotId,
+          model: effectiveModel,
+          detail: iterationPrompt.slice(0, 400),
         });
+        try {
+          let tokenBuf = '';
+          const resp = streamThinking
+            ? await requestMc5dAiStream(action, iterationPrompt, ctx, {
+                signal,
+                modelOverride: slotModelOverride,
+                enableThinking: savedCfg?.enableThinkingStream !== false,
+                onEvent: (evt) => {
+                  onStreamEvent?.(action, iter, evt);
+                  if (evt.type === 'token') tokenBuf += evt.text;
+                  if (evt.type === 'thinking' || evt.type === 'token') {
+                    emit({
+                      slotId,
+                      slotIndex,
+                      stage: targetStageId,
+                      label: stepLabel,
+                      state: 'streaming',
+                      step: iter,
+                      totalSteps: totalIterations,
+                      model: effectiveModel,
+                      durationMs: Date.now() - tTarget,
+                      detail:
+                        evt.type === 'thinking'
+                          ? `Thinking in ${meta.roleTitle} (${iter}/${totalIterations})…`
+                          : `Streaming ${action} JSON (${iter}/${totalIterations})…`,
+                    });
+                  }
+                },
+              })
+            : await requestMc5dAiAssist(action, iterationPrompt, ctx, {
+                signal,
+                modelOverride: slotModelOverride,
+              });
 
-        if (action === 'idea') {
-          bundle = normalizeAiAppBundle(data, config.profile);
-          if (isGridBoardIdea(cleanHumanQuery) && bundle.widgets.filter((w) => w.qtClass === 'QPushButton').length < 9) {
-            bundle = { ...bundle, widgets: buildGridBoardWidgets(config, `${appName} ${cleanHumanQuery}`) };
-          }
-          emit({
-            slotId: `__${action}__`,
-            slotIndex: 2,
-            stage: targetStageId,
-            label: meta.stageTitle,
-            state: 'done',
-            step: 1,
-            totalSteps: 1,
+          const data = (resp.data ?? {}) as Record<string, unknown>;
+          usedLlm = true;
+          iterSource = 'llm';
+          stepSource = 'llm';
+          modelLabel = resp.model;
+          logDebug('out', action, `${meta.roleTitle} pass ${iter}/${totalIterations} completed in ${Date.now() - tTarget}ms`, {
+            slotId,
             model: resp.model,
+            detail: (tokenBuf || JSON.stringify(data)).slice(0, 500),
+          });
+
+          if (action === 'idea') {
+            bundle = normalizeAiAppBundle(data, config.profile);
+            if (isGridBoardIdea(cleanHumanQuery) && bundle.widgets.filter((w) => w.qtClass === 'QPushButton').length < 9) {
+              bundle = { ...bundle, widgets: buildGridBoardWidgets(config, `${appName} ${cleanHumanQuery}`) };
+            }
+            currentWidgetsDraft = bundle.widgets;
+            emit({
+              slotId,
+              slotIndex,
+              stage: targetStageId,
+              label: stepLabel,
+              state: 'done',
+              step: iter,
+              totalSteps: totalIterations,
+              model: resp.model,
+              durationMs: Date.now() - tTarget,
+              detail: `${bundle.widgets.length} UI · ${bundle.handlers.length} HDL · ${bundle.atoms6nf.length} 6NF via ${resp.model}`,
+            });
+          } else if (action === 'handler') {
+            handler = normalizeAiSingleHandler(data, currentWidgetsDraft);
+            emit({
+              slotId,
+              slotIndex,
+              stage: targetStageId,
+              label: stepLabel,
+              state: 'done',
+              step: iter,
+              totalSteps: totalIterations,
+              model: resp.model,
+              durationMs: Date.now() - tTarget,
+              detail: `Handler #${handler.widgetId}.${handler.event} → ${handler.targetState} via ${resp.model}`,
+            });
+          } else if (action === 'lisp_loop') {
+            const code = typeof data.lispCode === 'string' ? data.lispCode.trim() : '';
+            nextLispCode = code || buildFallbackLisp(cleanHumanQuery, currentLispDraft, spec);
+            currentLispDraft = nextLispCode;
+            emit({
+              slotId,
+              slotIndex,
+              stage: targetStageId,
+              label: stepLabel,
+              state: 'done',
+              step: iter,
+              totalSteps: totalIterations,
+              model: resp.model,
+              durationMs: Date.now() - tTarget,
+              detail: `Updated Lisp loop (${nextLispCode.length} chars) via ${resp.model}`,
+            });
+          } else {
+            const parsed = normalizeAiAtoms(data.atoms ?? data.atoms6nf ?? data);
+            atoms = parsed.length > 0 ? parsed : buildFallback6nfAtoms(cleanHumanQuery, spec);
+            emit({
+              slotId,
+              slotIndex,
+              stage: targetStageId,
+              label: stepLabel,
+              state: 'done',
+              step: iter,
+              totalSteps: totalIterations,
+              model: resp.model,
+              durationMs: Date.now() - tTarget,
+              detail: `${atoms.length} 6NF tuples (+ virgin boot setup) via ${resp.model}`,
+            });
+          }
+        } catch (err) {
+          if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+            aborted = true;
+            logDebug('error', action, `Aborted by user during ${meta.roleTitle} (pass ${iter}/${totalIterations}).`, { slotId });
+            emit({
+              slotId,
+              slotIndex,
+              stage: targetStageId,
+              label: stepLabel,
+              state: 'aborted',
+              step: iter,
+              totalSteps: totalIterations,
+              detail: 'Stopped by user.',
+            });
+          } else {
+            const msg = err instanceof Error ? err.message : String(err);
+            logDebug('error', action, `${meta.roleTitle} pass ${iter}/${totalIterations} LLM failed; using deterministic synthesis: ${msg}`, {
+              slotId,
+              model: effectiveModel,
+            });
+            onThinkingNote?.(action, iter, `[fallback] ${msg}`);
+          }
+        }
+      }
+
+      if (!aborted && iterSource === 'fallback') {
+        if (action === 'idea') {
+          bundle = buildFallbackBundle(cleanHumanQuery, config, currentWidgetsDraft, spec);
+          currentWidgetsDraft = bundle.widgets;
+          emit({
+            slotId,
+            slotIndex,
+            stage: targetStageId,
+            label: stepLabel,
+            state: 'fallback',
+            step: iter,
+            totalSteps: totalIterations,
+            model: effectiveModel,
             durationMs: Date.now() - tTarget,
-            detail: `${bundle.widgets.length} UI · ${bundle.handlers.length} HDL · ${bundle.atoms6nf.length} 6NF via ${resp.model}`,
+            detail: `${bundle.widgets.length} UI · ${bundle.handlers.length} HDL · ${bundle.atoms6nf.length} 6NF (deterministic)`,
           });
         } else if (action === 'handler') {
-          handler = normalizeAiSingleHandler(data, [...widgets]);
+          handler = buildFallbackHandler(cleanHumanQuery, rewrite, currentWidgetsDraft);
           emit({
-            slotId: `__${action}__`,
-            slotIndex: 2,
+            slotId,
+            slotIndex,
             stage: targetStageId,
-            label: meta.stageTitle,
-            state: 'done',
-            step: 1,
-            totalSteps: 1,
-            model: resp.model,
+            label: stepLabel,
+            state: 'fallback',
+            step: iter,
+            totalSteps: totalIterations,
+            model: effectiveModel,
             durationMs: Date.now() - tTarget,
-            detail: `Handler #${handler.widgetId}.${handler.event} → ${handler.targetState} via ${resp.model}`,
+            detail: `Handler #${handler.widgetId}.${handler.event} → ${handler.targetState} (deterministic)`,
           });
         } else if (action === 'lisp_loop') {
-          const code = typeof data.lispCode === 'string' ? data.lispCode.trim() : '';
-          nextLispCode = code || buildFallbackLisp(cleanHumanQuery, lispCode, spec);
+          nextLispCode = buildFallbackLisp(cleanHumanQuery, currentLispDraft, spec);
+          currentLispDraft = nextLispCode;
           emit({
-            slotId: `__${action}__`,
-            slotIndex: 2,
+            slotId,
+            slotIndex,
             stage: targetStageId,
-            label: meta.stageTitle,
-            state: 'done',
-            step: 1,
-            totalSteps: 1,
-            model: resp.model,
+            label: stepLabel,
+            state: 'fallback',
+            step: iter,
+            totalSteps: totalIterations,
+            model: effectiveModel,
             durationMs: Date.now() - tTarget,
-            detail: `Updated Lisp loop (${nextLispCode.length} chars) via ${resp.model}`,
+            detail: `Retained/compiled pure-integer Lisp (${nextLispCode.length} chars, deterministic)`,
           });
         } else {
-          const parsed = normalizeAiAtoms(data.atoms ?? data.atoms6nf ?? data);
-          atoms = parsed.length > 0 ? parsed : buildFallback6nfAtoms(cleanHumanQuery, spec);
+          atoms = buildFallback6nfAtoms(cleanHumanQuery, spec);
           emit({
-            slotId: `__${action}__`,
-            slotIndex: 2,
+            slotId,
+            slotIndex,
             stage: targetStageId,
-            label: meta.stageTitle,
-            state: 'done',
-            step: 1,
-            totalSteps: 1,
-            model: resp.model,
+            label: stepLabel,
+            state: 'fallback',
+            step: iter,
+            totalSteps: totalIterations,
+            model: effectiveModel,
             durationMs: Date.now() - tTarget,
-            detail: `${atoms.length} 6NF tuples (+ virgin boot setup) via ${resp.model}`,
+            detail: `${atoms.length} 6NF tuples + virgin boot setup (deterministic)`,
           });
         }
-      } catch (err) {
-        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
-          aborted = true;
-          logDebug('error', action, `Aborted by user during ${meta.roleTitle}.`, { slotId: `__${action}__` });
-          emit({
-            slotId: `__${action}__`,
-            slotIndex: 2,
-            stage: targetStageId,
-            label: meta.stageTitle,
-            state: 'aborted',
-            step: 1,
-            totalSteps: 1,
-            detail: 'Stopped by user.',
-          });
-        } else {
-          const msg = err instanceof Error ? err.message : String(err);
-          logDebug('error', action, `${meta.roleTitle} LLM failed; using deterministic synthesis: ${msg}`, {
-            slotId: `__${action}__`,
-            model: savedCfg?.model,
-          });
-          onThinkingNote?.(action, 1, `[fallback] ${msg}`);
-        }
-      }
-    }
-
-    if (!aborted && stepSource === 'fallback') {
-      if (action === 'idea') {
-        bundle = buildFallbackBundle(cleanHumanQuery, config, widgets, spec);
-        emit({
-          slotId: `__${action}__`,
-          slotIndex: 2,
-          stage: targetStageId,
-          label: meta.stageTitle,
-          state: 'fallback',
-          step: 1,
-          totalSteps: 1,
-          durationMs: Date.now() - tTarget,
-          detail: `${bundle.widgets.length} UI · ${bundle.handlers.length} HDL · ${bundle.atoms6nf.length} 6NF (deterministic)`,
-        });
-      } else if (action === 'handler') {
-        handler = buildFallbackHandler(cleanHumanQuery, rewrite, widgets);
-        emit({
-          slotId: `__${action}__`,
-          slotIndex: 2,
-          stage: targetStageId,
-          label: meta.stageTitle,
-          state: 'fallback',
-          step: 1,
-          totalSteps: 1,
-          durationMs: Date.now() - tTarget,
-          detail: `Handler #${handler.widgetId}.${handler.event} → ${handler.targetState} (deterministic)`,
-        });
-      } else if (action === 'lisp_loop') {
-        nextLispCode = buildFallbackLisp(cleanHumanQuery, lispCode, spec);
-        emit({
-          slotId: `__${action}__`,
-          slotIndex: 2,
-          stage: targetStageId,
-          label: meta.stageTitle,
-          state: 'fallback',
-          step: 1,
-          totalSteps: 1,
-          durationMs: Date.now() - tTarget,
-          detail: `Retained/compiled pure-integer Lisp (${nextLispCode.length} chars, deterministic)`,
-        });
-      } else {
-        atoms = buildFallback6nfAtoms(cleanHumanQuery, spec);
-        emit({
-          slotId: `__${action}__`,
-          slotIndex: 2,
-          stage: targetStageId,
-          label: meta.stageTitle,
-          state: 'fallback',
-          step: 1,
-          totalSteps: 1,
-          durationMs: Date.now() - tTarget,
-          detail: `${atoms.length} 6NF tuples + virgin boot setup (deterministic)`,
+        logDebug('out', action, `Deterministic fallback produced output for ${meta.roleTitle} (pass ${iter}/${totalIterations}).`, {
+          slotId,
+          model: effectiveModel,
         });
       }
-      logDebug('out', action, `Deterministic fallback produced output for ${meta.roleTitle}.`, {
-        slotId: `__${action}__`,
-      });
     }
   }
 

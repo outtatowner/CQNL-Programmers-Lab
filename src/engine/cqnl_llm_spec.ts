@@ -4,6 +4,11 @@
  * `mc5d_ai_client`) and Express server (`server.ts`) share the exact same contract.
  */
 
+import {
+  buildComponentsKnowledgeBase,
+  renderComponentsLlmPromptDigest,
+} from './components_kb';
+
 export type CqnlAiMode =
   | 'idea'
   | 'handler'
@@ -57,7 +62,8 @@ export type CqnlSpecSectionId =
   | 'UML_R5RS'
   | 'QUORUM'
   | 'DUAL_FB'
-  | 'REACT_FSM';
+  | 'REACT_FSM'
+  | 'COMPONENTS_KB';
 
 export const CQNL_SPEC_VERSION = 'CQNL-1.0/4dOS';
 export const CQNL_CUSTOM_CONTEXT_MAX_CHARS = 4000;
@@ -224,22 +230,26 @@ const SPEC_SECTIONS: Record<CqnlSpecSectionId, { heading: string; body: string }
       `- Prevent overlap, edge clipping, truncated labels, and undersized touch targets; keep base font legible (7..28px).`,
     ].join('\n'),
   },
+  COMPONENTS_KB: {
+    heading: 'COMPONENTS_HWA_UML_SCHEME_KB',
+    body: renderComponentsLlmPromptDigest(buildComponentsKnowledgeBase(), { compact: true }),
+  },
 };
 
 export const CQNL_STAGE_SECTIONS: Record<CqnlAiMode, ReadonlyArray<CqnlSpecSectionId>> = {
-  idea: ['CORE', 'VM_LISP', 'QT_UI', 'UX_DESIGN', 'HW_PINS', 'DATA_6NF', 'REACT_FSM', 'DUAL_FB'],
+  idea: ['CORE', 'VM_LISP', 'QT_UI', 'UX_DESIGN', 'HW_PINS', 'DATA_6NF', 'REACT_FSM', 'DUAL_FB', 'COMPONENTS_KB'],
   handler: ['CORE', 'VM_LISP', 'REACT_FSM', 'DATA_6NF'],
   lisp_loop: ['CORE', 'VM_LISP', 'REACT_FSM'],
   '6nf': ['CORE', 'DATA_6NF'],
-  uml_draft: ['CORE', 'UML_R5RS', 'HW_PINS', 'DATA_6NF', 'QUORUM'],
+  uml_draft: ['CORE', 'UML_R5RS', 'HW_PINS', 'DATA_6NF', 'QUORUM', 'COMPONENTS_KB'],
   uml_critique: ['CORE', 'UML_R5RS', 'QUORUM'],
-  ux_pre_layout: ['CORE', 'QT_UI', 'UX_DESIGN', 'HW_PINS', 'DUAL_FB'],
-  ui_synthesize: ['CORE', 'QT_UI', 'UX_DESIGN', 'HW_PINS', 'DUAL_FB'],
+  ux_pre_layout: ['CORE', 'QT_UI', 'UX_DESIGN', 'HW_PINS', 'DUAL_FB', 'COMPONENTS_KB'],
+  ui_synthesize: ['CORE', 'QT_UI', 'UX_DESIGN', 'HW_PINS', 'DUAL_FB', 'COMPONENTS_KB'],
   logic_synthesize: ['CORE', 'VM_LISP', 'REACT_FSM', 'DATA_6NF'],
-  ux_post_tidy: ['CORE', 'QT_UI', 'UX_DESIGN', 'REACT_FSM', 'DUAL_FB'],
+  ux_post_tidy: ['CORE', 'QT_UI', 'UX_DESIGN', 'REACT_FSM', 'DUAL_FB', 'COMPONENTS_KB'],
   data_synthesize: ['CORE', 'DATA_6NF'],
-  visual_verify: ['CORE', 'QT_UI', 'DUAL_FB'],
-  spec_review: ['CORE', 'UML_R5RS', 'QT_UI', 'VM_LISP', 'DATA_6NF', 'QUORUM'],
+  visual_verify: ['CORE', 'QT_UI', 'DUAL_FB', 'COMPONENTS_KB'],
+  spec_review: ['CORE', 'UML_R5RS', 'QT_UI', 'VM_LISP', 'DATA_6NF', 'QUORUM', 'COMPONENTS_KB'],
 };
 
 export interface CqnlStageSpecBundle {

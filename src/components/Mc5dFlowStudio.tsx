@@ -5,6 +5,7 @@ import {
   ArrowRightFromLine,
   ArrowUp,
   BookOpen,
+  BookOpenCheck,
   Box,
   Bug,
   ChevronDown,
@@ -42,6 +43,7 @@ import {
   StepForward,
   Sun,
   Terminal,
+  Users,
   Workflow,
   Wrench,
   X,
@@ -77,11 +79,19 @@ import {
   DEFAULT_STAGE_STEPS,
   deriveStageStepsFromPipeline,
   fetchOllamaHealth,
+  getStudioTeamById,
+  getTeamDisplayLabel,
   loadOllamaConfig,
-  normalizePipelineSteps,
+  normalizeActionTeamMap,
+  normalizePipelineTeamSelection,
+  normalizeStudioTeams,
+  resolveTeamPipelineSteps,
+  saveOllamaConfig,
   type OllamaStudioConfig,
   type PipelineStepSlot,
+  type PipelineTeamSelection,
   type StageRecursionConfig,
+  type StudioTeam,
 } from '../engine/ollama_config';
 import {
   buildSpecGroundingDigest,
@@ -254,7 +264,7 @@ export interface Mc5dFlowStudioProps {
   onDownloadPrintableSpec?: () => void;
   onSaveProjectToDisk?: () => void;
   onOpenProjectFromDisk?: (file: File) => void;
-  onOpenIdeTab: (tab: IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope') => void;
+  onOpenIdeTab: (tab: IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope' | 'teams' | 'components') => void;
   onNavigateSuite: (tab: Exclude<ActiveTab, 'esp32ide'>) => void;
   onOpenProjectsModal: () => void;
   onOpenSerialModal: () => void;
@@ -273,11 +283,13 @@ export interface Mc5dFlowStudioProps {
   cppIntellisenseSymbols?: string[];
   specDoc?: SpecificationDocument | null;
   umlModel?: UmlModel;
+  ideaPrompt?: string;
+  onChangeIdeaPrompt?: (next: string) => void;
   onOpenSpecPanel?: () => void;
   onApplyPipelineResult?: (result: RecursivePipelineResult) => void;
 }
 
-type StudioPanelTarget = IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope';
+type StudioPanelTarget = IdeMc5dTab | 'epoc' | 'uml' | 'cqnlnet' | 'oscilloscope' | 'teams' | 'components';
 
 interface StudioPanelGroup {
   id: string;
@@ -292,67 +304,48 @@ interface StudioPanelGroup {
 
 const IDE_PANEL_GROUPS: ReadonlyArray<StudioPanelGroup> = [
   {
-    id: 'modeling',
-    title: 'Analysis & Modeling',
-    subtitle: 'Specification, sketching & spatial architecture',
+    id: 'learn',
+    title: '1 · Learn from Textbook & Examples',
+    subtitle: 'Component reference, classroom labs & live architecture lenses',
     items: [
-      { id: 'uml', label: 'UML→Scheme', icon: GitBranch },
-      { id: 'sketch', label: 'Napkin', icon: PenTool },
-      { id: 'idea', label: 'Idea', icon: Sparkles },
+      { id: 'components', label: 'Components', icon: BookOpenCheck },
+      { id: 'guide', label: 'Labs', icon: GraduationCap },
+      { id: 'kit', label: 'Lab Kit', icon: Wrench },
+      { id: 'oscilloscope', label: 'Scope 5D→()', icon: Activity },
+      { id: 'epoc', label: 'EPOC', icon: Globe2 },
+      { id: 'quadbit5d', label: '5D→1D', icon: Grid3X3 },
+      { id: 'narrative', label: '3D+t', icon: Compass },
+      { id: 'voxel', label: 'Voxel 5D', icon: Box },
       { id: 'tensor', label: '5D 3D', icon: Box },
     ],
   },
   {
-    id: 'ui_io',
-    title: 'Interface & Peripherals',
-    subtitle: 'UI synthesis, board kits & framebuffer HTTP',
+    id: 'ai_app',
+    title: '2 · Use AI to Build App',
+    subtitle: 'Specification drafting, napkin concepts & multi-team LLM staffing',
+    items: [
+      { id: 'uml', label: 'UML→Scheme', icon: GitBranch },
+      { id: 'idea', label: 'Idea', icon: Sparkles },
+      { id: 'sketch', label: 'Napkin', icon: PenTool },
+      { id: 'teams', label: 'TEAMs', icon: Users },
+    ],
+  },
+  {
+    id: 'manual_build',
+    title: '3 · Build Manually + AI Sub-Components',
+    subtitle: 'Direct editing, runtime verification, mesh testing & firmware export',
     items: [
       { id: 'wysiwyg', label: 'Qt<T>', icon: LayoutTemplate },
-      { id: 'library', label: 'QT<T> Lib', icon: Layers },
-      { id: 'kit', label: 'Lab Kit', icon: Wrench },
-      { id: 'http', label: 'HTTP / fb1', icon: Globe },
-    ],
-  },
-  {
-    id: 'language',
-    title: 'Language & Runtime',
-    subtitle: 'Source code, FSM rules, HWA & execution worlds',
-    items: [
-      { id: 'logic', label: 'Code', icon: Code2 },
-      { id: 'handlers', label: 'FSM', icon: Workflow },
       { id: 'hwa', label: 'HWA Edit', icon: Sparkles },
-      { id: 'epoc', label: 'EPOC', icon: Globe2 },
-      { id: 'voxel', label: 'Voxel 5D', icon: Box },
-    ],
-  },
-  {
-    id: 'data',
-    title: 'Data & Storage',
-    subtitle: 'Relational atoms & dimensional memory layout',
-    items: [
+      { id: 'handlers', label: 'FSM', icon: Workflow },
+      { id: 'logic', label: 'Code', icon: Code2 },
       { id: 'datastore', label: '6NF', icon: HardDrive },
-      { id: 'quadbit5d', label: '5D→1D', icon: Grid3X3 },
-    ],
-  },
-  {
-    id: 'diagnostics',
-    title: 'Verification & Diagnostics',
-    subtitle: 'Oscilloscope, VM stepper, simulator & mesh proofs',
-    items: [
-      { id: 'oscilloscope', label: 'Scope 5D→()', icon: Activity },
+      { id: 'library', label: 'QT<T> Lib', icon: Layers },
+      { id: 'http', label: 'HTTP / fb1', icon: Globe },
       { id: 'debug', label: 'VM', icon: Bug },
       { id: 'trace', label: 'Sim', icon: Cpu },
-      { id: 'narrative', label: '3D+t', icon: Compass },
       { id: 'cqnlnet', label: 'CQNL_NET A|B', icon: Radio },
-    ],
-  },
-  {
-    id: 'distribution',
-    title: 'Distribution & Reference',
-    subtitle: 'Firmware packaging & lab curriculum',
-    items: [
       { id: 'package', label: 'ZIP', icon: FolderArchive },
-      { id: 'guide', label: 'Labs', icon: GraduationCap },
     ],
   },
 ];
@@ -423,6 +416,8 @@ export function Mc5dFlowStudio({
   cppIntellisenseSymbols,
   specDoc,
   umlModel,
+  ideaPrompt: controlledIdeaPrompt,
+  onChangeIdeaPrompt,
   onOpenSpecPanel,
   onApplyPipelineResult,
 }: Mc5dFlowStudioProps) {
@@ -488,7 +483,14 @@ export function Mc5dFlowStudio({
     };
   }, []);
 
-  const [ideaInput, setIdeaInput] = useState('');
+  const [ideaInput, setIdeaInput] = useState(controlledIdeaPrompt ?? '');
+  useEffect(() => {
+    if (typeof controlledIdeaPrompt === 'string' && controlledIdeaPrompt !== ideaInput) {
+      setIdeaInput(controlledIdeaPrompt);
+    }
+    // Sync only when parent prop changes (e.g. crash recovery or project load)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlledIdeaPrompt]);
   const [aiBusy, setAiBusy] = useState<'idea' | 'handler' | 'lisp_loop' | '6nf' | 'pipeline' | null>(null);
   const [aiNotice, setAiNotice] = useState<{ ok: boolean; label: string } | null>(null);
   const [pipelineStages, setPipelineStages] = useState<PipelineStageStatus[]>([]);
@@ -507,9 +509,30 @@ export function Mc5dFlowStudio({
   const [pipelineRoster, setPipelineRoster] = useState<PipelineStepSlot[]>(() =>
     DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s }))
   );
+  const [studioTeams, setStudioTeams] = useState<StudioTeam[]>(() =>
+    normalizeStudioTeams(loadOllamaConfig().teams)
+  );
+  const [actionTeamMap, setActionTeamMap] = useState(() =>
+    normalizeActionTeamMap(loadOllamaConfig().actionTeamMap)
+  );
+  const [pipelineTeamPick, setPipelineTeamPick] = useState<PipelineTeamSelection>(() =>
+    normalizePipelineTeamSelection(loadOllamaConfig().activePipelineTeam)
+  );
   const [pipelineModelLabel, setPipelineModelLabel] = useState('local-ollama');
   const [pipelineError, setPipelineError] = useState<string | null>(null);
   const pipelineAbortRef = useRef<AbortController | null>(null);
+
+  const handleSelectPipelineTeam = useCallback((next: PipelineTeamSelection) => {
+    setPipelineTeamPick(next);
+    const latest = loadOllamaConfig();
+    const teams = normalizeStudioTeams(latest.teams);
+    saveOllamaConfig({
+      ...latest,
+      teams,
+      activePipelineTeam: next,
+      pipelineSteps: resolveTeamPipelineSteps(teams, next),
+    });
+  }, []);
 
   // Live VM compiling continuously alongside user edits
   const compiled = useMemo(() => {
@@ -1091,6 +1114,11 @@ export function Mc5dFlowStudio({
         ? `${basePrompt} (${formatBlockContextPrompt(selectedBlockContext)})`
         : basePrompt;
       const ollamaCfg = loadOllamaConfig();
+      const latestTeams = normalizeStudioTeams(ollamaCfg.teams);
+      const latestActionMap = normalizeActionTeamMap(ollamaCfg.actionTeamMap);
+      const attachedTeam = getStudioTeamById(latestTeams, latestActionMap[mode]);
+      setStudioTeams(latestTeams);
+      setActionTeamMap(latestActionMap);
       pipelineAbortRef.current?.abort();
       const controller = new AbortController();
       pipelineAbortRef.current = controller;
@@ -1102,7 +1130,7 @@ export function Mc5dFlowStudio({
       setPipelineTokenLog('');
       setPipelineVisualReport(null);
       setPipelineSpecReview(null);
-      setPipelineModalTitle(SPECIALIST_TARGET_META[mode].stageTitle);
+      setPipelineModalTitle(`${SPECIALIST_TARGET_META[mode].stageTitle} · ${attachedTeam.shortName}`);
       setPipelineExactStages(true);
       setPipelineHandoffs([]);
       setPipelineDebugLogEnabled(ollamaCfg.enableDebugLog === true);
@@ -1122,6 +1150,7 @@ export function Mc5dFlowStudio({
           lispCode,
           atomCount: disk6nf.atoms.length,
           selectedBlock: selectedBlockContext,
+          team: attachedTeam,
           useLlm: true,
           streamThinking: true,
           debugLog: ollamaCfg.enableDebugLog === true,
@@ -1225,7 +1254,11 @@ export function Mc5dFlowStudio({
   const handleRunFullPipeline = useCallback(async () => {
     const prompt = ideaInput.trim() || specDoc?.ideaPrompt || appName || 'ESP32 sensor node';
     const ollamaCfg = loadOllamaConfig();
-    const roster = normalizePipelineSteps(ollamaCfg.pipelineSteps, ollamaCfg.stageSteps);
+    const latestTeams = normalizeStudioTeams(ollamaCfg.teams);
+    setStudioTeams(latestTeams);
+    const activeTeamSelection = pipelineTeamPick;
+    const teamLabel = getTeamDisplayLabel(latestTeams, activeTeamSelection);
+    const roster = resolveTeamPipelineSteps(latestTeams, activeTeamSelection);
     const steps = deriveStageStepsFromPipeline(roster);
     pipelineAbortRef.current?.abort();
     const controller = new AbortController();
@@ -1239,7 +1272,11 @@ export function Mc5dFlowStudio({
     setPipelineVisualReport(null);
     setPipelineSpecReview(null);
     setPipelineModalTitle(
-      specDoc ? `Revise Spec v${specDoc.version} → Studio 5D` : '() → UML Spec → 5D Pipeline'
+      specDoc
+        ? `Revise Spec v${specDoc.version} → Studio 5D`
+        : activeTeamSelection === 'all'
+          ? '() → UML Spec → 5D Pipeline'
+          : `() → ${teamLabel} Pipeline`
     );
     setPipelineExactStages(false);
     setPipelineHandoffs([]);
@@ -1259,6 +1296,7 @@ export function Mc5dFlowStudio({
         existingSpec: specDoc,
         stageSteps: steps,
         pipelineSteps: roster,
+        teamLabel,
         visualModel: ollamaCfg.visualModel,
         useLlm: true,
         streamThinking: true,
@@ -1332,7 +1370,7 @@ export function Mc5dFlowStudio({
     } finally {
       setAiBusy(null);
     }
-  }, [appName, config, epocPlanet, ideaInput, onApplyAiApp, onApplyPipelineResult, specDoc, umlModel]);
+  }, [appName, config, epocPlanet, ideaInput, onApplyAiApp, onApplyPipelineResult, pipelineTeamPick, specDoc, umlModel]);
 
   const handleInsert6nfSnippet = useCallback(
     (rawJson: string) => {
@@ -1585,20 +1623,21 @@ export function Mc5dFlowStudio({
           }}
           onSelectSecondary={(tab) => onOpenIdeTab(tab)}
           onOpenTextbook={() => onNavigateSuite('book')}
+          onOpenExamples={() => onNavigateSuite('examples')}
           onOpenSpec={onOpenSpecPanel}
           specScore={specDoc?.ratificationScore ?? null}
           isContractSealed={specDoc?.status === 'contract_sealed'}
         />
 
         {/* 3-ZONE RESIZABLE FULL-HEIGHT DESKTOP COCKPIT */}
-        <main className="flex min-h-0 flex-1 flex-col gap-2 p-2 lg:flex-row lg:items-stretch lg:gap-0">
-          {/* LEFT RAIL: AI Input + Collapsible Drag-Drop Component Drawers + Live Counts */}
-          <aside className="flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto rounded-lg border border-slate-200/80 bg-white/88 p-2.5 backdrop-blur-md lg:mr-2 lg:w-[248px] dark:border-slate-800/80 dark:bg-[#0D121C]/88">
+        <main className="flex min-h-0 flex-1 flex-col gap-1.5 p-1.5 lg:flex-row lg:items-stretch lg:gap-0">
+          {/* LEFT RAIL: 2·AI Whole App + 3·AI Sub-Components + Drag-Drop Drawers */}
+          <aside className="flex min-h-0 shrink-0 flex-col gap-1.5 overflow-y-auto rounded-lg border border-slate-200/80 bg-white/88 p-2 backdrop-blur-md lg:mr-1.5 lg:w-[244px] dark:border-slate-800/80 dark:bg-[#0D121C]/88">
             {/* AI / Idea (Context-Aware for Selected Block + Spec Document) */}
-            <section className="flex flex-col gap-1.5">
+            <section className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-1">
-                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Idea · AI
+                <span className="font-mono text-[9.5px] font-bold uppercase tracking-wider text-violet-700 dark:text-violet-400">
+                  2 · AI Whole App
                 </span>
                 {aiNotice && (
                   <span
@@ -1635,7 +1674,10 @@ export function Mc5dFlowStudio({
               <textarea
                 aria-label="App idea prompt"
                 value={ideaInput}
-                onChange={(e) => setIdeaInput(e.target.value)}
+                onChange={(e) => {
+                  setIdeaInput(e.target.value);
+                  onChangeIdeaPrompt?.(e.target.value);
+                }}
                 rows={2}
                 placeholder={
                   selectedBlockContext
@@ -1644,6 +1686,30 @@ export function Mc5dFlowStudio({
                 }
                 className="w-full resize-none rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
               />
+              <div className="flex items-center gap-1">
+                <select
+                  aria-label="Pipeline team selector"
+                  value={pipelineTeamPick}
+                  onChange={(e) => handleSelectPipelineTeam(e.target.value as PipelineTeamSelection)}
+                  className="min-w-0 flex-1 rounded border border-violet-300/80 bg-violet-50/70 px-1.5 py-1 font-mono text-[9.5px] font-semibold text-violet-900 focus:border-violet-500 focus:outline-none dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200"
+                >
+                  <option value="all">All 3 Teams</option>
+                  {studioTeams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onOpenIdeTab('teams')}
+                  title="Open TEAMs panel to edit rosters, LLMs, notes & iterations"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-violet-300/80 bg-white px-1.5 py-1 font-mono text-[9.5px] font-semibold text-violet-800 hover:bg-violet-50 dark:border-violet-500/40 dark:bg-[#0B0F17] dark:text-violet-200 dark:hover:bg-violet-500/20"
+                >
+                  <Users className="h-2.5 w-2.5" />
+                  <span>TEAMs</span>
+                </button>
+              </div>
               <button
                 type="button"
                 disabled={aiBusy !== null}
@@ -1657,6 +1723,9 @@ export function Mc5dFlowStudio({
                 )}
                 <span>() → UML Spec → 5D Pipeline</span>
               </button>
+              <div className="pt-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+                3 · AI Sub-Components
+              </div>
               <div className="grid grid-cols-2 gap-1">
                 {(
                   [
@@ -1665,22 +1734,31 @@ export function Mc5dFlowStudio({
                     { mode: 'lisp_loop', label: 'Lisp' },
                     { mode: '6nf', label: '6NF' },
                   ] as const
-                ).map((btn) => (
-                  <button
-                    key={btn.mode}
-                    type="button"
-                    disabled={aiBusy !== null}
-                    onClick={() => handleRunAi(btn.mode)}
-                    className="inline-flex items-center justify-center gap-1 rounded border border-emerald-500/35 bg-emerald-50/90 px-1.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
-                  >
-                    {aiBusy === btn.mode ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3 w-3" />
-                    )}
-                    <span>{btn.label}</span>
-                  </button>
-                ))}
+                ).map((btn) => {
+                  const attached = getStudioTeamById(studioTeams, actionTeamMap[btn.mode]);
+                  return (
+                    <button
+                      key={btn.mode}
+                      type="button"
+                      disabled={aiBusy !== null}
+                      onClick={() => handleRunAi(btn.mode)}
+                      title={`${btn.label} · Team: ${attached.name}`}
+                      className="inline-flex items-center justify-between gap-1 rounded border border-emerald-500/35 bg-emerald-50/90 px-1.5 py-1 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+                    >
+                      <span className="inline-flex items-center gap-1 truncate">
+                        {aiBusy === btn.mode ? (
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3 w-3 shrink-0" />
+                        )}
+                        <span>{btn.label}</span>
+                      </span>
+                      <span className="shrink-0 rounded bg-emerald-600/15 px-1 py-0.2 font-mono text-[8px] font-bold text-emerald-900 dark:bg-emerald-400/15 dark:text-emerald-200">
+                        {attached.shortName}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
               {pipelineStages.length > 0 && (
                 <div className="flex flex-wrap gap-1 pt-0.5 font-mono text-[9px]">
@@ -2835,20 +2913,20 @@ export function Mc5dFlowStudio({
           role="dialog"
           aria-modal="true"
           aria-label="IDE Panels"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-1.5 backdrop-blur-xs sm:p-2"
           onClick={() => setPanelsOpen(false)}
         >
           <div
-            className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-slate-700 dark:bg-[#0E131D]"
+            className="flex h-[96vh] max-h-[96vh] w-[98vw] max-w-none flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-3 shadow-2xl dark:border-slate-700 dark:bg-[#0E131D]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
+            <div className="mb-2 flex shrink-0 items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
               <div>
                 <span className="font-mono text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
-                  Teachings &amp; Lenses on Studio 5D (TOOL)
+                  Studio 5D Panels — Ordered by User Goal
                 </span>
                 <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                  Grouped by classic systems programming taxonomy — start with the Textbook
+                  1 · Learn from Textbook &amp; Examples · 2 · Use AI to Build App · 3 · Build Manually + AI Sub-Components
                 </p>
               </div>
               <button
@@ -2861,18 +2939,21 @@ export function Mc5dFlowStudio({
               </button>
             </div>
 
-            <div className="max-h-[62vh] space-y-3 overflow-y-auto pr-1">
+            <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto pr-1 lg:grid-cols-3">
               {IDE_PANEL_GROUPS.map((group) => (
-                <section key={group.id}>
-                  <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="font-mono text-[10.5px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+                <section
+                  key={group.id}
+                  className="flex flex-col rounded-lg border border-slate-200/80 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-[#0B0F17]/60"
+                >
+                  <div className="mb-2">
+                    <h3 className="font-mono text-[10.5px] font-bold uppercase tracking-wide text-slate-800 dark:text-slate-200">
                       {group.title}
                     </h3>
-                    <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
                       {group.subtitle}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-1.5">
                     {group.items.map((item) => {
                       const Icon = item.icon;
                       return (
@@ -2883,7 +2964,7 @@ export function Mc5dFlowStudio({
                             setPanelsOpen(false);
                             onOpenIdeTab(item.id);
                           }}
-                          className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-sky-500 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:border-sky-500/60 dark:hover:bg-sky-500/10"
+                          className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-left text-xs font-semibold text-slate-800 transition-colors hover:border-sky-500 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#0F141F] dark:text-slate-200 dark:hover:border-sky-500/60 dark:hover:bg-sky-500/10"
                         >
                           <Icon className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                           <span className="truncate">{item.label}</span>
@@ -2895,7 +2976,7 @@ export function Mc5dFlowStudio({
               ))}
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-200 pt-3 dark:border-slate-800">
+            <div className="mt-2 flex shrink-0 flex-wrap items-center gap-1.5 border-t border-slate-200 pt-2 dark:border-slate-800">
               {fb0Frame && fb1Frame && liveSummary && (
                 <button
                   type="button"
@@ -2994,20 +3075,24 @@ export function Mc5dFlowStudio({
           role="dialog"
           aria-modal="true"
           aria-label="Ollama Configuration"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-1.5 backdrop-blur-xs sm:p-2"
           onClick={() => setOllamaModalOpen(false)}
         >
           <div
-            className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl shadow-2xl"
+            className="h-[96vh] max-h-[96vh] w-[98vw] max-w-none overflow-y-auto rounded-xl shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <OllamaModelConfig
               onSaved={(saved: OllamaStudioConfig) => {
                 setOllamaStatus((prev) => ({ ...prev, model: saved.model }));
+                setStudioTeams(normalizeStudioTeams(saved.teams));
+                setActionTeamMap(normalizeActionTeamMap(saved.actionTeamMap));
+                setPipelineTeamPick(normalizePipelineTeamSelection(saved.activePipelineTeam));
                 fetchOllamaHealth(saved.baseUrl)
                   .then((h) => setOllamaStatus({ online: h.aiConfigured, model: saved.model }))
                   .catch(() => setOllamaStatus({ online: false, model: saved.model }));
               }}
+              onOpenTeams={() => onOpenIdeTab('teams')}
               onClose={() => setOllamaModalOpen(false)}
             />
           </div>

@@ -405,14 +405,14 @@ export function BlockInternalsModal({
       role="dialog"
       aria-modal="true"
       aria-label={cls.modalTitle}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-2 backdrop-blur-xs sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-1.5 backdrop-blur-xs sm:p-2"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#0B0F17]">
+      <div className="flex h-[96vh] max-h-[96vh] w-[98vw] max-w-none flex-col overflow-hidden rounded-lg border border-slate-300 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#0B0F17]">
         {/* Exploded Block Header */}
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-800 dark:bg-[#0F141F]">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-[#0F141F]">
           <div className="flex min-w-0 items-center gap-2.5">
             <span
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-black/20 font-mono text-xs font-bold text-slate-950 shadow-inner"
@@ -1171,7 +1171,7 @@ export function BlockInternalsModal({
                   <div className="mb-1.5 text-[11px] font-bold text-slate-900 dark:text-slate-100">
                     Active App ASM Lowering
                   </div>
-                  <pre className="max-h-[300px] overflow-auto rounded border border-slate-200 bg-white p-2 text-[10.5px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-indigo-200">
+                  <pre className="max-h-[52vh] overflow-auto rounded border border-slate-200 bg-white p-2 text-[10.5px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-indigo-200">
                     {asmCode || '; No ASM emitted yet'}
                   </pre>
                 </div>
@@ -1179,7 +1179,7 @@ export function BlockInternalsModal({
                   <div className="mb-1.5 text-[11px] font-bold text-slate-900 dark:text-slate-100">
                     esp32_cqnl_voxel4d.hpp
                   </div>
-                  <pre className="max-h-[300px] overflow-auto rounded border border-slate-200 bg-white p-2 text-[10.5px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-emerald-200">
+                  <pre className="max-h-[52vh] overflow-auto rounded border border-slate-200 bg-white p-2 text-[10.5px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-emerald-200">
                     {headerPreview}
                   </pre>
                 </div>

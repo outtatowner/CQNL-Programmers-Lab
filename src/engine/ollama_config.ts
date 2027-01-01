@@ -83,7 +83,152 @@ export interface PipelineStepSlot {
   enabled?: boolean;
   /** Optional PM/team note or custom pass label (e.g. "UX Audit #2"). */
   label?: string;
+  /** Optional per-member specialist instructions passed into the prompt & debug log. */
+  notes?: string;
+  /** Number of sequential iterations (1–5) this member step executes. */
+  iterations?: number;
 }
+
+export type StudioTeamId = 'research' | 'ux' | 'dev_test';
+
+export type PipelineTeamSelection = 'all' | StudioTeamId;
+
+export type ActionTeamButtonKey = 'idea' | 'handler' | 'lisp_loop' | '6nf';
+
+export type ActionTeamMap = Record<ActionTeamButtonKey, StudioTeamId>;
+
+export interface StudioTeam {
+  id: StudioTeamId;
+  name: string;
+  shortName: string;
+  description: string;
+  accent: 'violet' | 'emerald' | 'sky';
+  steps: PipelineStepSlot[];
+}
+
+export const STUDIO_TEAM_ORDER: ReadonlyArray<StudioTeamId> = ['research', 'ux', 'dev_test'];
+
+export const ACTION_TEAM_BUTTONS: ReadonlyArray<{
+  key: ActionTeamButtonKey;
+  label: string;
+  roleHint: string;
+}> = [
+  { key: 'idea', label: 'Build', roleHint: 'UI / UX / Sensors' },
+  { key: 'handler', label: 'Handler', roleHint: 'Logic & Handlers' },
+  { key: 'lisp_loop', label: 'Lisp', roleHint: 'Core Logic & Control' },
+  { key: '6nf', label: '6NF', roleHint: 'Datastore & Virgin Boot' },
+];
+
+export const DEFAULT_ACTION_TEAM_MAP: ActionTeamMap = {
+  idea: 'ux',
+  handler: 'dev_test',
+  lisp_loop: 'dev_test',
+  '6nf': 'dev_test',
+};
+
+export const STEP_NOTES_MAX_CHARS = 400;
+
+export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
+  {
+    id: 'research',
+    name: 'Research',
+    shortName: 'Research',
+    description: 'Discovery, UML modeling, invariants, user stories & spec ratification.',
+    accent: 'violet',
+    steps: [
+      {
+        id: 'team_research_draft_1',
+        stage: 'uml_draft',
+        enabled: true,
+        label: 'UML & Domain Draft',
+        notes: 'Capture classes, hardware bindings, datum/factum/qualia stories, and explicit invariants.',
+        iterations: 1,
+      },
+      {
+        id: 'team_research_critique_1',
+        stage: 'uml_critique',
+        enabled: true,
+        label: 'Spec Ratification',
+        notes: 'Stress-test invariants, edge cases, open questions, and Human-AI ratification readiness.',
+        iterations: 2,
+      },
+    ],
+  },
+  {
+    id: 'ux',
+    name: 'UX',
+    shortName: 'UX',
+    description: 'Information architecture, Qt<T> layout/sensors, bezel safety, tidy & visual audit.',
+    accent: 'emerald',
+    steps: [
+      {
+        id: 'team_ux_pre_1',
+        stage: 'ux_pre_layout',
+        enabled: true,
+        label: 'UX Hierarchy Plan',
+        notes: 'Define clear zones, readable labels, generous touch targets, and zero-overlap grids.',
+        iterations: 1,
+      },
+      {
+        id: 'team_ux_ui_1',
+        stage: 'ui_synthesize',
+        enabled: true,
+        label: 'Qt<T> & Sensors',
+        notes: 'Emit complete labeled Qt<T> widgets and native sensor/actuator partIds matching the display.',
+        iterations: 1,
+      },
+      {
+        id: 'team_ux_post_1',
+        stage: 'ux_post_tidy',
+        enabled: true,
+        label: 'UX Post Tidy',
+        notes: 'Audit alignment, contrast, label clipping, and flow after logic/handlers wire up.',
+        iterations: 1,
+      },
+      {
+        id: 'team_ux_verify_1',
+        stage: 'visual_verify',
+        enabled: true,
+        label: 'Visual Check (/dev/fb)',
+        notes: 'Inspect the /dev/fb1 snapshot for missing grids, overlapping controls, or truncated text.',
+        iterations: 1,
+      },
+    ],
+  },
+  {
+    id: 'dev_test',
+    name: 'Development / Testing',
+    shortName: 'Dev/Test',
+    description: 'Lisp core logic, event handlers, 6NF virgin boot state & framebuffer verification.',
+    accent: 'sky',
+    steps: [
+      {
+        id: 'team_dev_logic_1',
+        stage: 'logic_synthesize',
+        enabled: true,
+        label: 'Lisp & Handlers',
+        notes: 'Write pure-integer/Q16.16 control logic and reactive FSM handlers enforcing spec invariants.',
+        iterations: 1,
+      },
+      {
+        id: 'team_dev_data_1',
+        stage: 'data_synthesize',
+        enabled: true,
+        label: '6NF & Virgin Boot',
+        notes: 'Emit irreducible 6NF tuples and explicit virgin boot state setup location & defaults.',
+        iterations: 1,
+      },
+      {
+        id: 'team_dev_verify_1',
+        stage: 'visual_verify',
+        enabled: true,
+        label: 'End-to-End Verify',
+        notes: 'Verify end-to-end framebuffer output, state transitions, and fail-closed safety.',
+        iterations: 1,
+      },
+    ],
+  },
+];
 
 export interface PipelineTeamPreset {
   id: 'fast_1x' | 'balanced' | 'game_ui' | 'deep_ratify';
@@ -237,6 +382,14 @@ export function normalizePipelineSteps(
       typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim().slice(0, 80) : undefined;
     const label =
       typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 36) : undefined;
+    const notes =
+      typeof obj.notes === 'string' && obj.notes.trim()
+        ? obj.notes.trim().slice(0, STEP_NOTES_MAX_CHARS)
+        : undefined;
+    const iterations =
+      typeof obj.iterations === 'number' && Number.isFinite(obj.iterations)
+        ? clampStageStep(obj.iterations, 1)
+        : undefined;
     const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : true;
     out.push({
       id,
@@ -244,11 +397,144 @@ export function normalizePipelineSteps(
       enabled,
       ...(model ? { model } : {}),
       ...(label ? { label } : {}),
+      ...(notes ? { notes } : {}),
+      ...(iterations && iterations > 1 ? { iterations } : {}),
     });
   }
   return out.length > 0
     ? out
     : buildPipelineStepsFromStageSteps(fallbackStageSteps ?? DEFAULT_STAGE_STEPS);
+}
+
+export function cloneDefaultStudioTeams(): StudioTeam[] {
+  return DEFAULT_STUDIO_TEAMS.map((t) => ({
+    ...t,
+    steps: t.steps.map((s) => ({ ...s })),
+  }));
+}
+
+export function normalizePipelineTeamSelection(raw: unknown): PipelineTeamSelection {
+  if (raw === 'research' || raw === 'ux' || raw === 'dev_test' || raw === 'all') {
+    return raw;
+  }
+  return 'all';
+}
+
+export function normalizeActionTeamMap(
+  raw?: Partial<Record<ActionTeamButtonKey, unknown>> | null
+): ActionTeamMap {
+  const pick = (v: unknown, fallback: StudioTeamId): StudioTeamId =>
+    v === 'research' || v === 'ux' || v === 'dev_test' ? v : fallback;
+  return {
+    idea: pick(raw?.idea, DEFAULT_ACTION_TEAM_MAP.idea),
+    handler: pick(raw?.handler, DEFAULT_ACTION_TEAM_MAP.handler),
+    lisp_loop: pick(raw?.lisp_loop, DEFAULT_ACTION_TEAM_MAP.lisp_loop),
+    '6nf': pick(raw?.['6nf'], DEFAULT_ACTION_TEAM_MAP['6nf']),
+  };
+}
+
+export function normalizeStudioTeams(raw?: unknown): StudioTeam[] {
+  const byId = new Map<StudioTeamId, Partial<StudioTeam>>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Partial<StudioTeam>;
+      if (obj.id === 'research' || obj.id === 'ux' || obj.id === 'dev_test') {
+        byId.set(obj.id, obj);
+      }
+    }
+  }
+  return DEFAULT_STUDIO_TEAMS.map((def) => {
+    const custom = byId.get(def.id);
+    const steps =
+      custom && Array.isArray(custom.steps) && custom.steps.length > 0
+        ? normalizePipelineSteps(custom.steps)
+        : def.steps.map((s) => ({ ...s }));
+    return {
+      id: def.id,
+      name:
+        typeof custom?.name === 'string' && custom.name.trim()
+          ? custom.name.trim().slice(0, 40)
+          : def.name,
+      shortName:
+        typeof custom?.shortName === 'string' && custom.shortName.trim()
+          ? custom.shortName.trim().slice(0, 16)
+          : def.shortName,
+      description:
+        typeof custom?.description === 'string' && custom.description.trim()
+          ? custom.description.trim().slice(0, 140)
+          : def.description,
+      accent: def.accent,
+      steps,
+    };
+  });
+}
+
+/**
+ * Expands each enabled step slot with `iterations > 1` into sequential passes
+ * so the runner gets exact stepper counts, independent handoffs, and per-pass logs.
+ */
+export function expandStepsByIterations(
+  steps: ReadonlyArray<PipelineStepSlot>
+): PipelineStepSlot[] {
+  const out: PipelineStepSlot[] = [];
+  for (const slot of steps) {
+    if (slot.enabled === false) continue;
+    const count = clampStageStep(slot.iterations, 1);
+    for (let k = 1; k <= count; k += 1) {
+      if (out.length >= MAX_PIPELINE_STEPS) break;
+      const baseLabel = slot.label?.trim();
+      const label =
+        count > 1
+          ? `${(baseLabel || slot.stage).slice(0, 28)} (${k}/${count})`
+          : baseLabel;
+      out.push({
+        ...slot,
+        id: count > 1 ? `${slot.id}_it${k}`.slice(0, 48) : slot.id,
+        enabled: true,
+        iterations: 1,
+        ...(label ? { label } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+export function getStudioTeamById(
+  teams: ReadonlyArray<StudioTeam> | undefined,
+  id: StudioTeamId
+): StudioTeam {
+  const normalized = normalizeStudioTeams(teams);
+  return normalized.find((t) => t.id === id) ?? normalized[0];
+}
+
+export function getTeamDisplayLabel(
+  teams: ReadonlyArray<StudioTeam> | undefined,
+  selection: PipelineTeamSelection
+): string {
+  if (selection === 'all') return 'All 3 Teams (Research → UX → Dev/Test)';
+  return getStudioTeamById(teams, selection).name;
+}
+
+/**
+ * Resolves the ordered pipeline roster for either `'all'` (Research → UX → Dev/Test)
+ * or a single selected team. Expands member `iterations` into executable slots.
+ */
+export function resolveTeamPipelineSteps(
+  teams: ReadonlyArray<StudioTeam> | undefined,
+  selection: PipelineTeamSelection
+): PipelineStepSlot[] {
+  const normalized = normalizeStudioTeams(teams);
+  const rawSteps: PipelineStepSlot[] =
+    selection === 'all'
+      ? STUDIO_TEAM_ORDER.flatMap((id) => {
+          const team = normalized.find((t) => t.id === id);
+          return team ? team.steps.filter((s) => s.enabled !== false) : [];
+        })
+      : (normalized.find((t) => t.id === selection)?.steps ?? []).filter((s) => s.enabled !== false);
+  const expanded = expandStepsByIterations(rawSteps);
+  if (expanded.length > 0) return expanded;
+  return DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s }));
 }
 
 /**
@@ -326,6 +612,12 @@ export interface OllamaStudioConfig {
   stageSteps?: StageRecursionConfig;
   /** Custom ordered team roster supporting back-and-forth loops & per-step models. */
   pipelineSteps?: PipelineStepSlot[];
+  /** Three editable studio teams: Research, UX, and Development / Testing. */
+  teams?: StudioTeam[];
+  /** Attached team for each single AI action button (Build, Handler, Lisp, 6NF). */
+  actionTeamMap?: ActionTeamMap;
+  /** Default team selection for `() → UML Spec → 5D Pipeline` ('all' or single team). */
+  activePipelineTeam?: PipelineTeamSelection;
   keepAlive: string;
   numPredict: number;
   activeTier?: OllamaTierId;
@@ -347,6 +639,9 @@ export const DEFAULT_OLLAMA_CONFIG: OllamaStudioConfig = {
   customContextBlock: '',
   stageSteps: { ...DEFAULT_STAGE_STEPS },
   pipelineSteps: DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s })),
+  teams: cloneDefaultStudioTeams(),
+  actionTeamMap: { ...DEFAULT_ACTION_TEAM_MAP },
+  activePipelineTeam: 'all',
   keepAlive: '24h',
   numPredict: 4096,
   activeTier: 'default',
@@ -366,6 +661,9 @@ export function loadOllamaConfig(): OllamaStudioConfig {
         ...DEFAULT_OLLAMA_CONFIG,
         stageSteps: { ...DEFAULT_STAGE_STEPS },
         pipelineSteps: DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s })),
+        teams: cloneDefaultStudioTeams(),
+        actionTeamMap: { ...DEFAULT_ACTION_TEAM_MAP },
+        activePipelineTeam: 'all',
       };
     }
     const parsed = JSON.parse(raw) as Partial<OllamaStudioConfig>;
@@ -380,7 +678,12 @@ export function loadOllamaConfig(): OllamaStudioConfig {
     const specMode = normalizeCqnlSpecMode(parsed.specMode, parsed.sendCqnlSpec);
     const selectedSpecStage = normalizeCqnlSpecStage(parsed.selectedSpecStage, 'idea');
     const normalizedStageSteps = normalizeStageSteps(parsed.stageSteps);
-    const pipelineSteps = normalizePipelineSteps(parsed.pipelineSteps, normalizedStageSteps);
+    const teams = normalizeStudioTeams(parsed.teams);
+    const actionTeamMap = normalizeActionTeamMap(parsed.actionTeamMap);
+    const activePipelineTeam = normalizePipelineTeamSelection(parsed.activePipelineTeam);
+    const pipelineSteps = Array.isArray(parsed.teams) && parsed.teams.length > 0
+      ? resolveTeamPipelineSteps(teams, activePipelineTeam)
+      : normalizePipelineSteps(parsed.pipelineSteps, normalizedStageSteps);
     return {
       baseUrl:
         typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim()
@@ -403,8 +706,13 @@ export function loadOllamaConfig(): OllamaStudioConfig {
       customContextBlock: sanitizeCustomContextBlock(parsed.customContextBlock),
       stageSteps: Array.isArray(parsed.pipelineSteps) && parsed.pipelineSteps.length > 0
         ? deriveStageStepsFromPipeline(pipelineSteps)
-        : normalizedStageSteps,
+        : Array.isArray(parsed.teams) && parsed.teams.length > 0
+          ? deriveStageStepsFromPipeline(pipelineSteps)
+          : normalizedStageSteps,
       pipelineSteps,
+      teams,
+      actionTeamMap,
+      activePipelineTeam,
       keepAlive:
         typeof parsed.keepAlive === 'string' && parsed.keepAlive.trim()
           ? parsed.keepAlive.trim()
@@ -429,6 +737,9 @@ export function loadOllamaConfig(): OllamaStudioConfig {
       ...DEFAULT_OLLAMA_CONFIG,
       stageSteps: { ...DEFAULT_STAGE_STEPS },
       pipelineSteps: DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s })),
+      teams: cloneDefaultStudioTeams(),
+      actionTeamMap: { ...DEFAULT_ACTION_TEAM_MAP },
+      activePipelineTeam: 'all',
     };
   }
 }
@@ -437,7 +748,12 @@ export function saveOllamaConfig(cfg: OllamaStudioConfig): void {
   try {
     const specMode = normalizeCqnlSpecMode(cfg.specMode, cfg.sendCqnlSpec);
     const selectedSpecStage = normalizeCqnlSpecStage(cfg.selectedSpecStage, 'idea');
-    const pipelineSteps = normalizePipelineSteps(cfg.pipelineSteps, cfg.stageSteps);
+    const teams = normalizeStudioTeams(cfg.teams);
+    const actionTeamMap = normalizeActionTeamMap(cfg.actionTeamMap);
+    const activePipelineTeam = normalizePipelineTeamSelection(cfg.activePipelineTeam);
+    const pipelineSteps = cfg.teams
+      ? resolveTeamPipelineSteps(teams, activePipelineTeam)
+      : normalizePipelineSteps(cfg.pipelineSteps, cfg.stageSteps);
     const stageSteps = deriveStageStepsFromPipeline(pipelineSteps);
     localStorage.setItem(
       STORAGE_KEY,
@@ -449,6 +765,9 @@ export function saveOllamaConfig(cfg: OllamaStudioConfig): void {
         sendCqnlSpec: specMode !== 'none',
         enableDebugLog: cfg.enableDebugLog === true,
         customContextBlock: sanitizeCustomContextBlock(cfg.customContextBlock),
+        teams,
+        actionTeamMap,
+        activePipelineTeam,
         pipelineSteps,
         stageSteps,
       })

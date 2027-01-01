@@ -34,6 +34,18 @@ export interface SpecRefinementRound {
   timestamp: string;
 }
 
+export interface SpecGenerationLogEntry {
+  seq: number;
+  timestamp: string;
+  level: 'info' | 'out' | 'error';
+  stage: string;
+  actor?: string;
+  slotId?: string;
+  message: string;
+  detail?: string;
+  durationMs?: number;
+}
+
 export interface SpecHardwarePresetSummary {
   chip: string;
   chipLabel: string;
@@ -94,6 +106,7 @@ export interface LlmEquivalentSpec {
   title: string;
   idea_prompt: string;
   executive_summary: string;
+  prose_preamble?: string;
   grounding_axiom: string;
   hardware: SpecHardwarePresetSummary;
   stories: {
@@ -151,6 +164,8 @@ export interface LlmEquivalentSpec {
     basis: 'human-ai-quorum';
   };
   contract_seal: SoftwareContractSeal | null;
+  provenance_log_count?: number;
+  generation_logs?: SpecGenerationLogEntry[];
 }
 
 export interface SpecEquivalenceReport {
@@ -167,6 +182,7 @@ export interface SpecificationDocument {
   title: string;
   ideaPrompt: string;
   executiveSummary: string;
+  prosePreamble: string;
   groundingAxiom: string;
   ratified: boolean;
   ratificationScore: number;
@@ -215,6 +231,7 @@ export interface SpecificationDocument {
     nonClaims: string[];
   };
   rounds: SpecRefinementRound[];
+  generationLogs: SpecGenerationLogEntry[];
   llmSpec: LlmEquivalentSpec;
   markdown: string;
 }
@@ -510,7 +527,115 @@ export function buildLlmEquivalentSpec(
   };
 }
 
-/** Normalizes legacy/deserialized specs so contract, quorum, and LLM fields are always populated. */
+/** Appends a single immutable provenance entry to a spec's generation logs. */
+export function appendSpecGenerationLog(
+  existing: ReadonlyArray<SpecGenerationLogEntry> | undefined,
+  entry: Omit<SpecGenerationLogEntry, 'seq' | 'timestamp'> & { timestamp?: string }
+): SpecGenerationLogEntry[] {
+  const list = Array.isArray(existing) ? existing : [];
+  const nextSeq = list.length > 0 ? list[list.length - 1].seq + 1 : 1;
+  const created: SpecGenerationLogEntry = {
+    seq: nextSeq,
+    timestamp: entry.timestamp ?? new Date().toISOString(),
+    level: entry.level,
+    stage: entry.stage,
+    ...(entry.actor ? { actor: entry.actor } : {}),
+    ...(entry.slotId ? { slotId: entry.slotId } : {}),
+    message: entry.message,
+    ...(entry.detail ? { detail: entry.detail } : {}),
+    ...(typeof entry.durationMs === 'number' ? { durationMs: entry.durationMs } : {}),
+  };
+  const next = [...list, created];
+  return next.length > 400 ? next.slice(next.length - 400) : next;
+}
+
+/** Synthesizes a multi-paragraph human prose preamble explaining origin, decomposition, architecture, verification, and provenance. */
+export function buildSpecProsePreamble(
+  spec: Pick<
+    SpecificationDocument,
+    | 'title'
+    | 'version'
+    | 'status'
+    | 'ratified'
+    | 'ratificationScore'
+    | 'ratificationThreshold'
+    | 'ideaPrompt'
+    | 'executiveSummary'
+    | 'hardware'
+    | 'stories'
+    | 'classes'
+    | 'relations'
+    | 'states'
+    | 'bindings'
+    | 'verification'
+    | 'rounds'
+    | 'reopenHistory'
+    | 'quorum'
+    | 'contractSeal'
+  > & {
+    generationLogs?: ReadonlyArray<SpecGenerationLogEntry>;
+    semanticCrc32?: string;
+  }
+): string {
+  const cleanTitle = spec.title.replace(/\s*[—-]\s*Specification Document$/i, '').trim() || spec.title;
+  const lifecyclePhrase =
+    spec.status === 'contract_sealed' && spec.contractSeal
+      ? `currently sealed as a Software Contract (v${spec.version}, CRC32 ${spec.contractSeal.crc32}) by Human-AI quorum (${spec.contractSeal.humanSigner} and ${spec.contractSeal.aiSigner})`
+      : `currently an Open Working Spec (v${spec.version}, readiness score ${spec.ratificationScore}/${spec.ratificationThreshold}%${spec.ratified ? ', ratified draft awaiting quorum seal' : ', still open for revision'})`;
+
+  const p1 = [
+    `This specification documents "${cleanTitle}", ${lifecyclePhrase}.`,
+    `It originated from the prompt: "${spec.ideaPrompt}".`,
+    `The target runtime is ${spec.hardware.chipLabel} configured for the ${spec.hardware.profileLabel} display profile (${spec.hardware.screenSummary}), operating under ${spec.hardware.epocSummary}.`,
+    spec.executiveSummary ? spec.executiveSummary : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const datumSummary =
+    spec.stories.datum.length > 0
+      ? `Observable inputs and sensor signals (Datum, ${spec.stories.datum.length}) include: ${spec.stories.datum.slice(0, 4).join('; ')}.`
+      : 'No observable Datum clauses have been captured yet.';
+  const factumSummary =
+    spec.stories.factum.length > 0
+      ? `Committed system rules, state updates, and persistence obligations (Factum, ${spec.stories.factum.length}) include: ${spec.stories.factum.slice(0, 4).join('; ')}.`
+      : 'No committed Factum rules have been extracted yet.';
+  const qualiaSummary =
+    spec.stories.qualia.length > 0
+      ? `Humanist experiential intent—tone, pacing, visual clarity, and feel (Qualia, ${spec.stories.qualia.length})—specifies: ${spec.stories.qualia.slice(0, 3).join('; ')}.`
+      : 'No explicit Qualia specifics have been noted yet.';
+  const compoundedNote =
+    spec.stories.compoundedCount > 0
+      ? ` During analysis, ${spec.stories.compoundedCount} compounded clause${spec.stories.compoundedCount === 1 ? ' was' : 's were'} flagged and separated into distinct Datum and Factum components so hardware inputs are never conflated with committed logic.`
+      : '';
+  const p2 = `Across ${spec.stories.storyCount} user stor${spec.stories.storyCount === 1 ? 'y' : 'ies'}, requirements were decomposed into three epistemic layers. ${datumSummary} ${factumSummary} ${qualiaSummary}${compoundedNote}`;
+
+  const classList =
+    spec.classes.length > 0
+      ? spec.classes
+          .map(
+            (c) =>
+              `${c.name} (<<${c.stereotype}>>, core ${c.core}, slot ${c.threadSlot}, ${c.attributes.length} attr, ${c.operations.length} op, ${c.invariants.length} inv)`
+          )
+          .join(', ')
+      : 'no UML classes yet';
+  const bindingsSummary =
+    spec.bindings.length > 0
+      ? `Hardware and UI bindings map ${spec.bindings.length} native part${spec.bindings.length === 1 ? '' : 's'}: ${spec.bindings.map((b) => `${b.label} (${b.partId} on pins ${b.pins} via ${b.role})`).join('; ')}.`
+      : 'Native hardware bindings remain unassigned and will be bound in the Studio 5D UI stage.';
+  const p3 = `Structurally, the architecture defines ${spec.classes.length} UML class${spec.classes.length === 1 ? '' : 'es'} (${classList}), connected by ${spec.relations.length} relation${spec.relations.length === 1 ? '' : 's'} and ${spec.states.length} explicit state-machine transition${spec.states.length === 1 ? '' : 's'}. ${bindingsSummary}`;
+
+  const logCount = spec.generationLogs?.length ?? 0;
+  const reopenPhrase =
+    spec.reopenHistory.length > 0
+      ? ` The contract has been reopened ${spec.reopenHistory.length} time${spec.reopenHistory.length === 1 ? '' : 's'} prior to this version.`
+      : '';
+  const p4 = `Verification checks report ${spec.verification.passedCount}/${spec.verification.contractCount} contracts passing (${spec.verification.allContractsPass ? 'PASS' : 'NEEDS ATTENTION'}) with ${spec.verification.asmOps} compiled VM operations across ${spec.verification.vmCycles} cycles (output=[${spec.verification.vmOutput.join(', ')}]). In accordance with explicit non-claims, browser and WASM previews simulate ESP32 peripherals rather than asserting physical silicon flash verification. Human-readable Markdown and the canonical JSON contract (cqnl-llm-contract-v1${spec.semanticCrc32 ? `, CRC32 ${spec.semanticCrc32}` : ''}) remain mathematically paired. Provenance records ${spec.rounds.length} refinement round${spec.rounds.length === 1 ? '' : 's'} and ${logCount} chronological generation log entr${logCount === 1 ? 'y' : 'ies'}.${reopenPhrase}`;
+
+  return [p1, p2, p3, p4].join('\n\n');
+}
+
+/** Normalizes legacy/deserialized specs so contract, quorum, preamble, logs, and LLM fields are always populated. */
 export function ensureSpecContractFields(spec: SpecificationDocument): SpecificationDocument {
   const quorum = spec.quorum
     ? {
@@ -524,18 +649,48 @@ export function ensureSpecContractFields(spec: SpecificationDocument): Specifica
       ? 'contract_sealed'
       : 'open_spec';
   const reopenHistory = Array.isArray(spec.reopenHistory) ? spec.reopenHistory : [];
-  const llmSpec = buildLlmEquivalentSpec({
+  const generationLogs =
+    Array.isArray(spec.generationLogs) && spec.generationLogs.length > 0
+      ? spec.generationLogs
+      : appendSpecGenerationLog([], {
+          level: 'info',
+          stage: 'spec_load',
+          actor: 'spec-normalizer',
+          message: `Normalized specification "${spec.title}" v${spec.version} (${spec.classes.length} classes, ${spec.stories.storyCount} stories).`,
+          timestamp: spec.updatedAt || new Date().toISOString(),
+        });
+  const baseLlmSpec = buildLlmEquivalentSpec({
     ...spec,
     status,
     quorum,
     contractSeal,
   });
+  const prosePreamble =
+    typeof spec.prosePreamble === 'string' && spec.prosePreamble.trim().length > 0
+      ? spec.prosePreamble
+      : buildSpecProsePreamble({
+          ...spec,
+          status,
+          quorum,
+          contractSeal,
+          reopenHistory,
+          generationLogs,
+          semanticCrc32: baseLlmSpec.semantic_crc32,
+        });
+  const llmSpec: LlmEquivalentSpec = {
+    ...baseLlmSpec,
+    prose_preamble: prosePreamble,
+    provenance_log_count: generationLogs.length,
+    generation_logs: generationLogs,
+  };
   return {
     ...spec,
     status,
     quorum,
     contractSeal,
     reopenHistory,
+    prosePreamble,
+    generationLogs,
     semanticHash: llmSpec.semantic_hash,
     semanticCrc32: llmSpec.semantic_crc32,
     llmSpec,
@@ -620,9 +775,23 @@ export function renderLlmSystemPromptBundle(spec: SpecificationDocument): string
 }
 
 function finalizeSpecState(next: SpecificationDocument): SpecificationDocument {
-  const llmSpec = buildLlmEquivalentSpec(next);
+  const baseLlmSpec = buildLlmEquivalentSpec(next);
+  const generationLogs = Array.isArray(next.generationLogs) ? next.generationLogs : [];
+  const prosePreamble = buildSpecProsePreamble({
+    ...next,
+    generationLogs,
+    semanticCrc32: baseLlmSpec.semantic_crc32,
+  });
+  const llmSpec: LlmEquivalentSpec = {
+    ...baseLlmSpec,
+    prose_preamble: prosePreamble,
+    provenance_log_count: generationLogs.length,
+    generation_logs: generationLogs,
+  };
   const finalized: SpecificationDocument = {
     ...next,
+    prosePreamble,
+    generationLogs,
     semanticHash: llmSpec.semantic_hash,
     semanticCrc32: llmSpec.semantic_crc32,
     llmSpec,
@@ -680,6 +849,17 @@ export function approveContractByHuman(
     timestamp: now,
   };
 
+  const generationLogs = appendSpecGenerationLog(spec.generationLogs, {
+    level: canSeal ? 'out' : 'info',
+    stage: 'quorum_human',
+    actor: signer,
+    message: canSeal
+      ? `Human sign-off completed quorum and sealed Software Contract v${spec.version} (CRC32 ${spec.semanticCrc32}).`
+      : `Human approval recorded by ${signer}; awaiting AI verification & co-sign.`,
+    detail: `human=${signer}, ai=${quorum.aiSigner ?? 'pending'}, equivOk=${equivOk}, score=${roundLog.score}%`,
+    timestamp: now,
+  });
+
   return finalizeSpecState({
     ...spec,
     status,
@@ -688,6 +868,7 @@ export function approveContractByHuman(
     contractSeal,
     updatedAt: now,
     rounds: [...spec.rounds, roundLog],
+    generationLogs,
   });
 }
 
@@ -703,6 +884,14 @@ export function approveContractByAi(
   const signer = aiSigner.trim() || 'cqnl-verifier';
   const equiv = preCheck ?? verifySpecEquivalence(spec);
   if (!equiv.equivalent) {
+    const generationLogs = appendSpecGenerationLog(spec.generationLogs, {
+      level: 'error',
+      stage: 'quorum_ai',
+      actor: signer,
+      message: `AI co-sign withheld due to Human↔LLM equivalence drift.`,
+      detail: equiv.driftReasons.join('; '),
+      timestamp: now,
+    });
     return finalizeSpecState({
       ...spec,
       status: 'open_spec',
@@ -732,6 +921,7 @@ export function approveContractByAi(
           timestamp: now,
         },
       ],
+      generationLogs,
     });
   }
 
@@ -762,6 +952,17 @@ export function approveContractByAi(
       : canSeal
         ? Math.max(spec.ratificationScore, spec.ratificationThreshold)
         : spec.ratificationScore;
+
+  const generationLogs = appendSpecGenerationLog(spec.generationLogs, {
+    level: 'out',
+    stage: 'quorum_ai',
+    actor: opts?.model ? `ollama:${opts.model}` : signer,
+    message: canSeal
+      ? `AI verification completed quorum and sealed Software Contract v${spec.version} (CRC32 ${equiv.semanticCrc32}).`
+      : `AI verified Human↔LLM equivalence (${equiv.semanticCrc32}) and co-signed; awaiting human sign-off.`,
+    detail: `human=${quorum.humanSigner ?? 'pending'}, ai=${signer}, score=${nextScore}%, hash=${equiv.semanticHash}`,
+    timestamp: now,
+  });
 
   return finalizeSpecState({
     ...spec,
@@ -794,6 +995,7 @@ export function approveContractByAi(
         timestamp: now,
       },
     ],
+    generationLogs,
   });
 }
 
@@ -818,6 +1020,14 @@ export function reopenContractAsWorkingSpec(
     reopenedBy: reopenedBy.trim() || 'student',
     reopenedAt: now,
   };
+  const generationLogs = appendSpecGenerationLog(spec.generationLogs, {
+    level: 'info',
+    stage: 'contract_reopen',
+    actor: entry.reopenedBy,
+    message: `Reopened v${spec.version} (prior seal ${prevCrc}) as Open Working Spec v${spec.version + 1}.`,
+    detail: `Reason: ${cleanReason}`,
+    timestamp: now,
+  });
   return finalizeSpecState({
     ...spec,
     version: spec.version + 1,
@@ -843,6 +1053,7 @@ export function reopenContractAsWorkingSpec(
         timestamp: now,
       },
     ],
+    generationLogs,
   });
 }
 
@@ -862,6 +1073,7 @@ export function buildSpecificationDocument(
     contractSeal?: SoftwareContractSeal | null;
     reopenHistory?: SpecReopenEvent[];
     status?: SpecLifecycleStatus;
+    generationLogs?: SpecGenerationLogEntry[];
   }
 ): SpecificationDocument {
   const threshold = opts?.threshold ?? DEFAULT_SPEC_THRESHOLD;
@@ -944,7 +1156,8 @@ export function buildSpecificationDocument(
       : 'open_spec';
   const reopenHistory = opts?.reopenHistory ? [...opts.reopenHistory] : [];
 
-  const baseSpec: Omit<SpecificationDocument, 'llmSpec' | 'semanticHash' | 'semanticCrc32'> = {
+  const nowIso = new Date().toISOString();
+  const baseSpec: Omit<SpecificationDocument, 'llmSpec' | 'semanticHash' | 'semanticCrc32' | 'prosePreamble' | 'generationLogs'> = {
     id: opts?.previousId ?? `spec_${sanitizeIdent(model.name, 'app')}`,
     version: opts?.version ?? Math.max(1, rounds.length || 1),
     title: `${model.name} — Specification Document`,
@@ -956,7 +1169,7 @@ export function buildSpecificationDocument(
     ratified: status === 'contract_sealed' ? true : ratified,
     ratificationScore: score,
     ratificationThreshold: threshold,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
     status,
     quorum,
     contractSeal,
@@ -988,9 +1201,33 @@ export function buildSpecificationDocument(
     markdown: '',
   };
 
-  const llmSpec = buildLlmEquivalentSpec(baseSpec);
+  const baseLlmSpec = buildLlmEquivalentSpec(baseSpec);
+  const seededLogs =
+    Array.isArray(opts?.generationLogs) && opts.generationLogs.length > 0
+      ? [...opts.generationLogs]
+      : appendSpecGenerationLog([], {
+          level: 'info',
+          stage: 'spec_build',
+          actor: 'uml-spec-engine',
+          message: `Built Specification Document "${baseSpec.title}" v${baseSpec.version} (${baseLlmSpec.semantic_crc32}).`,
+          detail: `classes=${classes.length}, relations=${relations.length}, states=${states.length}, stories=${stories.storyCount} (datum=${stories.datum.length}, factum=${stories.factum.length}, qualia=${stories.qualia.length}, compounded=${stories.compoundedCount}), bindings=${bindings.length}, contracts=${passedCount}/${compiled.contracts.length}, vmOps=${compiled.asmOps}, vmCycles=${compiled.vmCycles}`,
+          timestamp: nowIso,
+        });
+  const prosePreamble = buildSpecProsePreamble({
+    ...baseSpec,
+    generationLogs: seededLogs,
+    semanticCrc32: baseLlmSpec.semantic_crc32,
+  });
+  const llmSpec: LlmEquivalentSpec = {
+    ...baseLlmSpec,
+    prose_preamble: prosePreamble,
+    provenance_log_count: seededLogs.length,
+    generation_logs: seededLogs,
+  };
   const spec: SpecificationDocument = {
     ...baseSpec,
+    prosePreamble,
+    generationLogs: seededLogs,
     semanticHash: llmSpec.semantic_hash,
     semanticCrc32: llmSpec.semantic_crc32,
     llmSpec,
@@ -1017,9 +1254,15 @@ export function renderSpecificationMarkdown(spec: SpecificationDocument): string
       : []),
     `- **Axiom**: ${spec.groundingAxiom}`,
     `- **Idea Prompt**: ${spec.ideaPrompt}`,
+    `- **Provenance**: ${spec.rounds.length} refinement round(s) · ${spec.generationLogs?.length ?? 0} generation log entry/entries · ${spec.reopenHistory?.length ?? 0} reopen event(s)`,
+    ``,
+    `## Preamble`,
+    spec.prosePreamble || buildSpecProsePreamble(spec),
     ``,
     `## 1. Executive Summary`,
     spec.executiveSummary,
+    ``,
+    `- **Scope Summary**: ${spec.classes.length} UML class(es) · ${spec.relations.length} relation(s) · ${spec.states.length} state transition(s) · ${spec.bindings.length} native hardware binding(s) · ${spec.stories.storyCount} user stor${spec.stories.storyCount === 1 ? 'y' : 'ies'}`,
     ``,
     `## 2. Target Hardware & EPOC Preset`,
     `- **MCU**: ${spec.hardware.chipLabel} (\`${spec.hardware.chip}\`)`,
@@ -1028,6 +1271,7 @@ export function renderSpecificationMarkdown(spec: SpecificationDocument): string
     ``,
     `## 3. Qualia → Datum / Factum Decomposition`,
     `- **User Stories**: ${spec.stories.storyCount} (${spec.stories.compoundedCount} compounded datum+factum clauses flagged)`,
+    `- **Downstream Routing**: Datum grounds native sensors & 6NF inputs · Factum grounds Lisp logic, handlers & invariants · Qualia guides Qt<T> UI hierarchy, labels & humanist feedback.`,
     ``,
     `### Datum (Observable Inputs & Sensors)`,
     ...(spec.stories.datum.length > 0 ? spec.stories.datum.map((d) => `- ${d}`) : ['- (none extracted yet)']),
@@ -1086,7 +1330,8 @@ export function renderSpecificationMarkdown(spec: SpecificationDocument): string
   } else {
     lines.push(`| Part | Kind | Pins | Qt<T> / Bus | Grounding |`, `| --- | --- | --- | --- | --- |`);
     for (const b of spec.bindings) {
-      lines.push(`| ${b.label} (\`${b.partId}\`) | ${b.hwKind} | ${b.pins} | ${b.role} | ${b.datumSource.slice(0, 48)} |`);
+      const safeSource = b.datumSource.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+      lines.push(`| ${b.label} (\`${b.partId}\`) | ${b.hwKind} | ${b.pins} | ${b.role} | ${safeSource} |`);
     }
   }
 
@@ -1099,14 +1344,44 @@ export function renderSpecificationMarkdown(spec: SpecificationDocument): string
     ...spec.verification.nonClaims.map((n) => `- Non-claim: ${n}`)
   );
 
+  if (spec.reopenHistory.length > 0) {
+    lines.push(``, `### Contract Reopen History`);
+    for (const ev of spec.reopenHistory) {
+      lines.push(
+        `- **v${ev.fromVersion}** (prior seal \`${ev.previousSealCrc32}\`) reopened by \`${ev.reopenedBy}\` at ${ev.reopenedAt}: ${ev.reason}`
+      );
+    }
+  }
+
   if (spec.rounds.length > 0) {
     lines.push(``, `## 7. Recursive Refinement History`);
     for (const r of spec.rounds) {
       lines.push(
-        `- **Round ${r.round}** (${r.source}${r.model ? `:${r.model}` : ''}) — score ${r.score} ${r.ratified ? '[RATIFIED]' : '[OPEN]'}: ${r.summary}`
+        `- **Round ${r.round}** (${r.source}${r.model ? `:${r.model}` : ''}) — score ${r.score} ${r.ratified ? '[RATIFIED]' : '[OPEN]'} (${r.timestamp}): ${r.summary}`
       );
+      lines.push(`  - Deltas: +${r.addedInvariants} invariants, +${r.addedStates} states, +${r.addedStories} stories`);
       if (r.resolvedIssues.length > 0) lines.push(`  - Resolved: ${r.resolvedIssues.join('; ')}`);
       if (r.openQuestions.length > 0) lines.push(`  - Open: ${r.openQuestions.join('; ')}`);
+    }
+  }
+
+  const genLogs = Array.isArray(spec.generationLogs) ? spec.generationLogs : [];
+  lines.push(``, `## 8. Generation & Provenance Logs (${genLogs.length})`);
+  if (genLogs.length === 0) {
+    lines.push(`- (no generation provenance entries recorded yet)`);
+  } else {
+    for (const entry of genLogs) {
+      const actor = entry.actor ? ` (${entry.actor})` : '';
+      const slot = entry.slotId ? `#${entry.slotId}` : '';
+      const dur = typeof entry.durationMs === 'number' ? ` [${entry.durationMs}ms]` : '';
+      lines.push(
+        `- \`#${String(entry.seq).padStart(4, '0')}\` [${entry.timestamp}] **${entry.level.toUpperCase()}** \`${entry.stage}${slot}\`${actor}${dur}: ${entry.message}`
+      );
+      if (entry.detail) {
+        for (const dLine of entry.detail.split(/\r?\n/)) {
+          lines.push(`  > ${dLine}`);
+        }
+      }
     }
   }
 
@@ -1117,7 +1392,7 @@ export function renderSpecificationMarkdown(spec: SpecificationDocument): string
  * Compact grounding digest injected into every downstream AI prompt so TOOL,
  * Block modals, and staged generation stay faithful to the Specification Document.
  */
-export function buildSpecGroundingDigest(spec: SpecificationDocument | null | undefined, maxChars = 1200): string {
+export function buildSpecGroundingDigest(spec: SpecificationDocument | null | undefined, maxChars = 3000): string {
   if (!spec) return '';
   const statusTag =
     spec.status === 'contract_sealed'
@@ -1126,16 +1401,20 @@ export function buildSpecGroundingDigest(spec: SpecificationDocument | null | un
   const parts = [
     `SPEC: "${spec.title}" [${statusTag.trim()} · ${spec.ratified ? 'RATIFIED' : 'DRAFT'} ${spec.ratificationScore}%]`,
     `TARGET: ${spec.hardware.chipLabel} / ${spec.hardware.profileLabel} (${spec.hardware.screenSummary})`,
-    spec.stories.datum.length > 0 ? `DATUM: ${spec.stories.datum.slice(0, 4).join('; ')}` : '',
-    spec.stories.factum.length > 0 ? `FACTUM: ${spec.stories.factum.slice(0, 4).join('; ')}` : '',
-    spec.stories.qualia.length > 0 ? `QUALIA: ${spec.stories.qualia.slice(0, 3).join('; ')}` : '',
+    spec.stories.datum.length > 0 ? `DATUM: ${spec.stories.datum.slice(0, 8).join('; ')}` : '',
+    spec.stories.factum.length > 0 ? `FACTUM: ${spec.stories.factum.slice(0, 8).join('; ')}` : '',
+    spec.stories.qualia.length > 0 ? `QUALIA: ${spec.stories.qualia.slice(0, 6).join('; ')}` : '',
     spec.classes.length > 0 ? `CLASSES: ${spec.classes.map((c) => `${c.name}(${c.stereotype})`).join(', ')}` : '',
     spec.bindings.length > 0 ? `PARTS: ${spec.bindings.map((b) => b.partId).join(', ')}` : '',
     spec.classes.some((c) => c.invariants.length > 0)
-      ? `INVARIANTS: ${spec.classes.flatMap((c) => c.invariants).slice(0, 4).join(' ; ')}`
+      ? `INVARIANTS: ${spec.classes.flatMap((c) => c.invariants).slice(0, 8).join(' ; ')}`
       : '',
   ].filter(Boolean);
-  return parts.join('\n').slice(0, maxChars);
+  const full = parts.join('\n');
+  if (full.length <= maxChars) return full;
+  const sliced = full.slice(0, maxChars);
+  const lastBreak = Math.max(sliced.lastIndexOf('\n'), sliced.lastIndexOf(' '));
+  return lastBreak >= Math.floor(maxChars * 0.6) ? sliced.slice(0, lastBreak).trim() : sliced.trim();
 }
 
 /**
@@ -1356,7 +1635,7 @@ export function applyLlmUmlDraft(raw: unknown, fallbackModel: UmlModel): UmlMode
   const name = typeof data.name === 'string' && data.name.trim() ? data.name.trim().slice(0, 40) : fallbackModel.name;
   const description =
     typeof data.description === 'string' && data.description.trim()
-      ? data.description.trim().slice(0, 240)
+      ? data.description.trim().slice(0, 600)
       : fallbackModel.description;
 
   const rawClasses = Array.isArray(data.classes) ? data.classes : [];
@@ -1451,13 +1730,13 @@ export function applyLlmUmlDraft(raw: unknown, fallbackModel: UmlModel): UmlMode
       fromId,
       toId,
       kind,
-      label: typeof ro.label === 'string' && ro.label.trim() ? ro.label.trim().slice(0, 28) : 'signal',
+      label: typeof ro.label === 'string' && ro.label.trim() ? ro.label.trim().slice(0, 64) : 'signal',
     });
   });
 
   const rawStories = Array.isArray(data.userStories) ? data.userStories : [];
   const parsedStories: UmlUserStoryAnnotation[] = rawStories
-    .slice(0, 8)
+    .slice(0, 16)
     .map((s, idx) => {
       const so = (s ?? {}) as Record<string, unknown>;
       const text = typeof s === 'string' ? s.trim() : typeof so.text === 'string' ? so.text.trim() : '';
@@ -1537,7 +1816,7 @@ export function deterministicCritiqueAndRefine(
     resolvedIssues.push('Added baseline Datum/Factum/Qualia user story');
   } else if (agg.compoundedCount > 0 && round === 1) {
     const first = agg.compounded[0];
-    resolvedIssues.push(`Flagged compounded clause "${first.clause.slice(0, 38)}" into datum/factum`);
+    resolvedIssues.push(`Flagged compounded clause "${first.clause}" into datum/factum`);
     openQuestions.push('Confirm fail-closed behavior when sensor frame is stale or out of range.');
   }
 
@@ -1632,7 +1911,7 @@ export function applyLlmUmlCritique(
 
   const existingStories = [...(model.userStories ?? [])];
   const storyAdds = Array.isArray(data.storiesToAdd) ? data.storiesToAdd : [];
-  storyAdds.slice(0, 4).forEach((s, idx) => {
+  storyAdds.slice(0, 8).forEach((s, idx) => {
     const so = (s ?? {}) as Record<string, unknown>;
     const text = typeof s === 'string' ? s.trim() : typeof so.text === 'string' ? so.text.trim() : '';
     if (!text) return;

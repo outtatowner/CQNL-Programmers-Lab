@@ -60,10 +60,16 @@ import {
   DEFAULT_PIPELINE_STEPS,
   DEFAULT_STAGE_STEPS,
   deriveStageStepsFromPipeline,
+  getTeamDisplayLabel,
   loadOllamaConfig,
-  normalizePipelineSteps,
+  normalizePipelineTeamSelection,
+  normalizeStudioTeams,
+  resolveTeamPipelineSteps,
+  saveOllamaConfig,
   type PipelineStepSlot,
+  type PipelineTeamSelection,
   type StageRecursionConfig,
+  type StudioTeam,
 } from '../engine/ollama_config';
 import {
   runRecursiveAppPipeline,
@@ -161,6 +167,10 @@ export function UmlSchemeStudio({
   const [newStoryTarget, setNewStoryTarget] = useState('');
   const [specIdeaInput, setSpecIdeaInput] = useState('');
   const [specBusy, setSpecBusy] = useState<'draft' | 'refine' | 'pipeline' | null>(null);
+  const [pipeTeamPick, setPipeTeamPick] = useState<PipelineTeamSelection>(() =>
+    normalizePipelineTeamSelection(loadOllamaConfig().activePipelineTeam)
+  );
+  const [pipeTeams] = useState<StudioTeam[]>(() => normalizeStudioTeams(loadOllamaConfig().teams));
   const [pipeModalOpen, setPipeModalOpen] = useState(false);
   const [pipeStages, setPipeStages] = useState<PipelineStageStatus[]>([]);
   const [pipeThinking, setPipeThinking] = useState('');
@@ -443,7 +453,9 @@ export function UmlSchemeStudio({
     if (specBusy) return;
     const idea = specIdeaInput.trim() || model.description || model.name || 'Interactive ESP32 Sensor App';
     const ollamaCfg = loadOllamaConfig();
-    const roster = normalizePipelineSteps(ollamaCfg.pipelineSteps, ollamaCfg.stageSteps);
+    const latestTeams = normalizeStudioTeams(ollamaCfg.teams);
+    const teamLabel = getTeamDisplayLabel(latestTeams, pipeTeamPick);
+    const roster = resolveTeamPipelineSteps(latestTeams, pipeTeamPick);
     const steps = deriveStageStepsFromPipeline(roster);
     pipeAbortRef.current?.abort();
     const controller = new AbortController();
@@ -472,6 +484,7 @@ export function UmlSchemeStudio({
         existingSpec: activeSpec,
         stageSteps: steps,
         pipelineSteps: roster,
+        teamLabel,
         visualModel: ollamaCfg.visualModel,
         useLlm: useLlmEnrichment,
         streamThinking: true,
@@ -903,6 +916,30 @@ export function UmlSchemeStudio({
           {specBusy === 'refine' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
           <span>Refine Round</span>
         </button>
+        <select
+          aria-label="Pipeline team selector"
+          value={pipeTeamPick}
+          onChange={(e) => {
+            const next = e.target.value as PipelineTeamSelection;
+            setPipeTeamPick(next);
+            const latest = loadOllamaConfig();
+            const teams = normalizeStudioTeams(latest.teams);
+            saveOllamaConfig({
+              ...latest,
+              teams,
+              activePipelineTeam: next,
+              pipelineSteps: resolveTeamPipelineSteps(teams, next),
+            });
+          }}
+          className="rounded border border-violet-300 bg-white px-2 py-1 font-mono text-[10.5px] font-semibold text-violet-900 focus:border-violet-500 focus:outline-none dark:border-violet-600 dark:bg-[#0B0F17] dark:text-violet-200"
+        >
+          <option value="all">All 3 Teams</option>
+          {pipeTeams.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           disabled={Boolean(specBusy)}
@@ -1777,7 +1814,7 @@ export function UmlSchemeStudio({
             <CodeHighlight
               code={activeCodeText}
               lang={activeCodeLang}
-              className="max-h-[295px] flex-1 p-2.5 text-[11px]"
+              className="max-h-[460px] flex-1 p-2.5 text-[11px]"
             />
 
             {/* Live VM Verification Footer */}
@@ -1951,7 +1988,7 @@ export function UmlSchemeStudio({
                       {breakdown.datum.map((d, i) => (
                         <span
                           key={`d_${i}`}
-                          className="rounded border border-sky-300/70 bg-sky-50 px-1.5 py-0.5 text-sky-900 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200"
+                          className="max-w-full break-words rounded border border-sky-300/70 bg-sky-50 px-1.5 py-0.5 leading-snug text-sky-900 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200"
                         >
                           DATUM: {d}
                         </span>
@@ -1959,7 +1996,7 @@ export function UmlSchemeStudio({
                       {breakdown.factum.map((f, i) => (
                         <span
                           key={`f_${i}`}
-                          className="rounded border border-violet-300/70 bg-violet-50 px-1.5 py-0.5 text-violet-900 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200"
+                          className="max-w-full break-words rounded border border-violet-300/70 bg-violet-50 px-1.5 py-0.5 leading-snug text-violet-900 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200"
                         >
                           FACTUM: {f}
                         </span>
@@ -1967,7 +2004,7 @@ export function UmlSchemeStudio({
                       {breakdown.qualia.map((q, i) => (
                         <span
                           key={`q_${i}`}
-                          className="rounded border border-emerald-300/70 bg-emerald-50 px-1.5 py-0.5 text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
+                          className="max-w-full break-words rounded border border-emerald-300/70 bg-emerald-50 px-1.5 py-0.5 leading-snug text-emerald-900 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200"
                         >
                           QUALIA: {q}
                         </span>
@@ -1986,12 +2023,12 @@ export function UmlSchemeStudio({
                   {breakdown && breakdown.compounded.length > 0 && (
                     <div className="flex flex-col gap-0.5 rounded border border-amber-300/80 bg-amber-50/90 px-2 py-1 font-mono text-[10px] text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
                       {breakdown.compounded.map((c, ci) => (
-                        <div key={ci} className="flex flex-wrap items-center gap-1.5">
+                        <div key={ci} className="flex flex-wrap items-center gap-1.5 break-words leading-snug">
                           <AlertTriangle className="h-3 w-3 shrink-0" />
                           <span className="font-semibold">Compounded datum+factum split:</span>
-                          <span>datum=&quot;{c.datumHint}&quot;</span>
+                          <span className="break-words">datum=&quot;{c.datumHint}&quot;</span>
                           <span className="opacity-60">|</span>
-                          <span>factum=&quot;{c.factumHint}&quot;</span>
+                          <span className="break-words">factum=&quot;{c.factumHint}&quot;</span>
                         </div>
                       ))}
                     </div>
