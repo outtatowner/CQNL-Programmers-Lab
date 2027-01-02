@@ -42,6 +42,10 @@ import {
   buildProceduralMorphismGroup,
   disposeMorphismGeometryCache,
 } from './morphismMeshBuilder';
+import {
+  buildUniqueSensorBlockGroup,
+  disposeSensorModelGeoCache,
+} from './sensorBlockModels';
 
 export interface ActiveTubePulse {
   id: string;
@@ -1685,6 +1689,7 @@ export function VoxelMinecraftStage({
       pulseMeshes.clear();
       holonGeoPool.dispose();
       disposeMorphismGeometryCache();
+      disposeSensorModelGeoCache();
       (previewMesh.material as THREE.Material).dispose();
       flowFloorMat.map?.dispose();
       flowFloorMat.dispose();
@@ -2138,10 +2143,54 @@ export function VoxelMinecraftStage({
                 (holon?.linkedPartId && w.partId === holon.linkedPartId) ||
                 (holon?.linkedQtClass && w.qtClass === holon.linkedQtClass && w.label === holon.holonName)
             );
+            const sensorPartId = holon?.linkedPartId || linkedWidget?.partId || '';
+            const pickUd = { kind: 'block', t, x, y, z, blockId: id, isHolon: Boolean(holon) };
+            const sensorFaceTex =
+              sensorPartId && holon
+                ? makeHolonSelfStateTexture(holon, maxAniso, linkedWidget, {
+                    blockId: id,
+                    epochT: t,
+                    coordTag: coordKey,
+                    lispSnippet: propsRef.current.liveLispSnippet,
+                    asmSnippet: propsRef.current.liveAsmSnippet,
+                    appName: propsRef.current.liveUiLabel,
+                  })
+                : sensorPartId
+                  ? (ctx.materials[id]?.map as THREE.CanvasTexture | null) ?? null
+                  : null;
+            const uniqueSensorGrp = sensorPartId
+              ? buildUniqueSensorBlockGroup(sensorPartId, holon ?? undefined, sensorFaceTex, {
+                  selected: isSelectedHolon || isSelectedBlock,
+                  dimmed: isDimmedBlock,
+                  isDark,
+                  castShadow: !ctx.isSoftwareGl && !isDimmedBlock,
+                  receiveShadow: !ctx.isSoftwareGl,
+                  pickUserData: pickUd,
+                })
+              : null;
+
             const useProceduralMorphism =
               renderStyle === 'morphism' && holon?.morphShape !== 'cube';
 
-            if (useProceduralMorphism) {
+            if (uniqueSensorGrp) {
+              uniqueSensorGrp.position.set(wx, wy, wz);
+              ctx.worldGroup.add(uniqueSensorGrp);
+              uniqueSensorGrp.traverse((child) => {
+                if ((child as THREE.Mesh).isMesh && child.userData.kind === 'block') {
+                  ctx.pickables.push(child);
+                }
+              });
+              if (isSelectedHolon || isSelectedBlock) {
+                const selMat = new THREE.LineBasicMaterial({
+                  color: holon?.selfState.accentHex || '#38BDF8',
+                });
+                const selWire = new THREE.LineSegments(ctx.sharedEdgeGeo, selMat);
+                selWire.scale.setScalar(1.03);
+                selWire.position.set(wx, wy, wz);
+                selWire.userData = { ownsMat: true };
+                ctx.worldGroup.add(selWire);
+              }
+            } else if (useProceduralMorphism) {
               const spec = buildMorphismGeometrySpec({
                 blockId: id,
                 holon: holon ?? undefined,
@@ -2159,7 +2208,6 @@ export function VoxelMinecraftStage({
                     appName: propsRef.current.liveUiLabel,
                   })
                 : (ctx.materials[id]?.map as THREE.CanvasTexture | null) ?? null;
-              const pickUd = { kind: 'block', t, x, y, z, blockId: id, isHolon: Boolean(holon) };
               const grp = buildProceduralMorphismGroup(spec, faceTex, {
                 selected: isSelectedHolon || isSelectedBlock,
                 dimmed: isDimmedBlock,

@@ -297,11 +297,24 @@ export function paintBlockFrontFace(
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  if (mode === 'sensor_live' || qtClass.includes('Sensor') || qtClass.includes('Potentiometer')) {
-    // Live Sensor Preview Card: sparkline waveform + numeric readout
+  if (
+    mode === 'sensor_live' ||
+    qtClass.includes('Sensor') ||
+    qtClass.includes('Potentiometer') ||
+    qtClass === 'QRotaryEncoder' ||
+    qtClass === 'QPowerMonitor' ||
+    qtClass === 'QLoadCellSensor' ||
+    qtClass === 'QAdc16Sensor' ||
+    qtClass === 'QEPaperDisplay' ||
+    qtClass === 'QNeoPixelMatrix' ||
+    qtClass === 'QMax7219Matrix' ||
+    qtClass === 'QTm1637Display' ||
+    qtClass === 'QTouchController'
+  ) {
+    const pid = (holon?.linkedPartId || opts.linkedWidget?.partId || '').toLowerCase();
     ctx.fillStyle = '#94A3B8';
     ctx.font = '700 10px "JetBrains Mono", ui-monospace, monospace';
-    ctx.fillText('LIVE SENSOR', 28, 102);
+    ctx.fillText((pid || 'LIVE SENSOR').toUpperCase().slice(0, 18), 28, 102);
     ctx.fillStyle = statusColor;
     ctx.beginPath();
     ctx.arc(S - 32, 102, 5, 0, Math.PI * 2);
@@ -309,24 +322,150 @@ export function paintBlockFrontFace(
 
     const dispVal = `${liveValue}${unit && !String(liveValue).includes(unit) ? unit : ''}`.slice(0, 9);
     ctx.fillStyle = '#F8FAFC';
-    ctx.font = '800 30px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = '800 28px "JetBrains Mono", ui-monospace, monospace';
     ctx.fillText(dispVal, 28, 130);
 
     drawRoundedBox(ctx, 26, 150, S - 52, 42, 6);
     ctx.fillStyle = 'rgba(14, 165, 233, 0.08)';
     ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    const pts = 22;
-    for (let i = 0; i < pts; i += 1) {
-      const px = 30 + (i / (pts - 1)) * (S - 60);
-      const wave = Math.sin(i * 0.65 + (seed & 0xff) * 0.1 + ratio * 4) * 10 + Math.cos(i * 1.1) * 4;
-      const py = 171 - (ratio - 0.5) * 14 - wave;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+
+    if (pid.includes('ultrasonic')) {
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 3; i += 1) {
+        ctx.beginPath();
+        ctx.arc(46, 171, 10 + i * 14 + ratio * 6, -0.55, 0.55);
+        ctx.stroke();
+      }
+      ctx.fillStyle = accent;
+      ctx.fillRect(36, 158, 8, 10);
+      ctx.fillRect(36, 174, 8, 10);
+    } else if (pid.includes('dht')) {
+      ctx.fillStyle = pid === 'dht11' ? '#38BDF8' : '#E2E8F0';
+      for (let i = 0; i < 5; i += 1) {
+        ctx.fillRect(34 + i * 36, 157, 26, 28);
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(38 + i * 36, 162, 18, 4);
+        ctx.fillRect(38 + i * 36, 170, 18, 4);
+        ctx.fillRect(38 + i * 36, 178, 18, 4);
+        ctx.fillStyle = pid === 'dht11' ? '#38BDF8' : '#E2E8F0';
+      }
+    } else if (pid.includes('bme') || pid.includes('bmp') || pid.includes('sht')) {
+      const cx = S / 2;
+      const cy = 182;
+      ctx.strokeStyle = '#1E293B';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 24, Math.PI, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#34D399';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 24, Math.PI, Math.PI + Math.PI * ratio);
+      ctx.stroke();
+      ctx.fillStyle = '#E2E8F0';
+      ctx.font = '700 9px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillText('hPa/%RH', cx + 34, 176);
+    } else if (pid.includes('mpu') || pid.includes('icm') || pid.includes('bno')) {
+      const ox = 86;
+      const oy = 176;
+      const ang = ratio * Math.PI;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#F43F5E';
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + Math.cos(ang) * 28, oy - Math.sin(ang) * 14);
+      ctx.stroke();
+      ctx.strokeStyle = '#34D399';
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox, oy - 22);
+      ctx.stroke();
+      ctx.strokeStyle = '#38BDF8';
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox - Math.cos(ang) * 22, oy + 8);
+      ctx.stroke();
+      ctx.fillStyle = '#CBD5E1';
+      ctx.font = '700 9px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillText('X  Y  Z  DOF', 132, 174);
+    } else if (pid.includes('vl53')) {
+      ctx.strokeStyle = '#FB7185';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(40, 171);
+      ctx.lineTo(S - 44, 171);
+      ctx.stroke();
+      const tx = 44 + ratio * (S - 96);
+      ctx.strokeRect(tx - 6, 159, 12, 24);
+    } else if (pid.includes('pir') || pid.includes('ld2410')) {
+      ctx.strokeStyle = pid.includes('ld2410') ? '#38BDF8' : '#FBBF24';
+      ctx.lineWidth = 2;
+      for (let i = 1; i <= 4; i += 1) {
+        ctx.beginPath();
+        ctx.arc(S / 2, 186, i * 16, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+      }
+    } else if (pid.includes('tcs34725')) {
+      const swatches = ['#EF4444', '#22C55E', '#3B82F6', '#F8FAFC'];
+      swatches.forEach((hex, idx) => {
+        ctx.fillStyle = hex;
+        ctx.fillRect(36 + idx * 46, 158, 38, 26);
+      });
+    } else if (pid.includes('max7219') || pid.includes('ws2812b')) {
+      for (let r = 0; r < 3; r += 1) {
+        for (let c = 0; c < 8; c += 1) {
+          ctx.fillStyle =
+            pid.includes('ws2812b')
+              ? `hsl(${(c * 42 + r * 30 + Math.round(ratio * 120)) % 360} 85% 60%)`
+              : (c + r) % 2 === 0
+                ? '#FB7185'
+                : '#450A0A';
+          ctx.beginPath();
+          ctx.arc(42 + c * 24, 160 + r * 11, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else if (pid.includes('hall')) {
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(42, 160, 74, 22);
+      ctx.fillStyle = '#3B82F6';
+      ctx.fillRect(116, 160, 74, 22);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '800 11px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillText('N', 74, 172);
+      ctx.fillText('S', 148, 172);
+    } else if (pid.includes('gps')) {
+      for (let i = 0; i < 4; i += 1) {
+        ctx.fillStyle = i < 3 ? '#34D399' : '#475569';
+        ctx.beginPath();
+        ctx.arc(54 + i * 44, 171 + (i % 2 === 0 ? -5 : 5), 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(54, 166, 10, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (pid.includes('ina2') || pid.includes('ads1115') || pid.includes('hx711')) {
+      for (let i = 0; i < 4; i += 1) {
+        const bh = 8 + ((i + 1) * 7 + Math.round(ratio * 14)) % 28;
+        ctx.fillStyle = i === 0 ? '#34D399' : i === 1 ? '#38BDF8' : i === 2 ? '#FBBF24' : '#A78BFA';
+        ctx.fillRect(42 + i * 44, 188 - bh, 28, bh);
+      }
+    } else {
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      const pts = 22;
+      for (let i = 0; i < pts; i += 1) {
+        const px = 30 + (i / (pts - 1)) * (S - 60);
+        const wave = Math.sin(i * 0.65 + (seed & 0xff) * 0.1 + ratio * 4) * 10 + Math.cos(i * 1.1) * 4;
+        const py = 171 - (ratio - 0.5) * 14 - wave;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
   } else if (
     mode === 'widget_live' &&
     (qtClass === 'QPushButton' || qtClass === 'QToolButton' || qtClass === 'QHardwareButton')

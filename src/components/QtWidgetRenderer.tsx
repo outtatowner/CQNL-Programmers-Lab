@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import { getEffectiveBaseFont, type QtAccentColor, type QtCanvasWidget } from '../engine/qt_wysiwyg';
+import { EXTENDED_SENSOR_QT_CLASSES, renderExtendedSensorQtFace } from './SensorQtFaces';
 
 export const QT_ACCENT_STYLES: Record<QtAccentColor, { btn: string; bar: string; border: string; hex: string }> = {
   sky: { btn: 'bg-sky-600 text-white hover:bg-sky-500', bar: 'bg-sky-500', border: 'border-sky-400', hex: '#0284c7' },
@@ -1497,16 +1498,27 @@ export function QtWidgetFace({
       );
     }
 
-      default:
+      default: {
+        const extFace = renderExtendedSensorQtFace({
+          widget: w,
+          displayValue,
+          interactive,
+          compact,
+          onValueChange,
+          onButtonClick,
+        });
+        if (extFace) return extFace;
         return (
           <div className="flex h-full w-full items-center justify-center bg-slate-900 font-mono text-[9px] text-slate-300">
             {w.label}
           </div>
         );
+      }
     }
   })();
 
   const nativelyInteractive =
+    EXTENDED_SENSOR_QT_CLASSES.has(w.qtClass) ||
     w.qtClass === 'QPushButton' ||
     w.qtClass === 'QToolButton' ||
     w.qtClass === 'QCommandLinkButton' ||

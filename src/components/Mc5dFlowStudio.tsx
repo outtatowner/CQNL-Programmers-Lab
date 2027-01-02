@@ -14,7 +14,6 @@ import {
   Compass,
   Cpu,
   Database,
-  Download,
   Expand,
   ExternalLink,
   FolderArchive,
@@ -37,11 +36,9 @@ import {
   PenTool,
   Play,
   Radio,
-  RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
-  StepForward,
   Sun,
   Terminal,
   Usb,
@@ -73,7 +70,11 @@ import type { IdeMc5dTab } from '../engine/ide_mc5d_map';
 import { NerdyAppHeaderExpr } from './NerdyAppHeaderExpr';
 import { OllamaModelConfig } from './OllamaModelConfig';
 import { HeaderFileMenu } from './HeaderFileMenu';
-import { StudioScopeNavBar } from './StudioScopeNavBar';
+import {
+  HeaderWorkflowNav,
+  StudioScopeNavBar,
+  type PrimaryWorkflowGroupId,
+} from './StudioScopeNavBar';
 import { compileLispToAsm, formatValue } from '../engine/lisp';
 import type { QtLispHandler, HandlerEventType } from '../engine/lisp_handlers';
 import type { PipelineDebugLogEntry } from '../engine/pipeline_debug_log';
@@ -253,6 +254,7 @@ import {
 import type { StudentSelfState } from '../engine/student_self';
 import { ManifoldBackdrop5d } from './ManifoldBackdrop5d';
 import { QtAppSurface } from './QtAppSurface';
+import { LiveSimDebuggerPanel } from './LiveSimDebuggerPanel';
 import { DevFbPreviewModal } from './DevFbPreviewModal';
 import { StudioBlockInspectorTab } from './StudioBlockInspectorTab';
 import { StudioMc5dCodeDeck, type StudioCodeSubTab } from './StudioMc5dCodeDeck';
@@ -1940,136 +1942,19 @@ export function Mc5dFlowStudio({
             </select>
           </div>
 
-          {/* 6-Stage Progression Rail (flows left-to-right with subtle chevrons) */}
-          <nav
-            aria-label="Studio progression"
-            className="hidden min-w-0 items-center gap-0.5 overflow-x-auto rounded-md border border-slate-200/70 bg-slate-100/70 px-1 py-0.5 md:flex dark:border-slate-800/80 dark:bg-[#0B0F17]/75"
-          >
-            {FLOW_STAGES.map((stage, idx) => {
-              const status = stageStatuses.find((s) => s.id === stage.id);
-              const isDone = Boolean(status?.done);
-              const active = dockTab === stage.dockTab && (stage.id !== 'empty' || idx === 0);
-              return (
-                <div key={stage.id} className="flex shrink-0 items-center">
-                  {idx > 0 && (
-                    <ChevronRight
-                      aria-hidden="true"
-                      className="mx-0.5 h-2.5 w-2.5 shrink-0 text-slate-300 dark:text-slate-600"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDockTab(stage.dockTab);
-                      setSelectedTool(stage.recommendedBlockId);
-                      if (stage.id === 'test') handleSwitchMode('test');
-                      if (stage.id === 'logic') setCodeSubTab('lisp');
-                    }}
-                    className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
-                      active && studioMode === 'idea' && stage.id !== 'test'
-                        ? 'bg-white text-sky-800 shadow-xs dark:bg-sky-500/20 dark:text-sky-200'
-                        : stage.id === 'test' && studioMode === 'test'
-                          ? 'bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
-                          : 'text-slate-500 hover:bg-white/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        isDone ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                      }`}
-                    />
-                    <span>{stage.code}</span>
-                    <span className="hidden text-[9.5px] font-normal opacity-80 2xl:inline">
-                      {stage.label}
-                    </span>
-                  </button>
-                </div>
-              );
-            })}
-          </nav>
+          {/* Promoted 1·Learn | 2·AI | 3·Build Workflow Nav */}
+          <HeaderWorkflowNav
+            activeTab="studio"
+            specScore={specDoc?.ratificationScore ?? null}
+            isContractSealed={specDoc?.status === 'contract_sealed'}
+            onSelectGroup={(group: PrimaryWorkflowGroupId) => {
+              if (group === 'learn') onOpenIdeTab('components');
+              else if (group === 'ai') onOpenIdeTab('teams');
+            }}
+          />
 
-          {/* Primary Controls: Idea <-> Test, New (), Panels, Publish ZIP, Theme */}
+          {/* Minimal Global Controls: Panels, File, Theme */}
           <div className="flex shrink-0 items-center gap-1.5">
-            <div
-              role="group"
-              aria-label="Workspace mode"
-              className="flex items-center rounded-md border border-slate-200 bg-slate-100/90 p-0.5 dark:border-slate-700 dark:bg-slate-900"
-            >
-              <button
-                type="button"
-                onClick={() => handleSwitchMode('idea')}
-                className={`rounded px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                  studioMode === 'idea'
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-sky-500 dark:text-slate-950'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                }`}
-              >
-                Idea
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchMode('test')}
-                className={`rounded px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                  studioMode === 'test'
-                    ? 'bg-emerald-600 text-white shadow-xs dark:bg-emerald-500 dark:text-slate-950'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                }`}
-              >
-                Test
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleResetClean}
-              title="Reset to clean () project"
-              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span className="hidden sm:inline">New ()</span>
-            </button>
-
-            {fb0Frame && fb1Frame && liveSummary && (
-              <button
-                type="button"
-                onClick={() => setFbModalOpen(true)}
-                title="Quick /dev/fb* UI Validation Preview"
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-sky-300 bg-sky-50/90 px-2 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
-              >
-                <Monitor className="h-3 w-3" />
-                <span className="hidden md:inline">/dev/fb*</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setOllamaModalOpen(true)}
-              title={`Configure Ollama (${ollamaStatus.model})`}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-violet-300 bg-violet-50/90 px-2 py-1 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  ollamaStatus.online === true
-                    ? 'bg-emerald-500'
-                    : ollamaStatus.online === false
-                      ? 'bg-rose-500'
-                      : 'bg-slate-400'
-                }`}
-              />
-              <Cpu className="h-3 w-3" />
-              <span className="hidden lg:inline">Ollama</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenIdeTab('package')}
-              title="Open LOCAL_HOST_HARDWARE Build, USB Flash & Serial Monitor"
-              className="inline-flex items-center gap-1 rounded border border-emerald-300/80 bg-emerald-50 px-2 py-1 font-mono text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25"
-            >
-              <Usb className="h-3 w-3" />
-              <span className="hidden sm:inline">Flash</span>
-            </button>
-
             <button
               type="button"
               onClick={() => setPanelsOpen(true)}
@@ -2103,7 +1988,7 @@ export function Mc5dFlowStudio({
           </div>
         </header>
 
-        {/* Shared Studio 5D (TOOL) <-> Textbook & Teaching Lenses Bar */}
+        {/* Contextual Workflow Sub-Bar (stage-gated /dev/fb* & Flash) */}
         <StudioScopeNavBar
           activeTab="studio"
           onSelectPrimary={(tab) => {
@@ -2113,8 +1998,17 @@ export function Mc5dFlowStudio({
           onOpenTextbook={() => onNavigateSuite('book')}
           onOpenExamples={() => onNavigateSuite('examples')}
           onOpenSpec={onOpenSpecPanel}
+          onOpenOllama={() => setOllamaModalOpen(true)}
+          onOpenFbPreview={fb0Frame && fb1Frame && liveSummary ? () => setFbModalOpen(true) : undefined}
+          onOpenFlash={() => onOpenIdeTab('package')}
           specScore={specDoc?.ratificationScore ?? null}
           isContractSealed={specDoc?.status === 'contract_sealed'}
+          hasUi={widgets.length > 0}
+          hasBuildReady={
+            widgets.length > 0 ||
+            handlers.length > 0 ||
+            (lispCode.trim().length > 0 && lispCode.trim() !== '()')
+          }
         />
 
         {/* 3-ZONE RESIZABLE FULL-HEIGHT DESKTOP COCKPIT */}
@@ -2555,6 +2449,37 @@ export function Mc5dFlowStudio({
                   >
                     <Box className="h-3 w-3" />
                     <span>Build</span>
+                  </button>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Workspace mode"
+                  className="flex items-center rounded bg-slate-100 p-0.5 dark:bg-[#0B0F17]"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={studioMode === 'idea'}
+                    onClick={() => handleSwitchMode('idea')}
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                      studioMode === 'idea'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-sky-500 dark:text-slate-950'
+                        : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                    }`}
+                  >
+                    Idea
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={studioMode === 'test'}
+                    onClick={() => handleSwitchMode('test')}
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                      studioMode === 'test'
+                        ? 'bg-emerald-600 text-white shadow-xs dark:bg-emerald-500 dark:text-slate-950'
+                        : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                    }`}
+                  >
+                    Test
                   </button>
                 </div>
 
@@ -3205,113 +3130,42 @@ export function Mc5dFlowStudio({
               )}
 
               {dockTab === 'sim' && (
-                <div className="flex flex-col gap-2">
-                  {/* Inline Debugger Controls */}
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={handleRunVm}
-                      className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
-                    >
-                      <Play className="h-3 w-3" />
-                      <span>Run</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleStepVm}
-                      className="inline-flex items-center justify-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-                    >
-                      <StepForward className="h-3 w-3" />
-                      <span>Step</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleResetVm}
-                      aria-label="Reset VM"
-                      className="inline-flex items-center justify-center rounded border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                    </button>
-                  </div>
-
-                  {/* VM Telemetry Grid */}
-                  <div className="grid grid-cols-3 gap-1 font-mono text-[10px]">
-                    <div className="rounded border border-slate-200 bg-white p-1.5 dark:border-slate-800 dark:bg-[#0B0F17]">
-                      <div className="text-[9px] text-slate-400">Cycles</div>
-                      <div className="font-bold tabular-nums">{vmState.cycles}</div>
-                    </div>
-                    <div className="rounded border border-slate-200 bg-white p-1.5 dark:border-slate-800 dark:bg-[#0B0F17]">
-                      <div className="text-[9px] text-slate-400">Heap</div>
-                      <div className="font-bold tabular-nums">{vmState.heap.length}</div>
-                    </div>
-                    <div className="rounded border border-slate-200 bg-white p-1.5 dark:border-slate-800 dark:bg-[#0B0F17]">
-                      <div className="text-[9px] text-slate-400">FSM</div>
-                      <div className="truncate font-bold text-sky-700 dark:text-sky-300">{fsmStateId}</div>
-                    </div>
-                  </div>
-
-                  {/* VM Output */}
-                  <div className="rounded border border-slate-200 bg-white p-2 font-mono text-[11px] dark:border-slate-800 dark:bg-[#0B0F17]">
-                    <div className="mb-1 flex items-center justify-between text-[9.5px] font-semibold uppercase text-slate-400">
-                      <span>Output</span>
-                      <span>{vmState.flags.halted ? 'HALT' : 'LIVE'}</span>
-                    </div>
-                    <div className="max-h-20 overflow-y-auto text-emerald-700 dark:text-emerald-300">
-                      {compiled.error
-                        ? compiled.error
-                        : vmState.error
-                          ? vmState.error.message
-                          : vmState.output.length > 0
-                            ? vmState.output.join('\n')
-                            : liveResultText}
-                    </div>
-                  </div>
-
-                  {/* Handler Fire Log */}
-                  <div className="rounded border border-slate-200 bg-white p-2 font-mono text-[10px] dark:border-slate-800 dark:bg-[#0B0F17]">
-                    <div className="mb-1 flex items-center justify-between text-[9.5px] font-semibold uppercase text-slate-400">
-                      <span>Trace</span>
-                      <button
-                        type="button"
-                        onClick={onResetFsm}
-                        className="text-sky-600 hover:underline dark:text-sky-400"
-                      >
-                        Reset FSM
-                      </button>
-                    </div>
-                    <div className="flex max-h-28 flex-col gap-1 overflow-y-auto text-slate-600 dark:text-slate-300">
-                      {fireLog.length === 0 ? (
-                        <span className="text-slate-400">()</span>
-                      ) : (
-                        fireLog.slice(0, 6).map((line, i) => (
-                          <div key={i} className="truncate border-b border-slate-100 pb-0.5 last:border-0 dark:border-slate-800/70">
-                            {line}
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Inline Publish Package */}
-                  <div className="mt-auto flex flex-col gap-1.5 rounded border border-sky-500/30 bg-sky-50/70 p-2 dark:bg-sky-500/10">
-                    <div className="flex items-center justify-between font-mono text-[10px]">
-                      <span className="font-semibold text-sky-900 dark:text-sky-200">
-                        {flashFileCount} files
-                      </span>
-                      <span className="text-sky-700/80 dark:text-sky-300/80">
-                        {checksumHex.slice(0, 10)}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onDownloadZip}
-                      className="inline-flex items-center justify-center gap-1.5 rounded bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>Publish Flash ZIP</span>
-                    </button>
-                  </div>
-                </div>
+                <LiveSimDebuggerPanel
+                  config={config}
+                  appName={appName}
+                  widgets={widgets}
+                  handlers={handlers}
+                  fsmStateId={fsmStateId}
+                  displayValue={displayValue}
+                  lastTrace={lastTrace}
+                  vmCycles={vmState.cycles}
+                  vmHeapLen={vmState.heap.length}
+                  vmHalted={vmState.flags.halted}
+                  vmError={vmState.error ? vmState.error.message : null}
+                  vmOutput={vmState.output}
+                  compiledError={compiled.error ?? null}
+                  liveResultText={liveResultText}
+                  fireLog={fireLog}
+                  flashFileCount={flashFileCount}
+                  checksumHex={checksumHex}
+                  fb0Frame={fb0Frame}
+                  fb1Frame={fb1Frame}
+                  onRunVm={handleRunVm}
+                  onStepVm={handleStepVm}
+                  onResetVm={handleResetVm}
+                  onResetFsm={onResetFsm}
+                  onDownloadZip={onDownloadZip}
+                  onUpdateWidgetValue={onUpdateWidgetValue}
+                  onTriggerWidgetEvent={onTriggerWidgetEvent}
+                  onSimulateVirtualStep={onSimulateVirtualStep}
+                  onCalcDigit={onCalcDigit}
+                  onCalcOp={onCalcOp}
+                  onCalcClear={onCalcClear}
+                  onCalcNeg={onCalcNeg}
+                  onCalcEquals={onCalcEquals}
+                  onCustomLispEval={onCustomLispEval}
+                  onStepEpoch={onStepEpoch}
+                />
               )}
 
               {dockTab === 'flow' && (

@@ -261,7 +261,11 @@ import { NerdyAppHeaderExpr } from './NerdyAppHeaderExpr';
 import { OscilloscopeDebuggerView } from './OscilloscopeDebuggerView';
 import { ScopePanelFrame } from './ScopePanelFrame';
 import { HeaderFileMenu } from './HeaderFileMenu';
-import { StudioScopeNavBar } from './StudioScopeNavBar';
+import {
+  HeaderWorkflowNav,
+  StudioScopeNavBar,
+  type PrimaryWorkflowGroupId,
+} from './StudioScopeNavBar';
 import {
   buildPrintableSpecHtml,
   openCqnlProject,
@@ -2860,146 +2864,20 @@ export function Esp32IdeView({
             </select>
           </div>
 
-          {/* Studio 5D 6-Stage Progression Rail (cross-wired to live IDE panels) */}
-          <nav
-            aria-label="Studio progression"
-            className="hidden min-w-0 items-center gap-0.5 overflow-x-auto md:flex"
-          >
-            {(
-              [
-                {
-                  id: 'empty',
-                  code: '()',
-                  label: 'Seed',
-                  target: 'studio',
-                  done: voxelWorld.cells.length > 0 || wysiwygWidgets.length > 0 || disk6nf.atoms.length > 0,
-                },
-                {
-                  id: 'ai',
-                  code: 'AI',
-                  label: 'HWA',
-                  target: 'hwa',
-                  done: wysiwygWidgets.length > 0 || disk6nf.atoms.length > 0,
-                },
-                {
-                  id: 'ui',
-                  code: 'UI',
-                  label: 'Qt<T>.',
-                  target: 'wysiwyg',
-                  done: wysiwygWidgets.length > 0,
-                },
-                {
-                  id: 'hdl',
-                  code: 'HDL',
-                  label: 'FSM',
-                  target: 'handlers',
-                  done: handlers.length > 0,
-                },
-                {
-                  id: 'logic',
-                  code: 'LISP',
-                  label: 'Code',
-                  target: 'logic',
-                  done: liveSummary.asmLines.length > 0 && !liveSummary.hasErrors,
-                },
-                {
-                  id: 'test',
-                  code: 'TEST',
-                  label: 'Scope',
-                  target: 'oscilloscope',
-                  done: liveScopeTrace.fixedPointClosed,
-                },
-              ] as const
-            ).map((stage) => {
-              const active = ideTab === stage.target;
-              return (
-                <button
-                  key={stage.id}
-                  type="button"
-                  onClick={() => setIdeTab(stage.target)}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
-                    active && stage.id === 'test'
-                      ? 'bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
-                      : active
-                        ? 'bg-sky-500/15 text-sky-800 dark:text-sky-300'
-                        : 'text-slate-500 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      stage.done ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                    }`}
-                  />
-                  <span>{stage.code}</span>
-                  <span className="hidden text-[9.5px] font-normal opacity-80 2xl:inline">
-                    {stage.label}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
+          {/* Promoted 1·Learn | 2·AI | 3·Build Workflow Nav */}
+          <HeaderWorkflowNav
+            activeTab={ideTab}
+            specScore={specDoc?.ratificationScore ?? null}
+            isContractSealed={specDoc?.status === 'contract_sealed'}
+            onSelectGroup={(group: PrimaryWorkflowGroupId) => {
+              if (group === 'learn') setIdeTab('components');
+              else if (group === 'ai') setIdeTab('teams');
+              else setIdeTab('studio');
+            }}
+          />
 
-          {/* Compact Right Action Cluster */}
-          <div className="flex shrink-0 items-center gap-1">
-            <nav aria-label="Suite navigation" className="hidden items-center gap-0.5 lg:flex">
-              <button
-                type="button"
-                onClick={() => onNavigate('workbench')}
-                className="shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-              >
-                Workbench
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('lab')}
-                className="shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-              >
-                Lab
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('fb0')}
-                className="hidden shrink-0 whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 xl:inline-block dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-              >
-                fb0
-              </button>
-            </nav>
-
-            <button
-              type="button"
-              onClick={() => setProjectModalTab('projects')}
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <FolderOpen className="h-3 w-3" />
-              <span className="hidden xl:inline">Projects</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFbModalOpen(true)}
-              aria-label="Open /dev/fb* preview modal"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-sky-300 bg-sky-50/90 px-2 py-1 text-[11px] font-semibold text-sky-800 transition-colors hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25"
-            >
-              <Monitor className="h-3 w-3" />
-              <span className="hidden md:inline">/dev/fb*</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setOllamaModalOpen(true)}
-              aria-label="Open Ollama configuration"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-violet-300 bg-violet-50/90 px-2 py-1 text-[11px] font-semibold text-violet-800 transition-colors hover:bg-violet-100 dark:border-violet-500/40 dark:bg-violet-500/15 dark:text-violet-200 dark:hover:bg-violet-500/25"
-            >
-              <Cpu className="h-3 w-3" />
-              <span className="hidden lg:inline">Ollama</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setProjectModalTab('serial')}
-              aria-label="Open USB serial monitor"
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-200 bg-white/90 px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <Terminal className="h-3 w-3" />
-              <span className="hidden 2xl:inline">Serial</span>
-            </button>
+          {/* Minimal Global Controls: Install (if available), File, Theme */}
+          <div className="flex shrink-0 items-center gap-1.5">
             <PWAInstallButton />
             <HeaderFileMenu
               onNewProject={requestNewCleanProject}
@@ -3024,7 +2902,7 @@ export function Esp32IdeView({
           </div>
         </header>
 
-        {/* Shared Studio 5D (TOOL) <-> Textbook & Teaching Lenses Bar */}
+        {/* Contextual Workflow Sub-Bar (stage-gated /dev/fb* & Flash) */}
         <StudioScopeNavBar
           activeTab={ideTab}
           onSelectPrimary={(tab) => setIdeTab(tab)}
@@ -3032,8 +2910,20 @@ export function Esp32IdeView({
           onOpenTextbook={() => (onOpenBookChapter ? onOpenBookChapter() : onNavigate('book'))}
           onOpenExamples={requestOpenExamples}
           onOpenSpec={() => setSpecModalOpen(true)}
+          onOpenOllama={() => setOllamaModalOpen(true)}
+          onOpenFbPreview={() => setFbModalOpen(true)}
+          onOpenFlash={() => setIdeTab('package')}
+          onOpenWorkbench={() => onNavigate('workbench')}
+          onOpenLab={() => onNavigate('lab')}
+          onOpenFb0={() => onNavigate('fb0')}
           specScore={specDoc?.ratificationScore ?? null}
           isContractSealed={specDoc?.status === 'contract_sealed'}
+          hasUi={wysiwygWidgets.length > 0}
+          hasBuildReady={
+            wysiwygWidgets.length > 0 ||
+            handlers.length > 0 ||
+            (effectiveLisp.trim().length > 0 && effectiveLisp.trim() !== '()')
+          }
           rightSlot={
             <>
               <select
