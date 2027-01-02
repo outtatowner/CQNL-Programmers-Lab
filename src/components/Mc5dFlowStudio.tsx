@@ -15,7 +15,6 @@ import {
   Cpu,
   Database,
   Expand,
-  ExternalLink,
   FolderArchive,
   FolderOpen,
   GitBranch,
@@ -253,7 +252,7 @@ import {
 } from '../engine/student_self_app';
 import type { StudentSelfState } from '../engine/student_self';
 import { ManifoldBackdrop5d } from './ManifoldBackdrop5d';
-import { QtAppSurface } from './QtAppSurface';
+import { LiveQtDebuggerPanel } from './LiveQtDebuggerPanel';
 import { LiveSimDebuggerPanel } from './LiveSimDebuggerPanel';
 import { DevFbPreviewModal } from './DevFbPreviewModal';
 import { StudioBlockInspectorTab } from './StudioBlockInspectorTab';
@@ -2948,7 +2947,7 @@ export function Mc5dFlowStudio({
                   [
                     { id: 'block', label: 'Block' },
                     { id: 'code', label: 'Code' },
-                    { id: 'fb1', label: 'fb1' },
+                    { id: 'fb1', label: 'Qt<T>' },
                     { id: 'sim', label: 'Sim' },
                     { id: 'flow', label: 'Flow' },
                   ] as const
@@ -3076,57 +3075,32 @@ export function Mc5dFlowStudio({
               )}
 
               {dockTab === 'fb1' && (
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between font-mono text-[10px]">
-                    <span className="font-semibold text-slate-600 dark:text-slate-300">
-                      http://fb1 · {widgets.length} Qt&lt;T&gt;
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onOpenIdeTab('wysiwyg')}
-                      className="inline-flex items-center gap-1 rounded border border-slate-200 px-1.5 py-0.5 text-sky-700 hover:bg-sky-50 dark:border-slate-700 dark:text-sky-300 dark:hover:bg-sky-500/10"
-                    >
-                      <span>Qt&lt;T&gt;</span>
-                      <ExternalLink className="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                  <div className="flex justify-center rounded-md border border-slate-200/80 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-[#0B0F17]/70">
-                    <QtAppSurface
-                      config={config}
-                      appName={appName}
-                      widgets={widgets}
-                      handlers={handlers}
-                      fsmStateId={fsmStateId}
-                      displayValue={displayValue}
-                      lastTrace={lastTrace}
-                      onCalcDigit={onCalcDigit}
-                      onCalcOp={onCalcOp}
-                      onCalcClear={onCalcClear}
-                      onCalcNeg={onCalcNeg}
-                      onCalcEquals={onCalcEquals}
-                      onCustomLispEval={onCustomLispEval}
-                      onUpdateWidgetValue={onUpdateWidgetValue}
-                      onTriggerWidgetEvent={onTriggerWidgetEvent}
-                      onSimulateVirtualStep={onSimulateVirtualStep}
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => openBlockPreviewModal(2)}
-                      className="rounded border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-                    >
-                      Add Qt / Sensor
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenIdeTab('http')}
-                      className="rounded border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
-                    >
-                      HTTP Server
-                    </button>
-                  </div>
-                </div>
+                <LiveQtDebuggerPanel
+                  config={config}
+                  appName={appName}
+                  widgets={widgets}
+                  handlers={handlers}
+                  fsmStateId={fsmStateId}
+                  displayValue={displayValue}
+                  lastTrace={lastTrace}
+                  checksumHex={checksumHex}
+                  fb0Frame={fb0Frame}
+                  fb1Frame={fb1Frame}
+                  onCalcDigit={onCalcDigit}
+                  onCalcOp={onCalcOp}
+                  onCalcClear={onCalcClear}
+                  onCalcNeg={onCalcNeg}
+                  onCalcEquals={onCalcEquals}
+                  onCustomLispEval={onCustomLispEval}
+                  onUpdateWidgetValue={onUpdateWidgetValue}
+                  onTriggerWidgetEvent={onTriggerWidgetEvent}
+                  onSimulateVirtualStep={onSimulateVirtualStep}
+                  onResetFsm={onResetFsm}
+                  onOpenFullQt={() => onOpenIdeTab('wysiwyg')}
+                  onOpenAddModal={() => openBlockPreviewModal(2)}
+                  onOpenHttp={() => onOpenIdeTab('http')}
+                  onStepEpoch={onStepEpoch}
+                />
               )}
 
               {dockTab === 'sim' && (

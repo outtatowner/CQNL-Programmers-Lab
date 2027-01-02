@@ -260,19 +260,42 @@ export function QtWidgetFace({
     case 'QDial': {
       const deg = -135 + (valPct / 100) * 270;
       return (
-        <div className="flex h-full w-full flex-col items-center justify-center rounded-xs border border-slate-700/80 bg-slate-900/90 p-1">
-          <div className="relative flex h-8 w-8 items-center justify-center rounded-full border-2 border-slate-600 bg-[#040911]">
-            <div
-              className="absolute inset-0 flex items-start justify-center p-0.5"
-              style={{ transform: `rotate(${deg}deg)` }}
-            >
-              <span className={`h-2.5 w-1 rounded-full ${accent.bar}`} />
-            </div>
-            <span className="font-mono text-[8px] font-bold text-slate-100 tabular-nums">
-              {Math.round(valPct)}
-            </span>
+        <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-xs border border-slate-700/80 bg-slate-900/95 p-1">
+          <div className="relative flex h-8 w-8 items-center justify-center">
+            <svg viewBox="0 0 36 36" className="h-8 w-8">
+              <circle cx="18" cy="18" r="14" fill="#040911" stroke="#334155" strokeWidth="3" />
+              <circle
+                cx="18"
+                cy="18"
+                r="14"
+                fill="none"
+                stroke={accent.hex}
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeDasharray={`${(valPct / 100) * 66} 88`}
+                transform="rotate(135 18 18)"
+              />
+              <g transform={`rotate(${deg} 18 18)`}>
+                <line x1="18" y1="18" x2="18" y2="7" stroke="#f8fafc" strokeWidth="2" strokeLinecap="round" />
+              </g>
+            </svg>
+            <span className="sr-only">{Math.round(valPct)}</span>
           </div>
-          <span className="mt-0.5 truncate font-mono text-[8px] text-slate-400">{w.label}</span>
+          <div className="flex w-full items-center justify-between gap-1 font-mono text-[8px]">
+            <span className="truncate text-slate-400">{w.label}</span>
+            <span className="font-bold text-slate-100 tabular-nums">{Math.round(valPct)}</span>
+          </div>
+          {interactive && onValueChange && (
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(valPct)}
+              aria-label={`${w.label} dial`}
+              onChange={(e) => onValueChange(e.target.value)}
+              className="h-1 w-full cursor-pointer accent-amber-400"
+            />
+          )}
         </div>
       );
     }
@@ -313,18 +336,57 @@ export function QtWidgetFace({
       );
     }
 
-    case 'QComboBox':
+    case 'QComboBox': {
+      const opts = (rawVal || 'Auto · Eco · Perf')
+        .split(/[·|]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const safeOpts = opts.length > 0 ? opts : [w.label || 'Default'];
+      if (interactive && onValueChange) {
+        return (
+          <select
+            style={fontStyleObj}
+            aria-label={w.label}
+            value={safeOpts[0]}
+            onChange={(e) => {
+              const picked = e.target.value;
+              const reordered = [picked, ...safeOpts.filter((o) => o !== picked)];
+              onValueChange(reordered.join(' · '));
+              onButtonClick?.();
+            }}
+            className="h-full w-full cursor-pointer rounded-xs border border-sky-500/60 bg-slate-900 px-1.5 font-mono text-sky-200 focus:outline-none"
+          >
+            {safeOpts.map((opt) => (
+              <option key={opt} value={opt} className="bg-slate-900 text-slate-100">
+                {opt}
+              </option>
+            ))}
+          </select>
+        );
+      }
       return (
         <div
           style={fontStyleObj}
           className="flex h-full w-full items-center justify-between gap-1 rounded-xs border border-slate-700 bg-slate-900 px-2 font-mono text-sky-200"
         >
-          <span className="truncate">{rawVal || w.label}</span>
+          <span className="truncate">{safeOpts[0]}</span>
           <span className="shrink-0 text-[8px] text-slate-400">▾</span>
         </div>
       );
+    }
 
-    case 'QTextEdit':
+    case 'QTextEdit': {
+      if (interactive && onValueChange) {
+        return (
+          <textarea
+            style={fontStyleObj}
+            aria-label={w.label}
+            value={rawVal}
+            onChange={(e) => onValueChange(e.target.value)}
+            className="h-full w-full resize-none rounded-xs border border-slate-700 bg-[#040911] p-1 font-mono leading-snug text-slate-200 focus:border-sky-500 focus:outline-none"
+          />
+        );
+      }
       return (
         <div
           style={fontStyleObj}
@@ -333,17 +395,37 @@ export function QtWidgetFace({
           <span className="whitespace-pre-line break-words">{rawVal || w.label}</span>
         </div>
       );
+    }
 
-    case 'QDateTimeEdit':
+    case 'QDateTimeEdit': {
+      const bumpClock = () => {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const ss = String(now.getSeconds()).padStart(2, '0');
+        onValueChange?.(`${hh}:${mm}:${ss}`);
+        onButtonClick?.();
+      };
       return (
         <div
           style={fontStyleObj}
-          className="flex h-full w-full items-center justify-between rounded-xs border border-slate-700 bg-slate-900 px-2 font-mono text-sky-300 tabular-nums"
+          className="flex h-full w-full items-center justify-between gap-1 rounded-xs border border-slate-700 bg-slate-900 px-1.5 font-mono text-sky-300 tabular-nums"
         >
-          <span className="text-[8px] font-normal text-slate-400">{w.label}</span>
-          <span>{rawVal || '00:00:00'}</span>
+          <span className="truncate text-[8px] font-normal text-slate-400">{w.label}</span>
+          <span className="truncate">{rawVal || '00:00:00'}</span>
+          {interactive && onValueChange && (
+            <button
+              type="button"
+              onClick={bumpClock}
+              title="Sync current time"
+              className="shrink-0 rounded-xs bg-sky-600/80 px-1 text-[7.5px] font-bold text-white hover:bg-sky-500"
+            >
+              NOW
+            </button>
+          )}
         </div>
       );
+    }
 
     case 'QGroupBox':
       return (
@@ -414,45 +496,106 @@ export function QtWidgetFace({
         </div>
       );
 
-    case 'QSplitter':
+    case 'QSplitter': {
+      const ratios = rawVal.match(/(\d+)\s*[:/]\s*(\d+)/);
+      const leftPct = ratios ? Math.max(20, Math.min(80, Number(ratios[1]))) : 50;
       return (
-        <div className="flex h-full w-full items-stretch rounded-xs border border-slate-700/80 bg-slate-900/35 font-mono text-[8.5px] text-slate-300">
+        <div className="flex h-full w-full items-stretch rounded-xs border border-slate-700/80 bg-slate-900/45 font-mono text-[8.5px] text-slate-300">
           {hasNestedChildren ? (
             <div className="h-full w-full" />
           ) : (
             <>
-              <div className="flex flex-1 items-center justify-center border-r border-slate-600">A</div>
-              <div className="flex flex-1 items-center justify-center">B</div>
+              <div className="flex items-center justify-center bg-sky-500/10" style={{ width: `${leftPct}%` }}>
+                A · {leftPct}%
+              </div>
+              {interactive && onValueChange ? (
+                <button
+                  type="button"
+                  title="Cycle split ratio"
+                  onClick={() => {
+                    const next = leftPct === 50 ? 70 : leftPct === 70 ? 30 : 50;
+                    onValueChange(`${next}:${100 - next}`);
+                  }}
+                  className="w-1.5 shrink-0 cursor-col-resize bg-sky-500/70 hover:bg-sky-300"
+                />
+              ) : (
+                <div className="w-px shrink-0 bg-slate-600" />
+              )}
+              <div className="flex flex-1 items-center justify-center">B · {100 - leftPct}%</div>
             </>
           )}
         </div>
       );
+    }
 
-    case 'QStackedWidget':
+    case 'QStackedWidget': {
+      const match = rawVal.match(/(\d+)\s*\/\s*(\d+)/);
+      const cur = match ? Number(match[1]) : 1;
+      const total = match ? Math.max(2, Number(match[2])) : 3;
       return (
-        <div className="flex h-full w-full items-center justify-center rounded-xs border border-sky-500/40 bg-slate-900/35 font-mono text-[8.5px] text-sky-200">
-          {hasNestedChildren ? null : rawVal || w.label}
+        <div className="flex h-full w-full items-center justify-between gap-1 rounded-xs border border-sky-500/50 bg-slate-900/60 px-1.5 font-mono text-[8.5px] text-sky-200">
+          {interactive && onValueChange && (
+            <button
+              type="button"
+              onClick={() => onValueChange(`Page ${cur <= 1 ? total : cur - 1}/${total}`)}
+              className="rounded-xs bg-slate-800 px-1 hover:bg-slate-700"
+            >
+              ‹
+            </button>
+          )}
+          <span className="truncate">{hasNestedChildren ? `${cur}/${total}` : rawVal || `Page ${cur}/${total}`}</span>
+          {interactive && onValueChange && (
+            <button
+              type="button"
+              onClick={() => {
+                onValueChange(`Page ${cur >= total ? 1 : cur + 1}/${total}`);
+                onButtonClick?.();
+              }}
+              className="rounded-xs bg-sky-600 px-1 text-white hover:bg-sky-500"
+            >
+              ›
+            </button>
+          )}
         </div>
       );
+    }
 
     case 'QListWidget': {
       const items = (rawVal || w.label).split('·').map((s) => s.trim()).filter(Boolean);
+      const safeItems = items.length > 0 ? items : [w.label];
       return (
         <div
           style={fontStyleObj}
-          className="flex h-full w-full flex-col divide-y divide-slate-800 overflow-hidden rounded-xs border border-slate-700 bg-[#040911] font-mono text-slate-200"
+          className="flex h-full w-full flex-col divide-y divide-slate-800 overflow-y-auto rounded-xs border border-slate-700 bg-[#040911] font-mono text-slate-200"
         >
-          {items.slice(0, 4).map((item, idx) => (
-            <div key={item + idx} className={`truncate px-1.5 py-1 ${idx === 0 ? 'bg-sky-500/20 text-sky-200' : ''}`}>
-              {item}
-            </div>
-          ))}
+          {safeItems.slice(0, 5).map((item, idx) =>
+            interactive && onValueChange ? (
+              <button
+                key={item + idx}
+                type="button"
+                onClick={() => {
+                  const reordered = [item, ...safeItems.filter((x) => x !== item)];
+                  onValueChange(reordered.join(' · '));
+                  onButtonClick?.();
+                }}
+                className={`w-full truncate px-1.5 py-0.5 text-left ${
+                  idx === 0 ? 'bg-sky-500/25 font-bold text-sky-200' : 'hover:bg-slate-800/80'
+                }`}
+              >
+                {item}
+              </button>
+            ) : (
+              <div key={item + idx} className={`truncate px-1.5 py-1 ${idx === 0 ? 'bg-sky-500/20 text-sky-200' : ''}`}>
+                {item}
+              </div>
+            )
+          )}
         </div>
       );
     }
 
     case 'QTableWidget': {
-      const cells = (rawVal || 'K:V | K:V').split('|').map((s) => s.trim()).filter(Boolean);
+      const cells = (rawVal || 'CH0:8192 | CH1:4096').split('|').map((s) => s.trim()).filter(Boolean);
       return (
         <div
           style={fontStyleObj}
@@ -460,7 +603,17 @@ export function QtWidgetFace({
         >
           {cells.slice(0, 4).map((c, idx) => {
             const [k, v] = c.split(':');
-            return (
+            return interactive && onButtonClick ? (
+              <button
+                key={c + idx}
+                type="button"
+                onClick={onButtonClick}
+                className="flex flex-col justify-center bg-[#040911] px-1.5 text-left hover:bg-slate-900"
+              >
+                <span className="truncate text-slate-400">{k?.trim()}</span>
+                <span className="truncate font-semibold text-emerald-300 tabular-nums">{v?.trim() || '—'}</span>
+              </button>
+            ) : (
               <div key={c + idx} className="flex flex-col justify-center bg-[#040911] px-1.5">
                 <span className="truncate text-slate-400">{k?.trim()}</span>
                 <span className="truncate font-semibold text-emerald-300 tabular-nums">{v?.trim() || '—'}</span>
@@ -503,30 +656,64 @@ export function QtWidgetFace({
         </div>
       );
 
-    case 'QMenuBar':
+    case 'QMenuBar': {
+      const menus = (rawVal || 'File Edit View').split(/\s+/).filter(Boolean).slice(0, 4);
       return (
         <div
           style={fontStyleObj}
-          className="flex h-full w-full items-center gap-2 border-b border-slate-700 bg-slate-900 px-1.5 font-mono text-slate-200"
+          className="flex h-full w-full items-center gap-1 border-b border-slate-700 bg-slate-900 px-1 font-mono text-slate-200"
         >
-          <span className="truncate">{rawVal || 'File  Edit  View'}</span>
+          {menus.map((m) =>
+            interactive && onButtonClick ? (
+              <button
+                key={m}
+                type="button"
+                onClick={() => {
+                  onValueChange?.(m);
+                  onButtonClick();
+                }}
+                className="rounded-xs px-1 py-0.5 text-[8.5px] hover:bg-sky-600/40"
+              >
+                {m}
+              </button>
+            ) : (
+              <span key={m} className="truncate px-1 text-[8.5px]">
+                {m}
+              </span>
+            )
+          )}
         </div>
       );
+    }
 
     case 'QToolBar':
       return (
         <div
           style={fontStyleObj}
-          className="flex h-full w-full items-center justify-around rounded-xs border border-slate-700 bg-slate-900/95 px-1 font-mono text-sky-300"
+          className="flex h-full w-full items-center justify-around gap-0.5 rounded-xs border border-slate-700 bg-slate-900/95 px-1 font-mono text-sky-300"
         >
           {(rawVal || 'Run | Step | Flash')
             .split('|')
             .slice(0, 4)
-            .map((t, idx) => (
-              <span key={t + idx} className="truncate px-1">
-                {t.trim()}
-              </span>
-            ))}
+            .map((t, idx) =>
+              interactive && onButtonClick ? (
+                <button
+                  key={t + idx}
+                  type="button"
+                  onClick={() => {
+                    onValueChange?.(t.trim());
+                    onButtonClick();
+                  }}
+                  className="truncate rounded-xs px-1 py-0.5 text-[8.5px] hover:bg-sky-500/25"
+                >
+                  {t.trim()}
+                </button>
+              ) : (
+                <span key={t + idx} className="truncate px-1">
+                  {t.trim()}
+                </span>
+              )
+            )}
         </div>
       );
 
@@ -534,13 +721,37 @@ export function QtWidgetFace({
       return (
         <div
           style={fontStyleObj}
-          className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-violet-400/60 bg-slate-900/80 font-mono"
+          className="flex h-full w-full flex-col overflow-hidden rounded-xs border border-violet-400/60 bg-slate-900/90 font-mono"
         >
-          <div className="bg-violet-600/80 px-1.5 py-0.5 leading-tight text-white">
-            {w.label}
+          <div className="flex items-center justify-between bg-violet-600/85 px-1.5 py-0.5 leading-tight text-white">
+            <span className="truncate">{w.label}</span>
+            <span className="text-[7px] opacity-80">×</span>
           </div>
           {!hasNestedChildren && (
-            <div className="flex-1 truncate p-1.5 text-slate-200">{rawVal || 'Confirm action'}</div>
+            <div className="flex flex-1 flex-col justify-between gap-0.5 p-1 text-slate-200">
+              <span className="truncate text-[8.5px]">{rawVal || 'Confirm action'}</span>
+              {interactive && onButtonClick && (
+                <div className="flex justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onValueChange?.('Cancelled')}
+                    className="rounded-xs bg-slate-700 px-1.5 text-[7.5px] hover:bg-slate-600"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onValueChange?.('OK');
+                      onButtonClick();
+                    }}
+                    className="rounded-xs bg-violet-500 px-1.5 text-[7.5px] font-bold text-white hover:bg-violet-400"
+                  >
+                    OK
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       );
@@ -549,10 +760,22 @@ export function QtWidgetFace({
       return (
         <div
           style={fontStyleObj}
-          className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-xs border border-amber-400/70 bg-amber-950/60 px-1.5 font-mono text-amber-200"
+          className="flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-xs border border-amber-400/70 bg-amber-950/70 px-1.5 font-mono text-amber-200"
         >
-          <span>{w.label}</span>
-          <span className="truncate opacity-85">{rawVal || 'OK'}</span>
+          <span className="truncate text-[8.5px] font-bold">{w.label}</span>
+          <span className="truncate text-[8px] opacity-85">{rawVal || 'OK'}</span>
+          {interactive && onButtonClick && (
+            <button
+              type="button"
+              onClick={() => {
+                onValueChange?.('ACK');
+                onButtonClick();
+              }}
+              className="mt-0.5 rounded-xs bg-amber-500 px-2 py-0.5 text-[7.5px] font-bold text-slate-950 hover:bg-amber-400"
+            >
+              OK
+            </button>
+          )}
         </div>
       );
 
@@ -1519,6 +1742,18 @@ export function QtWidgetFace({
 
   const nativelyInteractive =
     EXTENDED_SENSOR_QT_CLASSES.has(w.qtClass) ||
+    w.qtClass === 'QDial' ||
+    w.qtClass === 'QComboBox' ||
+    w.qtClass === 'QTextEdit' ||
+    w.qtClass === 'QDateTimeEdit' ||
+    w.qtClass === 'QSplitter' ||
+    w.qtClass === 'QStackedWidget' ||
+    w.qtClass === 'QListWidget' ||
+    w.qtClass === 'QTableWidget' ||
+    w.qtClass === 'QMenuBar' ||
+    w.qtClass === 'QToolBar' ||
+    w.qtClass === 'QDialog' ||
+    w.qtClass === 'QMessageBox' ||
     w.qtClass === 'QPushButton' ||
     w.qtClass === 'QToolButton' ||
     w.qtClass === 'QCommandLinkButton' ||

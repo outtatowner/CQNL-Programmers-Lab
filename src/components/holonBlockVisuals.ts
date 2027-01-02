@@ -611,6 +611,95 @@ export function paintBlockFrontFace(
     ctx.fillStyle = checked ? '#34D399' : '#94A3B8';
     ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
     ctx.fillText(checked ? 'STATE: ON' : 'STATE: OFF', bx + 50, by + 38);
+  } else if (mode === 'widget_live' && qtClass === 'QToggleSwitch') {
+    const on = /^(1|true|on|yes|active|high)$/i.test(String(liveValue).trim());
+    drawRoundedBox(ctx, 56, 122, 144, 46, 23);
+    ctx.fillStyle = on ? '#059669' : '#1E293B';
+    ctx.fill();
+    ctx.strokeStyle = on ? '#6EE7B7' : '#475569';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(on ? 177 : 79, 145, 17, 0, Math.PI * 2);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fill();
+    ctx.fillStyle = on ? '#A7F3D0' : '#94A3B8';
+    ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(on ? 'ON' : 'OFF', S / 2, 190);
+    ctx.textAlign = 'left';
+  } else if (mode === 'widget_live' && (qtClass === 'QChartView' || qtClass === 'QSparkline')) {
+    const bars = [0.28, 0.52, 0.4, 0.72, 0.62, 0.88];
+    bars.forEach((b, i) => {
+      const bh = Math.round(b * 76);
+      ctx.fillStyle = i === bars.length - 1 ? '#34D399' : accent;
+      ctx.fillRect(36 + i * 31, 184 - bh, 22, bh);
+    });
+  } else if (mode === 'widget_live' && qtClass === 'QCalendarWidget') {
+    ctx.fillStyle = accent;
+    ctx.fillRect(36, 102, S - 72, 22);
+    for (let r = 0; r < 3; r += 1) {
+      for (let c = 0; c < 6; c += 1) {
+        ctx.fillStyle = r === 1 && c === 3 ? '#38BDF8' : '#1E293B';
+        ctx.fillRect(40 + c * 30, 130 + r * 20, 24, 15);
+      }
+    }
+  } else if (mode === 'widget_live' && qtClass === 'QColorPicker') {
+    const hues = ['#EF4444', '#F97316', '#EAB308', '#22C55E', '#06B6D4', '#3B82F6', '#A855F7'];
+    hues.forEach((hex, idx) => {
+      ctx.fillStyle = hex;
+      ctx.fillRect(32 + idx * 28, 124, 24, 44);
+    });
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '700 10px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText(String(liveValue).slice(0, 14), 34, 186);
+  } else if (mode === 'widget_live' && (qtClass === 'QTableWidget' || qtClass === 'QListWidget' || qtClass === 'QTreeWidget')) {
+    for (let r = 0; r < 4; r += 1) {
+      ctx.fillStyle = r === 0 ? `${accent}44` : '#0F172A';
+      ctx.fillRect(32, 102 + r * 23, S - 64, 19);
+      const indent = qtClass === 'QTreeWidget' ? r * 14 : 0;
+      ctx.fillStyle = r === 0 ? '#E2E8F0' : '#94A3B8';
+      ctx.fillRect(40 + indent, 109 + r * 23, qtClass === 'QTableWidget' ? 68 : 112 - indent, 5);
+      if (qtClass === 'QTableWidget') {
+        ctx.fillStyle = '#34D399';
+        ctx.fillRect(140, 109 + r * 23, 56, 5);
+      }
+    }
+  } else if (mode === 'widget_live' && (qtClass === 'QTabWidget' || qtClass === 'QComboBox')) {
+    const tabs = ['MAIN', 'LOG', 'IO'];
+    tabs.forEach((t, i) => {
+      ctx.fillStyle = i === 0 ? accent : '#1E293B';
+      ctx.fillRect(32 + i * 64, 104, 60, 24);
+      ctx.fillStyle = i === 0 ? '#020617' : '#CBD5E1';
+      ctx.font = '700 10px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillText(t, 44 + i * 64, 117);
+    });
+    drawRoundedBox(ctx, 32, 134, S - 64, 52, 6);
+    ctx.fillStyle = '#0F172A';
+    ctx.fill();
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '700 13px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText(String(liveValue).slice(0, 16), 44, 160);
+  } else if (mode === 'widget_live' && (qtClass === 'QLCDNumber' || qtClass === 'QDialog' || qtClass === 'QMessageBox')) {
+    if (qtClass === 'QLCDNumber') {
+      ctx.fillStyle = '#042F2E';
+      ctx.fillRect(28, 108, S - 56, 72);
+      ctx.fillStyle = '#34D399';
+      ctx.font = '800 36px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(String(liveValue).slice(0, 7), S - 40, 145);
+      ctx.textAlign = 'left';
+    } else {
+      ctx.fillStyle = qtClass === 'QMessageBox' ? '#D97706' : '#7C3AED';
+      ctx.fillRect(30, 104, S - 60, 24);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillText(liveLabel.slice(0, 16), 40, 117);
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(30, 128, S - 60, 58);
+      ctx.fillStyle = '#E2E8F0';
+      ctx.fillText(String(liveValue).slice(0, 18), 40, 152);
+    }
   } else if (mode === 'widget_live' && qtClass === 'QStatusLed') {
     const lit = /^(1|true|on|yes|active|high)$/i.test(String(liveValue).trim());
     const cx = S / 2;

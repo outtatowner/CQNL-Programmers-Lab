@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
+import type { QtCanvasWidget, QtElementClass } from '../engine/qt_wysiwyg';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { ExplodedBlockCoord } from '../engine/mc5d_block_modal';
@@ -46,6 +46,10 @@ import {
   buildUniqueSensorBlockGroup,
   disposeSensorModelGeoCache,
 } from './sensorBlockModels';
+import {
+  buildUniqueQtBlockGroup,
+  disposeQtBlockGeoCache,
+} from './qtWidgetBlockModels';
 
 export interface ActiveTubePulse {
   id: string;
@@ -1690,6 +1694,7 @@ export function VoxelMinecraftStage({
       holonGeoPool.dispose();
       disposeMorphismGeometryCache();
       disposeSensorModelGeoCache();
+      disposeQtBlockGeoCache();
       (previewMesh.material as THREE.Material).dispose();
       flowFloorMat.map?.dispose();
       flowFloorMat.dispose();
@@ -2169,13 +2174,43 @@ export function VoxelMinecraftStage({
                 })
               : null;
 
+            const qtBlockClass = !uniqueSensorGrp
+              ? holon?.linkedQtClass || linkedWidget?.qtClass || null
+              : null;
+            const qtFaceTex =
+              qtBlockClass && holon
+                ? makeHolonSelfStateTexture(holon, maxAniso, linkedWidget, {
+                    blockId: id,
+                    epochT: t,
+                    coordTag: coordKey,
+                    lispSnippet: propsRef.current.liveLispSnippet,
+                    asmSnippet: propsRef.current.liveAsmSnippet,
+                    appName: propsRef.current.liveUiLabel,
+                  })
+                : null;
+            const uniqueQtGrp = qtBlockClass
+              ? buildUniqueQtBlockGroup(
+                  qtBlockClass as QtElementClass,
+                  holon ?? undefined,
+                  qtFaceTex,
+                  {
+                  selected: isSelectedHolon || isSelectedBlock,
+                  dimmed: isDimmedBlock,
+                  isDark,
+                  castShadow: !ctx.isSoftwareGl && !isDimmedBlock,
+                  receiveShadow: !ctx.isSoftwareGl,
+                  pickUserData: pickUd,
+                })
+              : null;
+
+            const uniqueCustomGrp = uniqueSensorGrp ?? uniqueQtGrp;
             const useProceduralMorphism =
               renderStyle === 'morphism' && holon?.morphShape !== 'cube';
 
-            if (uniqueSensorGrp) {
-              uniqueSensorGrp.position.set(wx, wy, wz);
-              ctx.worldGroup.add(uniqueSensorGrp);
-              uniqueSensorGrp.traverse((child) => {
+            if (uniqueCustomGrp) {
+              uniqueCustomGrp.position.set(wx, wy, wz);
+              ctx.worldGroup.add(uniqueCustomGrp);
+              uniqueCustomGrp.traverse((child) => {
                 if ((child as THREE.Mesh).isMesh && child.userData.kind === 'block') {
                   ctx.pickables.push(child);
                 }
