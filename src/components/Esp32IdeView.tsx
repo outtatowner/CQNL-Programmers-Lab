@@ -73,6 +73,7 @@ import {
   buildTensor5dGraph,
   exportTraceManifestJson,
 } from '../engine/tensor_5d';
+import type { Studio5dStory } from '../engine/studio5d_story';
 import {
   createDiskFromDataset,
   export6nfJson,
@@ -421,6 +422,7 @@ export function Esp32IdeView({
   const [specDoc, setSpecDoc] = useState<SpecificationDocument | null>(null);
   const [specModalOpen, setSpecModalOpen] = useState(false);
   const [specRefining, setSpecRefining] = useState(false);
+  const [pendingStoryToPresent, setPendingStoryToPresent] = useState<Studio5dStory | null>(null);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const virtualStepRef = useRef<Record<string, number>>({});
   const widgetsRef = useRef<QtCanvasWidget[]>(wysiwygWidgets);
@@ -2689,6 +2691,9 @@ export function Esp32IdeView({
           onApplyAiApp={handleApplyAiApp}
           specDoc={specDoc}
           umlModel={effectiveUmlModel}
+          onChangeUmlModel={handleChangeUmlModel}
+          pendingStoryToPresent={pendingStoryToPresent}
+          onClearPendingStory={() => setPendingStoryToPresent(null)}
           ideaPrompt={ideaPrompt}
           onChangeIdeaPrompt={setIdeaPrompt}
           onOpenSpecPanel={() => setSpecModalOpen(true)}
@@ -2999,6 +3004,10 @@ export function Esp32IdeView({
             <HeaderFileMenu
               onNewProject={requestNewCleanProject}
               onOpenExamples={requestOpenExamples}
+              onOpenProjectsModal={() => setProjectModalTab('projects')}
+              onOpenSerialModal={() => setProjectModalTab('serial')}
+              onOpenOllamaModal={() => setOllamaModalOpen(true)}
+              onOpenFlashPanel={() => setIdeTab('package')}
               onDownloadZip={handleDownloadZip}
               onDownloadPrintableSpec={handleDownloadPrintableSpec}
               onSaveProjectToDisk={handleSaveProjectToDisk}
@@ -3934,6 +3943,10 @@ export function Esp32IdeView({
               specDoc={specDoc}
               onChangeSpecDoc={setSpecDoc}
               onMaterializeToStudio={handleMaterializeUml}
+              onPresentVisualStory={(story) => {
+                setPendingStoryToPresent(story);
+                setIdeTab('studio');
+              }}
               onBackToStudio={() => setIdeTab('studio')}
             />
           </Suspense>

@@ -89,7 +89,8 @@ import {
 } from '../engine/hwa_recursive_flow';
 import type { QtLispHandler } from '../engine/lisp_handlers';
 import type { Datastore6nfDiskState, Datastore6nfValueType } from '../engine/datastore_6nf';
-import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import { requestMc5dAiStream } from '../engine/mc5d_ai_client';
+import { invokeLlmWithInterposer } from '../engine/llm_interposer';
 import {
   classifyVoxelBlock,
   normalizeAiAppBundle,
@@ -476,15 +477,58 @@ export function VoxelMinecraftIdePanel({
     setAiBusyMode(mode);
     setAiStatus(null);
     try {
-      const resp = await requestMc5dAiAssist(mode, prompt, {
+      const wrapped = await invokeLlmWithInterposer({
+        capability: mode,
+        prompt,
         appName: ideSnapshot?.appName ?? world.name,
         chip: config.chip,
         profile: config.profile,
-        widgets: widgets ?? [],
-        activeBlock: VOXEL_PALETTE[selectedTool]?.short ?? 'HWA',
-        currentLisp: lispCode ?? '',
-        atomCount: disk6nf?.atoms.length ?? 0,
+        context: {
+          appName: ideSnapshot?.appName ?? world.name,
+          chip: config.chip,
+          profile: config.profile,
+          widgets: widgets ?? [],
+          activeBlock: VOXEL_PALETTE[selectedTool]?.short ?? 'HWA',
+          currentLisp: lispCode ?? '',
+          atomCount: disk6nf?.atoms.length ?? 0,
+        },
+        execute: async ({ ticket, member, signal, onStreamEvent }) => {
+          if (!ticket.llmPresent) {
+            throw new Error('No local LLM detected. Configure Ollama in the header to run Quick AI.');
+          }
+          return requestMc5dAiStream(
+            mode,
+            ticket.effectivePrompt,
+            {
+              appName: ideSnapshot?.appName ?? world.name,
+              chip: config.chip,
+              profile: config.profile,
+              widgets: widgets ?? [],
+              activeBlock: VOXEL_PALETTE[selectedTool]?.short ?? 'HWA',
+              currentLisp: lispCode ?? '',
+              atomCount: disk6nf?.atoms.length ?? 0,
+              stepNotes: member.notes,
+            },
+            {
+              signal,
+              modelOverride: member.effectiveModel,
+              enableThinking: member.enableThinking,
+              enableWebSearch: member.enableWebSearch,
+              memberDatasetBlock: member.datasetPrompt,
+              onEvent: onStreamEvent,
+            }
+          );
+        },
       });
+      if (wrapped.cancelled) {
+        setAiStatus({ ok: false, msg: 'Cancelled at LLM quorum gate.' });
+        return;
+      }
+      if (wrapped.error || !wrapped.value) {
+        setAiStatus({ ok: false, msg: wrapped.error || 'AI step failed.' });
+        return;
+      }
+      const resp = wrapped.value;
 
       if (mode === 'idea') {
         const bundle = normalizeAiAppBundle(resp.data);

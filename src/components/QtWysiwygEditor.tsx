@@ -91,8 +91,8 @@ import {
   type UxLayoutPlan,
   type UxPostTidyResult,
 } from '../engine/qt_ux_expert';
-import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
-import { fetchOllamaHealth, loadOllamaConfig } from '../engine/ollama_config';
+import { requestMc5dAiStream } from '../engine/mc5d_ai_client';
+import { invokeLlmWithInterposer } from '../engine/llm_interposer';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
 import { QT_ACCENT_STYLES, QtWidgetFace } from './QtWidgetRenderer';
 
@@ -223,22 +223,49 @@ export function QtWysiwygEditor({
     const baseline = buildDeterministicUxPrePlan(config, appName || umlModel?.name || 'Qt<T> App', widgets);
     setUxPlan(baseline);
     try {
-      const health = await fetchOllamaHealth(loadOllamaConfig().baseUrl);
-      if (!health.aiConfigured) return;
-      const resp = await requestMc5dAiAssist(
-        'ux_pre_layout',
-        `Plan layout zones, safe margins, touch targets, and element order for "${appName}" before UI & Sensors synthesis.`,
-        {
+      const prompt = `Plan layout zones, safe margins, touch targets, and element order for "${appName}" before UI & Sensors synthesis.`;
+      const wrapped = await invokeLlmWithInterposer({
+        capability: 'ux_pre_layout',
+        prompt,
+        appName,
+        chip: config.chip,
+        profile: config.profile,
+        context: {
           appName,
           chip: config.chip,
           profile: config.profile,
           widgets,
           uxPlanJson: formatUxPlanSummary(baseline),
-        }
-      );
-      setUxPlan(applyLlmUxPrePlan(resp.data, baseline, resp.model));
+        },
+        execute: async ({ ticket, member, signal, onStreamEvent }) => {
+          if (!ticket.llmPresent) return baseline;
+          const resp = await requestMc5dAiStream(
+            'ux_pre_layout',
+            ticket.effectivePrompt,
+            {
+              appName,
+              chip: config.chip,
+              profile: config.profile,
+              widgets,
+              uxPlanJson: formatUxPlanSummary(baseline),
+              stepNotes: member.notes,
+            },
+            {
+              signal,
+              modelOverride: member.effectiveModel,
+              enableThinking: member.enableThinking,
+              enableWebSearch: member.enableWebSearch,
+              memberDatasetBlock: member.datasetPrompt,
+              onEvent: onStreamEvent,
+            }
+          );
+          return applyLlmUxPrePlan(resp.data, baseline, resp.model);
+        },
+      });
+      if (!wrapped.cancelled && wrapped.value) {
+        setUxPlan(wrapped.value);
+      }
     } catch {
-      // Offline / Ollama unreachable — keep deterministic UX plan
       setUxPlan(baseline);
     } finally {
       setUxBusy(null);
@@ -253,29 +280,56 @@ export function QtWysiwygEditor({
     onChangeWidgets(baseline.widgets);
     setUxTidyReport(baseline);
     try {
-      const health = await fetchOllamaHealth(loadOllamaConfig().baseUrl);
-      if (!health.aiConfigured) return;
       const handlersSummary = handlers
         .slice(0, 12)
         .map((h) => `#${h.widgetId}.${h.event}->${h.targetState}`)
         .join(', ');
-      const resp = await requestMc5dAiAssist(
-        'ux_post_tidy',
-        `Perform final post-Lisp & Handlers UX tidy-up on "${appName}". Polish labels, accents, bounds, and touch ergonomics.`,
-        {
+      const prompt = `Perform final post-Lisp & Handlers UX tidy-up on "${appName}". Polish labels, accents, bounds, and touch ergonomics.`;
+      const wrapped = await invokeLlmWithInterposer({
+        capability: 'ux_post_tidy',
+        prompt,
+        appName,
+        chip: config.chip,
+        profile: config.profile,
+        context: {
           appName,
           chip: config.chip,
           profile: config.profile,
           widgets: baseline.widgets,
           handlersSummary,
           uxPlanJson: uxPlan ? formatUxPlanSummary(uxPlan) : undefined,
-        }
-      );
-      const merged = applyLlmUxPostTidy(resp.data, baseline, config, handlers, resp.model);
-      onChangeWidgets(merged.widgets);
-      setUxTidyReport(merged);
+        },
+        execute: async ({ ticket, member, signal, onStreamEvent }) => {
+          if (!ticket.llmPresent) return baseline;
+          const resp = await requestMc5dAiStream(
+            'ux_post_tidy',
+            ticket.effectivePrompt,
+            {
+              appName,
+              chip: config.chip,
+              profile: config.profile,
+              widgets: baseline.widgets,
+              handlersSummary,
+              uxPlanJson: uxPlan ? formatUxPlanSummary(uxPlan) : undefined,
+              stepNotes: member.notes,
+            },
+            {
+              signal,
+              modelOverride: member.effectiveModel,
+              enableThinking: member.enableThinking,
+              enableWebSearch: member.enableWebSearch,
+              memberDatasetBlock: member.datasetPrompt,
+              onEvent: onStreamEvent,
+            }
+          );
+          return applyLlmUxPostTidy(resp.data, baseline, config, handlers, resp.model);
+        },
+      });
+      if (!wrapped.cancelled && wrapped.value) {
+        onChangeWidgets(wrapped.value.widgets);
+        setUxTidyReport(wrapped.value);
+      }
     } catch {
-      // Keep deterministic tidy result when Ollama is offline
       setUxTidyReport(baseline);
     } finally {
       setUxBusy(null);

@@ -47,6 +47,10 @@ import {
 import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
 import type { PipelineDebugLogEntry } from '../engine/pipeline_debug_log';
 import type { SpecialistHandoff } from '../engine/specialist_bus';
+import {
+  type QuorumDecision,
+  type QuorumInterposerState,
+} from '../engine/llm_interposer';
 import { PipelineProgressModal } from './PipelineProgressModal';
 import {
   upsertStepTuningRecord,
@@ -764,6 +768,10 @@ export function SelfLandingView({
   );
   const [genModelLabel, setGenModelLabel] = useState('local-ollama');
   const [genResult, setGenResult] = useState<RecursivePipelineResult | null>(null);
+  const [genQuorumState, setGenQuorumState] = useState<QuorumInterposerState | null>(null);
+  const [genAwaitingDecision, setGenAwaitingDecision] = useState(false);
+  const [genAttachedTeamLabel, setGenAttachedTeamLabel] = useState<string | null>(null);
+  const genQuorumResolverRef = useRef<((d: QuorumDecision) => void) | null>(null);
   const genAbortRef = useRef<AbortController | null>(null);
   const anyDrawerOpen = showHwaDrawer || showQtDrawer;
 
@@ -1190,6 +1198,9 @@ export function SelfLandingView({
                   setGenResult(null);
                   setGenSteps(steps);
                   setGenRoster(roster);
+                  setGenQuorumState(null);
+                  setGenAwaitingDecision(false);
+                  setGenAttachedTeamLabel(teamLabel);
                   setGenModelLabel(ollamaCfg.model || 'local-ollama');
                   setGenStartedAt(Date.now());
                   setGenModalOpen(true);
@@ -1253,6 +1264,20 @@ export function SelfLandingView({
                       },
                       onStepTuning: (rec) => {
                         setGenStepTuningRecords((prev) => upsertStepTuningRecord(prev, rec));
+                      },
+                      onQuorumState: (qs) => {
+                        setGenQuorumState(qs);
+                      },
+                      waitForQuorumDecision: (qs) => {
+                        setGenQuorumState(qs);
+                        setGenAwaitingDecision(true);
+                        return new Promise<QuorumDecision>((resolve) => {
+                          genQuorumResolverRef.current = (decision) => {
+                            genQuorumResolverRef.current = null;
+                            setGenAwaitingDecision(false);
+                            resolve(decision);
+                          };
+                        });
                       },
                     });
                     setGenVisualReport(result.visualReport ?? null);
@@ -1721,9 +1746,16 @@ export function SelfLandingView({
         debugLogEnabled={genDebugLogEnabled}
         debugLogEntries={genDebugLogEntries}
         stepTuningRecords={genStepTuningRecords}
+        quorumState={genQuorumState}
+        attachedTeamLabel={genAttachedTeamLabel ?? undefined}
+        awaitingDecision={genAwaitingDecision}
+        onQuorumDecision={(d) => genQuorumResolverRef.current?.(d)}
         startedAtMs={genStartedAt}
         error={genErr}
-        onStop={() => genAbortRef.current?.abort()}
+        onStop={() => {
+          genQuorumResolverRef.current?.('cancel');
+          genAbortRef.current?.abort();
+        }}
         onClose={() => setGenModalOpen(false)}
         onOpenResult={
           genResult

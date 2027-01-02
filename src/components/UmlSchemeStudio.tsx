@@ -6,14 +6,17 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  Clock,
   Code2,
   Copy,
   Cpu,
+  Film,
   GitBranch,
   Layers,
   LayoutGrid,
   Link2,
   Loader2,
+  Play,
   Plus,
   ShieldAlert,
   ShieldCheck,
@@ -22,7 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import type { Esp32BoardConfig } from '../engine/esp32s3';
-import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import { requestMc5dAiStream } from '../engine/mc5d_ai_client';
+import { invokeLlmWithInterposer } from '../engine/llm_interposer';
 import type { PipelineDebugLogEntry } from '../engine/pipeline_debug_log';
 import type { SpecialistHandoff } from '../engine/specialist_bus';
 import { normalizeAiAppBundle } from '../engine/mc5d_block_modal';
@@ -77,11 +81,21 @@ import {
 import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
 import type { SpecQueryRewriteResult } from '../engine/spec_query_rewrite';
 import { CodeHighlight, type CodeLang } from './CodeHighlight';
+import {
+  type QuorumDecision,
+  type QuorumInterposerState,
+} from '../engine/llm_interposer';
 import { PipelineProgressModal } from './PipelineProgressModal';
 import {
   upsertStepTuningRecord,
   type StepTuningRecord,
 } from '../engine/step_tuning_log';
+import {
+  exportStoryJson,
+  getStoryTotalDurationMs,
+  removeVisualStoryFromUmlModel,
+  type Studio5dStory,
+} from '../engine/studio5d_story';
 import { SpecDocumentPanel } from './SpecDocumentPanel';
 
 interface UmlSchemeStudioProps {
@@ -95,6 +109,7 @@ interface UmlSchemeStudioProps {
     targetView: 'studio' | 'epoc' | 'wysiwyg',
     spec?: SpecificationDocument
   ) => void;
+  onPresentVisualStory?: (story: Studio5dStory) => void;
   onBackToStudio?: () => void;
 }
 
@@ -144,6 +159,7 @@ export function UmlSchemeStudio({
   specDoc,
   onChangeSpecDoc,
   onMaterializeToStudio,
+  onPresentVisualStory,
   onBackToStudio,
 }: UmlSchemeStudioProps) {
   const [selectedClassId, setSelectedClassId] = useState<string | null>(
@@ -190,6 +206,10 @@ export function UmlSchemeStudio({
   );
   const [pipeModel, setPipeModel] = useState('local-ollama');
   const [pipeErr, setPipeErr] = useState<string | null>(null);
+  const [pipeQuorumState, setPipeQuorumState] = useState<QuorumInterposerState | null>(null);
+  const [pipeAwaitingDecision, setPipeAwaitingDecision] = useState(false);
+  const [pipeAttachedTeamLabel, setPipeAttachedTeamLabel] = useState<string | null>(null);
+  const pipeQuorumResolverRef = useRef<((d: QuorumDecision) => void) | null>(null);
   const pipeAbortRef = useRef<AbortController | null>(null);
   const [showSpecPanel, setShowSpecPanel] = useState(false);
   const [localSpec, setLocalSpec] = useState<SpecificationDocument | null>(null);
@@ -487,6 +507,9 @@ export function UmlSchemeStudio({
     setPipeStepTuningRecords([]);
     setPipeSteps(steps);
     setPipeRoster(roster);
+    setPipeQuorumState(null);
+    setPipeAwaitingDecision(false);
+    setPipeAttachedTeamLabel(teamLabel);
     setPipeModel(ollamaCfg.model || 'local-ollama');
     setPipeStartedAt(Date.now());
     setPipeModalOpen(true);
@@ -546,6 +569,20 @@ export function UmlSchemeStudio({
         },
         onStepTuning: (rec) => {
           setPipeStepTuningRecords((prev) => upsertStepTuningRecord(prev, rec));
+        },
+        onQuorumState: (qs) => {
+          setPipeQuorumState(qs);
+        },
+        waitForQuorumDecision: (qs) => {
+          setPipeQuorumState(qs);
+          setPipeAwaitingDecision(true);
+          return new Promise<QuorumDecision>((resolve) => {
+            pipeQuorumResolverRef.current = (decision) => {
+              pipeQuorumResolverRef.current = null;
+              setPipeAwaitingDecision(false);
+              resolve(decision);
+            };
+          });
         },
       });
       setPipeVisual(result.visualReport ?? null);
@@ -682,27 +719,91 @@ export function UmlSchemeStudio({
     setIsMaterializing(true);
     try {
       const prompt = buildUserStoryLlmPrompt(model, userStories, aggregatedStories);
-      const resp = await requestMc5dAiAssist('idea', prompt, {
+      const wrapped = await invokeLlmWithInterposer({
+        capability: 'idea',
+        title: `UML Story Enrichment · ${model.name}`,
+        prompt,
         appName: model.name,
         chip: config.chip,
         profile: config.profile,
-        specDigest: liveSpec.markdown.slice(0, 1200),
-        currentLisp: base.lispCode,
+        context: {
+          appName: model.name,
+          chip: config.chip,
+          profile: config.profile,
+          specDigest: liveSpec.markdown.slice(0, 1200),
+          currentLisp: base.lispCode,
+        },
+        execute: async ({ ticket, member, signal, onStreamEvent }) => {
+          if (!ticket.llmPresent) {
+            return {
+              bundle: synthesizeFallbackFromStories(model, base, aggregatedStories, config),
+              source: 'fallback' as const,
+              model: 'offline-deterministic',
+            };
+          }
+          const resp = await requestMc5dAiStream(
+            'idea',
+            ticket.effectivePrompt,
+            {
+              appName: model.name,
+              chip: config.chip,
+              profile: config.profile,
+              specDigest: liveSpec.markdown.slice(0, 1200),
+              currentLisp: base.lispCode,
+              stepNotes: member.notes,
+            },
+            {
+              signal,
+              modelOverride: member.effectiveModel,
+              enableThinking: member.enableThinking,
+              enableWebSearch: member.enableWebSearch,
+              memberDatasetBlock: member.datasetPrompt,
+              onEvent: onStreamEvent,
+            }
+          );
+          const normalized = normalizeAiAppBundle(resp.data, config.profile);
+          return {
+            bundle: applyEnrichedBundleToMaterialized(
+              base,
+              normalized,
+              aggregatedStories,
+              'llm',
+              resp.model
+            ),
+            source: 'llm' as const,
+            model: resp.model,
+          };
+        },
+        onSummary: (r) => `${r.bundle.widgets.length} widgets · ${r.bundle.handlers?.length ?? 0} handlers (${r.source})`,
       });
-      const normalized = normalizeAiAppBundle(resp.data, config.profile);
-      const enriched = applyEnrichedBundleToMaterialized(
-        base,
-        normalized,
-        aggregatedStories,
-        'llm',
-        resp.model
-      );
+      if (wrapped.cancelled) {
+        setMaterializedNotice({
+          tone: 'fallback',
+          text: 'Materialization cancelled at LLM quorum gate — live model untouched.',
+        });
+        return;
+      }
+      if (wrapped.error || !wrapped.value) {
+        const reason = wrapped.error || 'LLM unreachable';
+        const fallbackBundle = synthesizeFallbackFromStories(model, base, aggregatedStories, config);
+        commitSpec(liveSpec);
+        onMaterializeToStudio(fallbackBundle, targetView, liveSpec);
+        setShowSpecPanel(true);
+        setMaterializedNotice({
+          tone: 'fallback',
+          text: `Deterministic fallback used (LLM offline: ${reason.slice(0, 72)}) — materialized ${fallbackBundle.widgets.length} widgets, ${fallbackBundle.handlers?.length ?? 0} handlers, ${fallbackBundle.atoms6nf?.length ?? 0} 6NF atoms → ${viewLabel}`,
+        });
+        return;
+      }
       commitSpec(liveSpec);
-      onMaterializeToStudio(enriched, targetView, liveSpec);
+      onMaterializeToStudio(wrapped.value.bundle, targetView, liveSpec);
       setShowSpecPanel(true);
       setMaterializedNotice({
-        tone: 'ok',
-        text: `LLM-enriched via ${resp.model} using ${userStories.length} stor${userStories.length === 1 ? 'y' : 'ies'} (${aggregatedStories.datum.length} datum · ${aggregatedStories.factum.length} factum · ${aggregatedStories.qualia.length} qualia) → ${viewLabel}`,
+        tone: wrapped.value.source === 'llm' ? 'ok' : 'fallback',
+        text:
+          wrapped.value.source === 'llm'
+            ? `LLM-enriched via ${wrapped.value.model} using ${userStories.length} stor${userStories.length === 1 ? 'y' : 'ies'} (${aggregatedStories.datum.length} datum · ${aggregatedStories.factum.length} factum · ${aggregatedStories.qualia.length} qualia) → ${viewLabel}`
+            : `Deterministic synthesis (no LLM present) materialized ${wrapped.value.bundle.widgets.length} widgets → ${viewLabel}`,
       });
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'LLM unreachable';
@@ -2038,6 +2139,143 @@ export function UmlSchemeStudio({
             })}
           </div>
         )}
+
+        {/* Walked 5D Visual Stories Stored Alongside UML (Sensor & Timing Walkthroughs in ()) */}
+        <div className="mt-2 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Film className="h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400" />
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                Walked 5D Stories in () ({model.visualStories?.length ?? 0})
+              </span>
+              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                User stories walked step-by-step for sensor integration &amp; timing verification
+              </span>
+            </div>
+          </div>
+
+          {(!model.visualStories || model.visualStories.length === 0) ? (
+            <div className="rounded border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-[#0B0F17]/60 dark:text-slate-400">
+              No walked 5D stories stored on this UML model yet. In Studio 5D, use the <strong className="text-slate-700 dark:text-slate-200">Explain</strong> AI button (or Story authoring drawer) and click <strong className="text-slate-700 dark:text-slate-200">Save to UML</strong> to couple walked sensor &amp; timing stories directly to this contract.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {model.visualStories.map((vStory) => {
+                const durSec = (getStoryTotalDurationMs(vStory) / 1000).toFixed(1);
+                const sensorNotesCount = vStory.beats.filter((b) => Boolean(b.sensorNote)).length;
+                const timingNotesCount = vStory.beats.filter((b) => Boolean(b.timingNote)).length;
+                return (
+                  <div
+                    key={vStory.id}
+                    className="flex flex-col gap-1.5 rounded border border-fuchsia-200/80 bg-fuchsia-50/40 p-2.5 dark:border-fuchsia-500/30 dark:bg-fuchsia-950/15"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            {vStory.title}
+                          </span>
+                          {vStory.scopeLabel && (
+                            <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-fuchsia-300 dark:bg-slate-800">
+                              {vStory.scopeLabel}
+                            </span>
+                          )}
+                          <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                            {vStory.beats.length} steps · {durSec}s
+                            {sensorNotesCount > 0 ? ` · ${sensorNotesCount} sensor` : ''}
+                            {timingNotesCount > 0 ? ` · ${timingNotesCount} timing` : ''}
+                          </span>
+                        </div>
+                        {vStory.question && (
+                          <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                            Q: &ldquo;{vStory.question}&rdquo;
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {onPresentVisualStory && (
+                          <button
+                            type="button"
+                            onClick={() => onPresentVisualStory(vStory)}
+                            title="Open in Studio 5D and present this walked story step-by-step"
+                            className="inline-flex items-center gap-1 rounded bg-fuchsia-600 px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-fuchsia-700 dark:bg-fuchsia-500 dark:text-slate-950 dark:hover:bg-fuchsia-400"
+                          >
+                            <Play className="h-3 w-3" />
+                            <span>Present in 5D</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              void navigator.clipboard?.writeText(exportStoryJson(vStory));
+                            } catch {
+                              // ignore clipboard restrictions
+                            }
+                          }}
+                          title="Copy walked story JSON"
+                          className="rounded border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove walked story ${vStory.title}`}
+                          title="Remove walked story from UML model"
+                          onClick={() => onChangeModel(removeVisualStoryFromUmlModel(model, vStory.id))}
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Step-by-step sensor & timing walk summary */}
+                    <div className="grid gap-1 sm:grid-cols-2">
+                      {vStory.beats.slice(0, 4).map((beat, bIdx) => (
+                        <div
+                          key={beat.id}
+                          className="rounded border border-slate-200/80 bg-white/80 px-2 py-1.5 text-[10.5px] dark:border-slate-800 dark:bg-[#0B0F17]/80"
+                        >
+                          <div className="flex items-center justify-between gap-1 font-semibold text-slate-800 dark:text-slate-200">
+                            <span className="truncate">
+                              {bIdx + 1}. {beat.title}
+                            </span>
+                            <span className="shrink-0 font-mono text-[9.5px] text-slate-400">
+                              t={beat.epochT} · {(beat.durationMs / 1000).toFixed(1)}s
+                            </span>
+                          </div>
+                          {beat.caption && (
+                            <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-slate-600 dark:text-slate-400">
+                              {beat.caption}
+                            </p>
+                          )}
+                          {(beat.sensorNote || beat.timingNote) && (
+                            <div className="mt-1 flex flex-col gap-0.5 font-mono text-[9.5px]">
+                              {beat.sensorNote && (
+                                <div className="flex items-start gap-1 text-emerald-700 dark:text-emerald-300">
+                                  <Cpu className="mt-0.5 h-2.5 w-2.5 shrink-0" />
+                                  <span className="line-clamp-1">{beat.sensorNote}</span>
+                                </div>
+                              )}
+                              {beat.timingNote && (
+                                <div className="flex items-start gap-1 text-amber-700 dark:text-amber-300">
+                                  <Clock className="mt-0.5 h-2.5 w-2.5 shrink-0" />
+                                  <span className="line-clamp-1">{beat.timingNote}</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </section>
 
       <PipelineProgressModal
@@ -2060,9 +2298,16 @@ export function UmlSchemeStudio({
         debugLogEnabled={pipeDebugEnabled}
         debugLogEntries={pipeDebugEntries}
         stepTuningRecords={pipeStepTuningRecords}
+        quorumState={pipeQuorumState}
+        attachedTeamLabel={pipeAttachedTeamLabel ?? undefined}
+        awaitingDecision={pipeAwaitingDecision}
+        onQuorumDecision={(d) => pipeQuorumResolverRef.current?.(d)}
         startedAtMs={pipeStartedAt}
         error={pipeErr}
-        onStop={() => pipeAbortRef.current?.abort()}
+        onStop={() => {
+          pipeQuorumResolverRef.current?.('cancel');
+          pipeAbortRef.current?.abort();
+        }}
         onClose={() => setPipeModalOpen(false)}
       />
     </div>

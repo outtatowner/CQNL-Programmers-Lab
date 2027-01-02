@@ -129,6 +129,7 @@ export function SecondaryPanelsMenu({
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
+        title="More — Visualizers, AI Helpers, Libraries & Hardware Debug Panels"
         onClick={() => setOpen((v) => !v)}
         className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-1.5 py-1 font-mono text-[10.5px] font-semibold transition-colors ${
           activeSecLabel
@@ -207,6 +208,7 @@ export function SecondaryPanelsMenu({
                           key={item.id}
                           type="button"
                           role="menuitem"
+                          title={`${item.label} — ${item.desc}`}
                           onClick={() => {
                             onSelect(item.id);
                             setOpen(false);

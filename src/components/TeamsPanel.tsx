@@ -21,10 +21,16 @@ import {
   Plus,
   RotateCcw,
   Save,
+  ShieldCheck,
   Trash2,
   Users,
   Workflow,
 } from 'lucide-react';
+import type { CqnlAiMode } from '../engine/cqnl_llm_spec';
+import {
+  CAPABILITY_META,
+  LLM_CAPABILITY_ORDER,
+} from '../engine/llm_interposer';
 import {
   ACTION_TEAM_BUTTONS,
   DEFAULT_ACTION_TEAM_MAP,
@@ -48,6 +54,7 @@ import {
   type OllamaStudioConfig,
   type PipelineStepSlot,
   type PipelineTeamSelection,
+  type QuorumPolicy,
   type StageRecursionConfig,
   type StudioTeam,
   type StudioTeamId,
@@ -121,6 +128,14 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
   const [activePipelineTeam, setActivePipelineTeam] = useState<PipelineTeamSelection>(() =>
     normalizePipelineTeamSelection(loadOllamaConfig().activePipelineTeam)
   );
+  const [capabilityTeamMap, setCapabilityTeamMap] = useState<
+    Partial<Record<CqnlAiMode, StudioTeamId>>
+  >(() => loadOllamaConfig().capabilityTeamMap ?? {});
+  const [quorumPolicy, setQuorumPolicy] = useState<QuorumPolicy>(() =>
+    loadOllamaConfig().quorumPolicy === 'strict_confirm'
+      ? 'strict_confirm'
+      : 'auto_when_llm_present'
+  );
   const [selectedTeamId, setSelectedTeamId] = useState<StudioTeamId>('research');
   const [installedModels, setInstalledModels] = useState<string[]>([]);
   const [dragStepIdx, setDragStepIdx] = useState<number | null>(null);
@@ -153,7 +168,9 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
     nextTeams: StudioTeam[],
     nextActionMap: ActionTeamMap,
     nextPipelineTeam: PipelineTeamSelection,
-    message?: string
+    message?: string,
+    nextCapabilityMap: Partial<Record<CqnlAiMode, StudioTeamId>> = capabilityTeamMap,
+    nextQuorumPolicy: QuorumPolicy = quorumPolicy
   ) => {
     const latest = loadOllamaConfig();
     const resolvedSteps = resolveTeamPipelineSteps(nextTeams, nextPipelineTeam);
@@ -162,6 +179,8 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
       teams: nextTeams,
       actionTeamMap: nextActionMap,
       activePipelineTeam: nextPipelineTeam,
+      capabilityTeamMap: nextCapabilityMap,
+      quorumPolicy: nextQuorumPolicy,
       pipelineSteps: resolvedSteps,
     };
     saveOllamaConfig(nextCfg);
@@ -299,6 +318,36 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
     persistState(teams, nextMap, activePipelineTeam, `Attached ${key.toUpperCase()} to ${teams.find((t) => t.id === teamId)?.name ?? teamId}.`);
   };
 
+  const handleCapabilityMapChange = (cap: CqnlAiMode, teamId: StudioTeamId) => {
+    const nextCapMap: Partial<Record<CqnlAiMode, StudioTeamId>> = {
+      ...capabilityTeamMap,
+      [cap]: teamId,
+    };
+    setCapabilityTeamMap(nextCapMap);
+    persistState(
+      teams,
+      actionTeamMap,
+      activePipelineTeam,
+      `Attached ${CAPABILITY_META[cap].shortLabel} to ${teams.find((t) => t.id === teamId)?.name ?? teamId}.`,
+      nextCapMap,
+      quorumPolicy
+    );
+  };
+
+  const handleQuorumPolicyChange = (nextPolicy: QuorumPolicy) => {
+    setQuorumPolicy(nextPolicy);
+    persistState(
+      teams,
+      actionTeamMap,
+      activePipelineTeam,
+      nextPolicy === 'strict_confirm'
+        ? 'Quorum policy set to Strict Human Confirm for every LLM step.'
+        : 'Quorum policy set to Auto when LLM is present (pauses on risk/hold).',
+      capabilityTeamMap,
+      nextPolicy
+    );
+  };
+
   const handlePipelineTeamChange = (next: PipelineTeamSelection) => {
     setActivePipelineTeam(next);
     persistState(
@@ -312,7 +361,12 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
   };
 
   const handleSave = () => {
-    persistState(teams, actionTeamMap, activePipelineTeam, 'Saved all 3 teams & button attachments.');
+    persistState(
+      teams,
+      actionTeamMap,
+      activePipelineTeam,
+      'Saved all 3 teams, quorum policy & capability attachments.'
+    );
   };
 
   const handleRestoreDefaults = () => {
@@ -320,8 +374,17 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
     const defaultMap = { ...DEFAULT_ACTION_TEAM_MAP };
     setTeams(defaults);
     setActionTeamMap(defaultMap);
+    setCapabilityTeamMap({});
+    setQuorumPolicy('auto_when_llm_present');
     setActivePipelineTeam('all');
-    persistState(defaults, defaultMap, 'all', 'Restored Research, UX, and Development / Testing defaults.');
+    persistState(
+      defaults,
+      defaultMap,
+      'all',
+      'Restored Research, UX, and Development / Testing defaults.',
+      {},
+      'auto_when_llm_present'
+    );
   };
 
   const activeTierModel = cfg.tierModels?.[cfg.activeTier ?? 'default'] || cfg.model;
@@ -526,6 +589,74 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
         </div>
       </div>
 
+      {/* Quorum Interposer Policy & Full Capability -> Team Attachments */}
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#0D121C]">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-2.5 dark:border-slate-800">
+          <div className="flex items-start gap-2.5">
+            <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="font-mono text-[11px] font-bold uppercase tracking-wide text-slate-900 dark:text-slate-100">
+                LLM Quorum Interposer &amp; Capability → Team Attachments ({LLM_CAPABILITY_ORDER.length} Capabilities)
+              </div>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                Every generative step checks whether a live LLM is present and attaches its matching team &amp; specialist member. Offline calls bypass cleanly.
+              </p>
+            </div>
+          </div>
+          <label className="flex shrink-0 items-center gap-2 rounded-lg border border-emerald-300/80 bg-emerald-50/70 px-2.5 py-1.5 dark:border-emerald-500/35 dark:bg-emerald-500/10">
+            <span className="font-mono text-[10px] font-bold uppercase tracking-wide text-emerald-900 dark:text-emerald-200">
+              Quorum Policy
+            </span>
+            <select
+              aria-label="LLM quorum interposer policy"
+              value={quorumPolicy}
+              onChange={(e) => handleQuorumPolicyChange(e.target.value as QuorumPolicy)}
+              className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-emerald-500/40 dark:bg-[#0D121C] dark:text-slate-100"
+            >
+              <option value="auto_when_llm_present">Auto when LLM present (pause on risk/hold)</option>
+              <option value="strict_confirm">Strict human confirm every LLM step</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {LLM_CAPABILITY_ORDER.filter((cap) => !CAPABILITY_META[cap].actionButtonKey).map((cap) => {
+            const meta = CAPABILITY_META[cap];
+            const selectedTeam = capabilityTeamMap[cap] ?? meta.defaultTeamId;
+            return (
+              <label
+                key={cap}
+                title={meta.scopeDescription}
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 dark:border-slate-800 dark:bg-[#0B0F17]"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-mono text-[10.5px] font-bold text-slate-800 dark:text-slate-100">
+                    {meta.label}
+                  </div>
+                  <div className="truncate font-mono text-[9.5px] text-slate-500 dark:text-slate-400">
+                    {cap} · {meta.roleTitle}
+                  </div>
+                </div>
+                <select
+                  aria-label={`Team attached to capability ${meta.label}`}
+                  value={selectedTeam}
+                  onChange={(e) => handleCapabilityMapChange(cap, e.target.value as StudioTeamId)}
+                  className="shrink-0 rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-[10px] font-semibold text-slate-800 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-100"
+                >
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.shortName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Selected Team Member Steps Builder */}
       <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#0D121C]">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -710,8 +841,8 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
                   </div>
                 </div>
 
-                {/* Row 2: Notes for this member step */}
-                <div className="mt-1.5 flex items-center gap-2 pl-6">
+                {/* Row 2: Notes + Capability & Pipeline/On-Demand controls */}
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 pl-6">
                   <span className="shrink-0 font-mono text-[9.5px] font-semibold uppercase tracking-wide text-slate-400">
                     Notes
                   </span>
@@ -722,8 +853,51 @@ export function TeamsPanel({ onBackToStudio, onOpenOllama, onSaved }: TeamsPanel
                     onChange={(e) => patchStepAt(idx, { notes: e.target.value })}
                     placeholder="Instructions injected into this member's LLM prompt & tuning log..."
                     aria-label={`Notes for ${activeTeam.name} step ${idx + 1}`}
-                    className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-700 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-200"
+                    className="min-w-[180px] flex-1 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-700 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-200"
                   />
+                  <select
+                    aria-label={`Capability binding for ${activeTeam.name} step ${idx + 1}`}
+                    value={slot.capability ?? ''}
+                    onChange={(e) =>
+                      patchStepAt(idx, {
+                        capability: e.target.value ? (e.target.value as CqnlAiMode) : undefined,
+                      })
+                    }
+                    title="Optional explicit LLM capability this specialist handles"
+                    className={`shrink-0 rounded border px-1.5 py-1 font-mono text-[9.5px] font-semibold focus:border-violet-500 focus:outline-none ${
+                      slot.capability
+                        ? 'border-violet-400/70 bg-violet-500/10 text-violet-800 dark:border-violet-500/40 dark:text-violet-200'
+                        : 'border-slate-200 bg-white text-slate-500 dark:border-slate-700 dark:bg-[#0D121C] dark:text-slate-400'
+                    }`}
+                  >
+                    <option value="">Cap: by stage</option>
+                    {LLM_CAPABILITY_ORDER.map((cap) => (
+                      <option key={cap} value={cap}>
+                        Cap: {CAPABILITY_META[cap].shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    aria-pressed={slot.pipelineAutoRun === false}
+                    onClick={() =>
+                      patchStepAt(idx, {
+                        pipelineAutoRun: slot.pipelineAutoRun === false ? true : false,
+                      })
+                    }
+                    title={
+                      slot.pipelineAutoRun === false
+                        ? 'On-Demand: invoked when its capability runs, skipped in default pipeline sweep.'
+                        : 'Pipeline: runs automatically in full pipeline sweeps.'
+                    }
+                    className={`shrink-0 rounded border px-1.5 py-1 font-mono text-[9.5px] font-semibold transition-colors ${
+                      slot.pipelineAutoRun === false
+                        ? 'border-amber-400/70 bg-amber-500/15 text-amber-800 dark:border-amber-500/40 dark:text-amber-200'
+                        : 'border-emerald-400/60 bg-emerald-500/10 text-emerald-800 dark:border-emerald-500/35 dark:text-emerald-200'
+                    }`}
+                  >
+                    {slot.pipelineAutoRun === false ? 'On-Demand' : 'Pipeline'}
+                  </button>
                 </div>
 
                 {/* Row 3: Per-Member Domain Dataset Packs + Thinking & Web Search Controls */}

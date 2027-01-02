@@ -13,7 +13,7 @@ import {
   Users,
   Workflow,
 } from 'lucide-react';
-import type { SecondaryIdeTabId } from '../engine/scope_crosswire';
+import { SCOPE_PANEL_BY_ID, type SecondaryIdeTabId } from '../engine/scope_crosswire';
 import { SecondaryPanelsMenu } from './SecondaryPanelsMenu';
 
 export type PrimaryStudioTabId =
@@ -225,12 +225,15 @@ export function StudioScopeNavBar({
           {BUILD_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
+            const spec = SCOPE_PANEL_BY_ID[tab.id as keyof typeof SCOPE_PANEL_BY_ID];
+            const tip = spec ? `${spec.fullTitle} — ${spec.roleHint}` : tab.label;
             return (
               <button
                 key={tab.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                title={tip}
                 onClick={() => onSelectPrimary(tab.id)}
                 className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 font-mono text-[10.5px] font-semibold transition-colors ${
                   active

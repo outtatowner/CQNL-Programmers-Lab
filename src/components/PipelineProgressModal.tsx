@@ -55,6 +55,7 @@ import {
 } from '../engine/step_tuning_log';
 import type { SpecialistHandoff } from '../engine/specialist_bus';
 import type { SpecQueryRewriteResult } from '../engine/spec_query_rewrite';
+import type { QuorumDecision, QuorumInterposerState } from '../engine/llm_interposer';
 
 export interface ThinkingBufferEntry {
   id: number;
@@ -92,6 +93,11 @@ export interface PipelineProgressModalProps {
   onClose: () => void;
   onOpenResult?: () => void;
   openResultLabel?: string;
+  /** Optional Quorum Interposer gate status & interactive human sign-off controls. */
+  quorumState?: QuorumInterposerState | null;
+  attachedTeamLabel?: string;
+  awaitingDecision?: boolean;
+  onQuorumDecision?: (decision: QuorumDecision) => void;
 }
 
 const ORDERED_STAGES: ReadonlyArray<{ id: PipelineStageId; title: string }> = [
@@ -155,6 +161,10 @@ export function PipelineProgressModal({
   onClose,
   onOpenResult,
   openResultLabel = 'Open in Studio 5D',
+  quorumState,
+  attachedTeamLabel,
+  awaitingDecision = false,
+  onQuorumDecision,
 }: PipelineProgressModalProps) {
   const [tab, setTab] = useState<'thinking' | 'tokens' | 'tuning' | 'visual' | 'handoffs' | 'debug'>('thinking');
   const [selectedTuningSlotId, setSelectedTuningSlotId] = useState<string | null>(null);
@@ -563,6 +573,102 @@ export function PipelineProgressModal({
             className="h-1.5 w-full overflow-hidden rounded-full [&::-moz-progress-bar]:bg-sky-400 [&::-webkit-progress-bar]:bg-slate-800 [&::-webkit-progress-value]:bg-sky-400"
           />
         </div>
+
+        {/* Quorum Interposer Gate Banner */}
+        {quorumState && (
+          <div
+            role="status"
+            aria-label="Quorum interposer gate"
+            className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 font-mono text-[10.5px] ${
+              quorumState.status === 'awaiting_human'
+                ? 'border-amber-500/40 bg-amber-950/35 text-amber-100'
+                : quorumState.status === 'quorum_reached' || quorumState.status === 'human_override'
+                  ? 'border-emerald-500/35 bg-emerald-950/25 text-emerald-100'
+                  : quorumState.status === 'cancelled' || quorumState.status === 'denied'
+                    ? 'border-rose-500/35 bg-rose-950/25 text-rose-100'
+                    : 'border-slate-800 bg-[#0D1320] text-slate-200'
+            }`}
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-violet-200">
+                  {attachedTeamLabel || `${quorumState.teamShortName} · ${quorumState.memberLabel}`}
+                </span>
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9.5px] text-slate-300">
+                  Interposer: {quorumState.interposerTeamName} · {quorumState.interposerMemberLabel}
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                    quorumState.humanApproved
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-amber-500/20 text-amber-300'
+                  }`}
+                >
+                  Human: {quorumState.humanApproved ? 'YES' : 'WAIT'}
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                    !quorumState.llmPresent
+                      ? 'bg-slate-700/80 text-slate-300'
+                      : quorumState.aiApproved
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : quorumState.status === 'voting'
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                  }`}
+                >
+                  AI: {!quorumState.llmPresent ? 'OFFLINE' : quorumState.aiApproved ? `YES${quorumState.confidence !== undefined ? ` (${quorumState.confidence}%)` : ''}` : quorumState.status === 'voting' ? 'VOTING…' : 'HOLD'}
+                </span>
+              </div>
+              <div className="text-[10.5px] leading-snug text-slate-200">
+                {quorumState.rationale}
+              </div>
+              {quorumState.risks.length > 0 && (
+                <div className="flex flex-wrap gap-1 text-[9.5px] text-amber-300">
+                  {quorumState.risks.map((risk, i) => (
+                    <span key={i} className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5">
+                      Risk: {risk}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {quorumState.constraints.length > 0 && (
+                <div className="flex flex-wrap gap-1 text-[9.5px] text-sky-300">
+                  {quorumState.constraints.slice(0, 4).map((c, i) => (
+                    <span key={i} className="rounded border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5">
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            {awaitingDecision && onQuorumDecision && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onQuorumDecision('approve')}
+                  className="rounded-md bg-emerald-500 px-2.5 py-1 font-mono text-[10.5px] font-bold text-slate-950 hover:bg-emerald-400"
+                >
+                  Approve &amp; Proceed
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onQuorumDecision('retry')}
+                  className="rounded-md border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                >
+                  Retry Quorum
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onQuorumDecision('cancel')}
+                  className="rounded-md border border-rose-500/50 bg-rose-500/15 px-2.5 py-1 font-mono text-[10.5px] font-semibold text-rose-200 hover:bg-rose-500/25"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Body */}
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[290px_minmax(0,1fr)]">

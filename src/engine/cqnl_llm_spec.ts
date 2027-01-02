@@ -29,7 +29,9 @@ export type CqnlAiMode =
   | 'visual_verify'
   | 'multimedia_architect'
   | 'edge_compute_architect'
-  | 'spec_review';
+  | 'spec_review'
+  | 'quorum_interposer'
+  | 'explain';
 
 export type CqnlSpecMode = 'selected' | 'stage_specific' | 'none';
 
@@ -91,6 +93,8 @@ export const CQNL_AI_MODE_ORDER: ReadonlyArray<CqnlAiMode> = [
   'multimedia_architect',
   'edge_compute_architect',
   'spec_review',
+  'quorum_interposer',
+  'explain',
 ];
 
 export const CQNL_STAGE_META: Record<CqnlAiMode, { label: string; summary: string }> = {
@@ -153,6 +157,14 @@ export const CQNL_STAGE_META: Record<CqnlAiMode, { label: string; summary: strin
   spec_review: {
     label: 'Spec Review & CQNL Rewrite',
     summary: 'Review existing Specification Document and rewrite human query into a specialist CQNL query',
+  },
+  quorum_interposer: {
+    label: 'Quorum Interposer Gate',
+    summary: 'Verify Human-AI generation quorum, invariants, pin safety, and refined capability prompt before executing any LLM step',
+  },
+  explain: {
+    label: 'Explain in 5D Story',
+    summary: 'Synthesize a step-by-step 3D walked visual story with sensor, timing, and code commentary',
   },
 };
 
@@ -273,6 +285,8 @@ export const CQNL_STAGE_SECTIONS: Record<CqnlAiMode, ReadonlyArray<CqnlSpecSecti
   multimedia_architect: ['CORE', 'QT_UI', 'HW_PINS', 'DUAL_FB', 'COMPONENTS_KB'],
   edge_compute_architect: ['CORE', 'VM_LISP', 'HW_PINS', 'QUORUM', 'DATA_6NF'],
   spec_review: ['CORE', 'UML_R5RS', 'QT_UI', 'VM_LISP', 'DATA_6NF', 'QUORUM', 'COMPONENTS_KB'],
+  quorum_interposer: ['CORE', 'QUORUM', 'UML_R5RS', 'HW_PINS', 'DATA_6NF'],
+  explain: ['CORE', 'UML_R5RS', 'QT_UI', 'VM_LISP', 'HW_PINS', 'DATA_6NF', 'REACT_FSM'],
 };
 
 export interface CqnlStageSpecBundle {

@@ -30,6 +30,7 @@ import {
   LayoutTemplate,
   Loader2,
   Maximize2,
+  MessageSquareText,
   Monitor,
   Moon,
   MousePointer2,
@@ -113,8 +114,24 @@ import {
   runSingleAiActionWithModal,
   type SpecQueryRewriteResult,
 } from '../engine/spec_query_rewrite';
+import { requestMc5dAiStream } from '../engine/mc5d_ai_client';
+import {
+  invokeLlmWithInterposer,
+  resolveTeamMemberForCapability,
+  type QuorumDecision,
+  type QuorumInterposerState,
+} from '../engine/llm_interposer';
 import type { VisualVerificationResult } from '../engine/visual_fb_verifier';
 import { PipelineProgressModal } from './PipelineProgressModal';
+import {
+  PlanetConstitutionCard,
+  PlanetConstitutionModal,
+} from './PlanetConstitutionPanel';
+import {
+  auditPlanetConstitution,
+  loadPlanetConstitution,
+  type PlanetConstitution,
+} from '../engine/planet_constitution';
 import {
   upsertStepTuningRecord,
   type StepTuningRecord,
@@ -192,6 +209,7 @@ import { StudentSelfBadge } from './StudentSelfBadge';
 import {
   addStoryBeat,
   autoGenerateStoryFromScene,
+  buildExplainContextDigest,
   createEmptyStory,
   deleteStoryBeat,
   duplicateStoryBeat,
@@ -199,10 +217,13 @@ import {
   importStoryJson,
   loadStudio5dStory,
   makeStoryBeatId,
+  normalizeAiExplainStory,
   reorderStoryBeat,
   sampleStoryAtElapsed,
   saveStudio5dStory,
+  synthesizeExplainStoryDeterministic,
   updateStoryBeat,
+  upsertVisualStoryOnUmlModel,
   type Studio5dStory,
   type Studio5dStoryBeat,
 } from '../engine/studio5d_story';
@@ -323,6 +344,9 @@ export interface Mc5dFlowStudioProps {
   cppIntellisenseSymbols?: string[];
   specDoc?: SpecificationDocument | null;
   umlModel?: UmlModel;
+  onChangeUmlModel?: (next: UmlModel) => void;
+  pendingStoryToPresent?: Studio5dStory | null;
+  onClearPendingStory?: () => void;
   ideaPrompt?: string;
   onChangeIdeaPrompt?: (next: string) => void;
   onOpenSpecPanel?: () => void;
@@ -396,6 +420,9 @@ export function Mc5dFlowStudio({
   cppIntellisenseSymbols,
   specDoc,
   umlModel,
+  onChangeUmlModel,
+  pendingStoryToPresent,
+  onClearPendingStory,
   ideaPrompt: controlledIdeaPrompt,
   onChangeIdeaPrompt,
   onOpenSpecPanel,
@@ -486,7 +513,7 @@ export function Mc5dFlowStudio({
     // Sync only when parent prop changes (e.g. crash recovery or project load)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlledIdeaPrompt]);
-  const [aiBusy, setAiBusy] = useState<'idea' | 'handler' | 'lisp_loop' | '6nf' | 'pipeline' | null>(null);
+  const [aiBusy, setAiBusy] = useState<'idea' | 'handler' | 'lisp_loop' | '6nf' | 'pipeline' | 'explain' | null>(null);
   const [aiNotice, setAiNotice] = useState<{ ok: boolean; label: string } | null>(null);
   const [pipelineStages, setPipelineStages] = useState<PipelineStageStatus[]>([]);
   const [pipelineModalOpen, setPipelineModalOpen] = useState(false);
@@ -516,7 +543,27 @@ export function Mc5dFlowStudio({
   );
   const [pipelineModelLabel, setPipelineModelLabel] = useState('local-ollama');
   const [pipelineError, setPipelineError] = useState<string | null>(null);
+  const [pipelineQuorumState, setPipelineQuorumState] = useState<QuorumInterposerState | null>(null);
+  const [pipelineAwaitingDecision, setPipelineAwaitingDecision] = useState(false);
+  const [pipelineAttachedTeamLabel, setPipelineAttachedTeamLabel] = useState<string | undefined>(undefined);
+  const quorumDecisionResolverRef = useRef<((d: QuorumDecision) => void) | null>(null);
   const pipelineAbortRef = useRef<AbortController | null>(null);
+  const [constitutionModalOpen, setConstitutionModalOpen] = useState(false);
+  const [planetConstitution, setPlanetConstitution] = useState<PlanetConstitution>(() =>
+    loadPlanetConstitution(epocPlanet?.name || appName || 'ebbe_planet')
+  );
+
+  const requestQuorumDecisionFromModal = useCallback((state: QuorumInterposerState): Promise<QuorumDecision> => {
+    setPipelineQuorumState(state);
+    setPipelineAwaitingDecision(true);
+    return new Promise((resolve) => {
+      quorumDecisionResolverRef.current = (decision) => {
+        quorumDecisionResolverRef.current = null;
+        setPipelineAwaitingDecision(false);
+        resolve(decision);
+      };
+    });
+  }, []);
 
   const handleSelectPipelineTeam = useCallback((next: PipelineTeamSelection) => {
     setPipelineTeamPick(next);
@@ -680,6 +727,21 @@ export function Mc5dFlowStudio({
   const tautReport = useMemo(
     () => evaluateTautologicalResolution(displayWorld),
     [displayWorld]
+  );
+  const constitutionAudit = useMemo(
+    () =>
+      auditPlanetConstitution(planetConstitution, {
+        world: displayWorld,
+        config,
+        epocPlanet,
+        teams: studioTeams,
+        widgets,
+        handlers,
+        disk6nf,
+        lispCode,
+        asmCode,
+      }),
+    [planetConstitution, displayWorld, config, epocPlanet, studioTeams, widgets, handlers, disk6nf, lispCode, asmCode]
   );
 
   const selectedBlockKey = selectedBlock
@@ -859,6 +921,49 @@ export function Mc5dFlowStudio({
     setStory((prev) => addStoryBeat(prev, beat));
     setStoryOpen(true);
   }, [story, selectedBlockKey, selectedTubeId, activeT]);
+
+  const handleLoadAndPresentStory = useCallback(
+    (nextStory: Studio5dStory, autoPresent = true) => {
+      setStory(nextStory);
+      setStoryElapsedMs(0);
+      lastStoryBeatRef.current = 0;
+      const firstBeat = nextStory.beats[0];
+      if (firstBeat) {
+        setActiveT(firstBeat.epochT);
+        setCameraCommand({
+          pos: firstBeat.cameraPos,
+          target: firstBeat.cameraTarget,
+          token: camTokenRef.current++,
+        });
+      }
+      if (autoPresent && nextStory.beats.length > 0) {
+        setStoryOpen(false);
+        setStoryPresentMode(true);
+        setStoryPlaying(true);
+      } else {
+        setStoryPresentMode(false);
+        setStoryOpen(true);
+        setStoryPlaying(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!pendingStoryToPresent) return;
+    handleLoadAndPresentStory(pendingStoryToPresent, true);
+    onClearPendingStory?.();
+  }, [pendingStoryToPresent, handleLoadAndPresentStory, onClearPendingStory]);
+
+  const handleSaveStoryToUml = useCallback(
+    (targetStory: Studio5dStory) => {
+      if (!umlModel || !onChangeUmlModel) return;
+      const nextUml = upsertVisualStoryOnUmlModel(umlModel, targetStory);
+      onChangeUmlModel(nextUml);
+      setAiNotice({ ok: true, label: `Saved story to UML (${nextUml.visualStories?.length ?? 1})` });
+    },
+    [umlModel, onChangeUmlModel]
+  );
 
   const handleJumpToStoryBeat = useCallback(
     (idx: number) => {
@@ -1321,13 +1426,22 @@ export function Mc5dFlowStudio({
       setPipelineTokenLog('');
       setPipelineVisualReport(null);
       setPipelineSpecReview(null);
+      const resolvedMember = resolveTeamMemberForCapability(mode, {
+        teams: latestTeams,
+        actionTeamMap: latestActionMap,
+        capabilityTeamMap: ollamaCfg.capabilityTeamMap,
+        fallbackModel: ollamaCfg.model,
+      });
       setPipelineModalTitle(`${SPECIALIST_TARGET_META[mode].stageTitle} · ${attachedTeam.shortName}`);
       setPipelineExactStages(true);
       setPipelineHandoffs([]);
+      setPipelineQuorumState(null);
+      setPipelineAwaitingDecision(false);
+      setPipelineAttachedTeamLabel(`${resolvedMember.team.name} · ${resolvedMember.memberLabel}`);
       setPipelineDebugLogEnabled(ollamaCfg.enableDebugLog === true);
       setPipelineDebugLogEntries([]);
       setPipelineStepTuningRecords([]);
-      setPipelineModelLabel(ollamaCfg.model || 'local-ollama');
+      setPipelineModelLabel(resolvedMember.effectiveModel || ollamaCfg.model || 'local-ollama');
       setPipelineStartedAt(Date.now());
       setPipelineModalOpen(true);
       try {
@@ -1385,6 +1499,11 @@ export function Mc5dFlowStudio({
           onStepTuning: (rec) => {
             setPipelineStepTuningRecords((prev) => upsertStepTuningRecord(prev, rec));
           },
+          onQuorumState: (qs, awaiting) => {
+            setPipelineQuorumState(qs);
+            setPipelineAwaitingDecision(awaiting);
+          },
+          waitForQuorumDecision: requestQuorumDecisionFromModal,
         });
         setPipelineSpecReview(result.rewrite);
         setPipelineVisualReport(result.visualReport ?? null);
@@ -1451,6 +1570,126 @@ export function Mc5dFlowStudio({
     ]
   );
 
+  const handleExplainWithStory = useCallback(async () => {
+    const scopeLabel = selectedBlockContext
+      ? `Block ${selectedBlockContext.label} (${selectedBlockContext.coord})`
+      : selectedTubeId
+        ? `Tube ${selectedTubeId}`
+        : `${appName || 'App'} · Epoch t=${activeT}`;
+    const question =
+      ideaInput.trim() ||
+      (selectedBlockContext
+        ? `Explain how ${selectedBlockContext.label} handles inputs, timing, and signals inside ()`
+        : selectedTubeId
+          ? `Explain the signal path, sensors, and timing along tube ${selectedTubeId}`
+          : `Walk step-by-step through ${appName || 'this app'} sensors, timing, and state inside ()`);
+
+    const scopeOpts = {
+      question,
+      scopeLabel,
+      epochT: activeT,
+      selectedBlockKey: selectedBlockKey ?? null,
+      selectedBlockName: selectedBlockContext?.label ?? null,
+      selectedTubeId: selectedTubeId ?? null,
+      widgets,
+      handlers,
+      lispSnippet: lispCode,
+      asmSnippet: asmCode,
+      umlModel: umlModel ?? null,
+    };
+
+    setAiBusy('explain');
+    setAiNotice({ ok: true, label: 'Synthesizing 5D Explain walk…' });
+    try {
+      const digest = buildExplainContextDigest(displayWorld, appName || 'CQNL App', scopeOpts);
+      const wrapped = await invokeLlmWithInterposer({
+        capability: 'explain',
+        title: `Explain in 5D · ${scopeLabel}`,
+        prompt: question,
+        appName: appName || 'CQNL App',
+        chip: config.chip,
+        profile: config.profile,
+        context: {
+          appName: appName || 'CQNL App',
+          widgets,
+          currentLisp: lispCode,
+          modelJson: JSON.stringify(digest),
+          selectedBlock: digest,
+          specDigest: specDoc ? `Spec v${specDoc.version} (${specDoc.ratificationScore}%)` : undefined,
+        },
+        execute: async ({ ticket, member, signal, onStreamEvent, appendThinking }) => {
+          if (!ticket.llmPresent) {
+            appendThinking('[explain] Offline deterministic synthesis.\n');
+            return synthesizeExplainStoryDeterministic(displayWorld, appName || 'CQNL App', scopeOpts);
+          }
+          try {
+            const resp = await requestMc5dAiStream(
+              'explain',
+              ticket.effectivePrompt,
+              {
+                appName: appName || 'CQNL App',
+                widgets,
+                currentLisp: lispCode,
+                modelJson: JSON.stringify(digest),
+                selectedBlock: digest,
+                stepNotes: member.notes,
+                specDigest: specDoc ? `Spec v${specDoc.version} (${specDoc.ratificationScore}%)` : undefined,
+              },
+              {
+                signal,
+                modelOverride: member.effectiveModel,
+                enableThinking: member.enableThinking,
+                enableWebSearch: member.enableWebSearch,
+                memberDatasetBlock: member.datasetPrompt,
+                onEvent: onStreamEvent,
+              }
+            );
+            if (resp.ok && resp.data) {
+              return normalizeAiExplainStory(
+                resp.data as Record<string, unknown>,
+                displayWorld,
+                appName || 'CQNL App',
+                scopeOpts
+              );
+            }
+          } catch (err) {
+            if (signal.aborted) throw err;
+            appendThinking(`[explain] Falling back to deterministic walk: ${err instanceof Error ? err.message : String(err)}\n`);
+          }
+          return synthesizeExplainStoryDeterministic(displayWorld, appName || 'CQNL App', scopeOpts);
+        },
+        onSummary: (story) => `${story.beats.length} walked steps with sensor & timing notes`,
+      });
+      if (wrapped.cancelled || !wrapped.value) {
+        setAiNotice({ ok: false, label: 'Explain cancelled at quorum gate' });
+        return;
+      }
+      handleLoadAndPresentStory(wrapped.value, true);
+      setAiNotice({
+        ok: true,
+        label: `Explain ready (${wrapped.value.beats.length} steps)`,
+      });
+    } finally {
+      setAiBusy(null);
+    }
+  }, [
+    activeT,
+    appName,
+    asmCode,
+    displayWorld,
+    handleLoadAndPresentStory,
+    handlers,
+    ideaInput,
+    lispCode,
+    ollamaStatus.online,
+    selectedBlockContext,
+    selectedBlockKey,
+    selectedTubeId,
+    specDoc,
+    umlModel,
+    widgets,
+  ]);
+
   const handleRunFullPipeline = useCallback(async () => {
     const prompt = ideaInput.trim() || specDoc?.ideaPrompt || appName || 'ESP32 sensor node';
     const ollamaCfg = loadOllamaConfig();
@@ -1480,6 +1719,9 @@ export function Mc5dFlowStudio({
     );
     setPipelineExactStages(false);
     setPipelineHandoffs([]);
+    setPipelineQuorumState(null);
+    setPipelineAwaitingDecision(false);
+    setPipelineAttachedTeamLabel(`${teamLabel} · Full Team`);
     setPipelineDebugLogEnabled(ollamaCfg.enableDebugLog === true);
     setPipelineDebugLogEntries([]);
     setPipelineStepTuningRecords([]);
@@ -1550,6 +1792,11 @@ export function Mc5dFlowStudio({
         onStepTuning: (rec) => {
           setPipelineStepTuningRecords((prev) => upsertStepTuningRecord(prev, rec));
         },
+        onQuorumState: (qs, awaiting) => {
+          setPipelineQuorumState(qs);
+          setPipelineAwaitingDecision(awaiting);
+        },
+        waitForQuorumDecision: requestQuorumDecisionFromModal,
       });
       setPipelineVisualReport(result.visualReport ?? null);
       setPipelineSpecReview(result.specReview ?? null);
@@ -1835,6 +2082,10 @@ export function Mc5dFlowStudio({
             <HeaderFileMenu
               onNewProject={handleResetClean}
               onOpenExamples={() => onNavigateSuite('examples')}
+              onOpenProjectsModal={onOpenProjectsModal}
+              onOpenSerialModal={onOpenSerialModal}
+              onOpenOllamaModal={() => setOllamaModalOpen(true)}
+              onOpenFlashPanel={() => onOpenIdeTab('package')}
               onDownloadZip={onDownloadZip}
               onDownloadPrintableSpec={onDownloadPrintableSpec ?? (() => onOpenSpecPanel?.())}
               onSaveProjectToDisk={onSaveProjectToDisk ?? (() => onOpenProjectsModal())}
@@ -1960,6 +2211,25 @@ export function Mc5dFlowStudio({
                 )}
                 <span>() → UML Spec → 5D Pipeline</span>
               </button>
+              <button
+                type="button"
+                disabled={aiBusy !== null}
+                onClick={() => void handleExplainWithStory()}
+                title="Synthesize a step-by-step 5D Story for the current scope & question and present it in the bottom on-canvas bubble"
+                className="inline-flex items-center justify-center gap-1.5 rounded border border-fuchsia-400/60 bg-fuchsia-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-fuchsia-500 disabled:opacity-50"
+              >
+                {aiBusy === 'explain' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <MessageSquareText className="h-3 w-3" />
+                )}
+                <span>Explain</span>
+              </button>
+              <PlanetConstitutionCard
+                constitution={planetConstitution}
+                audit={constitutionAudit}
+                onOpen={() => setConstitutionModalOpen(true)}
+              />
               <div className="pt-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400">
                 3 · AI Sub-Components
               </div>
@@ -2544,6 +2814,7 @@ export function Mc5dFlowStudio({
               elapsedMs={storyElapsedMs}
               playing={storyPlaying}
               presentMode={storyPresentMode}
+              storedUmlStories={umlModel?.visualStories ?? []}
               onClose={() => {
                 setStoryOpen(false);
                 setStoryPlaying(false);
@@ -2574,6 +2845,10 @@ export function Mc5dFlowStudio({
                 }
               }}
               onTogglePresentMode={() => setStoryPresentMode((v) => !v)}
+              onOpenEditorFromPresent={() => {
+                setStoryPresentMode(false);
+                setStoryOpen(true);
+              }}
               onCaptureBeat={handleCaptureStoryBeat}
               onAutoGenerate={() => {
                 const next = autoGenerateStoryFromScene(displayWorld, appName, {
@@ -2586,6 +2861,8 @@ export function Mc5dFlowStudio({
                 lastStoryBeatRef.current = -1;
                 setStoryOpen(true);
               }}
+              onSaveToUml={umlModel && onChangeUmlModel ? handleSaveStoryToUml : undefined}
+              onLoadStory={(s, autoPresent) => handleLoadAndPresentStory(s, autoPresent)}
               onUpdateBeat={(id, patch) => setStory((prev) => updateStoryBeat(prev, id, patch))}
               onDeleteBeat={(id) => setStory((prev) => deleteStoryBeat(prev, id))}
               onDuplicateBeat={(id) => setStory((prev) => duplicateStoryBeat(prev, id))}
@@ -2623,7 +2900,8 @@ export function Mc5dFlowStudio({
               }}
             />
 
-            {/* Minimal Non-Overlapping Bottom Stack (Breadcrumb + StudentSelfBadge) */}
+            {/* Minimal Non-Overlapping Bottom Stack (tucked while Story Present comment bubble is active) */}
+            {!(storyPresentMode && activeStorySample?.activeBeat) && (
             <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="pointer-events-auto flex max-w-[76%] items-center gap-1">
@@ -2646,6 +2924,7 @@ export function Mc5dFlowStudio({
                   <button
                     type="button"
                     onClick={() => setDockTab('flow')}
+                    title="Inspect active 5D hierarchy flow tree"
                     className="inline-flex min-w-0 items-center gap-1 truncate rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-800 hover:border-sky-500 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-200"
                   >
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: activeFlowNode.accentHex }} />
@@ -2671,7 +2950,10 @@ export function Mc5dFlowStudio({
                     </button>
                   )}
                 </div>
-                <span className="rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-700 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-300">
+                <span
+                  title="5D physical support & tautology resolution status"
+                  className="rounded-md border border-slate-200/80 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-700 dark:border-slate-700/80 dark:bg-[#0D121C]/95 dark:text-slate-300"
+                >
                   {physicalReport.status === 'PASS' && tautReport.status === 'TAUT'
                     ? '5D OK'
                     : `${physicalReport.floatingCoords.length}↑ ${tautReport.conflictPairs.length}◇`}
@@ -2685,6 +2967,7 @@ export function Mc5dFlowStudio({
                 />
               </div>
             </div>
+            )}
             </div>
           </section>
 
@@ -3519,8 +3802,38 @@ export function Mc5dFlowStudio({
         stepTuningRecords={pipelineStepTuningRecords}
         startedAtMs={pipelineStartedAt}
         error={pipelineError}
-        onStop={() => pipelineAbortRef.current?.abort()}
-        onClose={() => setPipelineModalOpen(false)}
+        quorumState={pipelineQuorumState}
+        attachedTeamLabel={pipelineAttachedTeamLabel}
+        awaitingDecision={pipelineAwaitingDecision}
+        onQuorumDecision={(decision) => quorumDecisionResolverRef.current?.(decision)}
+        onStop={() => {
+          if (quorumDecisionResolverRef.current) {
+            quorumDecisionResolverRef.current('cancel');
+          }
+          pipelineAbortRef.current?.abort();
+        }}
+        onClose={() => {
+          if (quorumDecisionResolverRef.current) {
+            quorumDecisionResolverRef.current('cancel');
+          }
+          setPipelineModalOpen(false);
+        }}
+      />
+      <PlanetConstitutionModal
+        open={constitutionModalOpen}
+        constitution={planetConstitution}
+        world={displayWorld}
+        config={config}
+        epocPlanet={epocPlanet}
+        teams={studioTeams}
+        widgets={widgets}
+        handlers={handlers}
+        disk6nf={disk6nf}
+        lispCode={lispCode}
+        asmCode={asmCode}
+        onChangeConstitution={(next) => setPlanetConstitution(next)}
+        onSyncEpocPlanet={onChangePlanet}
+        onClose={() => setConstitutionModalOpen(false)}
       />
     </div>
   );

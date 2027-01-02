@@ -1355,7 +1355,9 @@ var ALLOWED_AI_MODES = /* @__PURE__ */ new Set([
   "visual_verify",
   "multimedia_architect",
   "edge_compute_architect",
-  "spec_review"
+  "spec_review",
+  "quorum_interposer",
+  "explain"
 ]);
 var SYSTEM_BASE = "You are the CQNL co-author assistant for an ESP32-S3 Studio. You speak in precise, runnable CQNL Lisp and structured JSON only. CRITICAL: Reply with ONE JSON object only. No markdown. No code fences. No preamble, no commentary, no trailing text. First character must be { or [.";
 var IDEA_SCHEMA_HINT = `Axiom: self := student. You are * (carrier). Propose only; the student seals. Never claim self. {
@@ -1381,6 +1383,15 @@ var LISP_LOOP_SCHEMA_HINT = `{
 var ATOMS_6NF_SCHEMA_HINT = `{
   "atoms": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }],
   "explanation": ""
+}`;
+var QUORUM_INTERPOSER_SCHEMA_HINT = `{
+  "approved": true,
+  "confidence": 85,
+  "capability": "idea|handler|lisp_loop|6nf|explain|uml_draft|...",
+  "rationale": "concise reason why generation is safe to proceed or why it must pause for human review",
+  "rewrittenPrompt": "refined CQNL-grounded instruction for the attached specialist",
+  "constraints": ["invariant or pin safety rule to enforce"],
+  "risks": []
 }`;
 var UML_DRAFT_SCHEMA_HINT = `{
   "name": "ShortAppName",
@@ -1469,6 +1480,22 @@ var EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT = `{
   "wirelessNote": "integrated Wi-Fi/BLE or ESP32-C6 SDIO companion note",
   "pinLockoutWarnings": ["reserved GPIO reminder if applicable"],
   "recommendations": ["concise actionable engineering note"]
+}`;
+var EXPLAIN_STORY_SCHEMA_HINT = `{
+  "title": "Concise 5D Walk Title (4-8 words)",
+  "summary": "One sentence summarizing what this walked story explains inside ()",
+  "beats": [{
+    "title": "Step title (3-6 words)",
+    "caption": "Clear, concise on-canvas commentary explaining this step, signal flow, or invariant (1-2 sentences)",
+    "durationMs": 3600,
+    "epochT": 0,
+    "focusBlockKeys": ["t0:x1:y0:z1"],
+    "focusTubeIds": ["tube_id_if_relevant"],
+    "sensorNote": "Optional hardware/sensor pin, bus, or partId integration note",
+    "timingNote": "Optional deterministic cycle, debounce, sample period, or epoch timing note",
+    "injectPulse": { "tubeId": "optional_tube_id", "value": "42" },
+    "codePeek": { "kind": "lisp|asm|6nf|none", "snippet": "short 1-4 line snippet" }
+  }]
 }`;
 function buildAiUserPrompt(mode, prompt, ctx) {
   const specDigest = typeof ctx.specDigest === "string" ? ctx.specDigest.trim().slice(0, 1400) : "";
@@ -1628,6 +1655,31 @@ ${MULTIMEDIA_ARCHITECT_SCHEMA_HINT}`;
 Context: ${ctxSummary}
 Respond with JSON only matching this shape:
 ${EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT}`;
+  }
+  if (mode === "quorum_interposer") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}You are the CQNL LLM Quorum Interposer gating a generative step BEFORE execution.
+Axiom: self := student. You are * (carrier). You never unilaterally seal or overwrite user work \u2014 you co-sign or raise risks so Human-AI quorum decides.
+Target Capability: ${String(ctx.targetSpecialist ?? ctx.activeBlock ?? "generative_step")}.
+Attached Team Member: ${String(ctx.targetScope ?? "specialist")}.
+Proposed User Prompt: "${prompt}".
+Inspect scope, closed CqnlPrimitiveT invariants, ESP32 pin lockouts (GPIO33-37 on N32R16V, GPIO35-37 on N16R8, no built-in Wi-Fi on P4), and whether the prompt is clear and safe to execute.
+Set approved=true and confidence>=60 when the request can safely proceed; set approved=false with concrete risks[] if ambiguous, destructive, or violating invariants.
+Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${QUORUM_INTERPOSER_SCHEMA_HINT}`;
+  }
+  if (mode === "explain") {
+    return `${groundingPrefix ? `${groundingPrefix}
+
+` : ""}You are the Studio 5D Walk Narrator synthesizing an interactive step-by-step 3D Visual Story inside () to answer: "${prompt}".
+Active Scope: ${String(ctx.scopeLabel ?? "Whole App in ()")}.
+Ground every beat in the real 3D blocks (focusBlockKeys), signal tubes (focusTubeIds), hardware sensors/pins, timing budgets, and code snippets provided below.
+Produce 3 to 6 crisp, pedagogical beats that walk the user visually through the scope and directly answer the question, with clear on-canvas captions plus sensorNote and timingNote whenever sensors or timing are relevant.
+Scene & Model Context: ${ctxSummary}
+Respond with JSON only matching this shape:
+${EXPLAIN_STORY_SCHEMA_HINT}`;
   }
   return `${groundingPrefix ? `${groundingPrefix}
 
@@ -6343,6 +6395,14 @@ var CQNL_STAGE_META = {
   spec_review: {
     label: "Spec Review & CQNL Rewrite",
     summary: "Review existing Specification Document and rewrite human query into a specialist CQNL query"
+  },
+  quorum_interposer: {
+    label: "Quorum Interposer Gate",
+    summary: "Verify Human-AI generation quorum, invariants, pin safety, and refined capability prompt before executing any LLM step"
+  },
+  explain: {
+    label: "Explain in 5D Story",
+    summary: "Synthesize a step-by-step 3D walked visual story with sensor, timing, and code commentary"
   }
 };
 var SPEC_SECTIONS = {
@@ -6460,7 +6520,9 @@ var CQNL_STAGE_SECTIONS = {
   visual_verify: ["CORE", "QT_UI", "DUAL_FB", "COMPONENTS_KB"],
   multimedia_architect: ["CORE", "QT_UI", "HW_PINS", "DUAL_FB", "COMPONENTS_KB"],
   edge_compute_architect: ["CORE", "VM_LISP", "HW_PINS", "QUORUM", "DATA_6NF"],
-  spec_review: ["CORE", "UML_R5RS", "QT_UI", "VM_LISP", "DATA_6NF", "QUORUM", "COMPONENTS_KB"]
+  spec_review: ["CORE", "UML_R5RS", "QT_UI", "VM_LISP", "DATA_6NF", "QUORUM", "COMPONENTS_KB"],
+  quorum_interposer: ["CORE", "QUORUM", "UML_R5RS", "HW_PINS", "DATA_6NF"],
+  explain: ["CORE", "UML_R5RS", "QT_UI", "VM_LISP", "HW_PINS", "DATA_6NF", "REACT_FSM"]
 };
 function sanitizeCustomContextBlock(raw) {
   if (typeof raw !== "string") return "";

@@ -322,6 +322,28 @@ export function mergeUmlModelAdditive(
     });
   }
 
+  // Union walked 5D visual stories (preserve existing, upsert incoming by id)
+  const mergedVisualStories = (prev.visualStories ?? []).map((vs) => ({
+    ...vs,
+    beats: vs.beats.map((b) => ({
+      ...b,
+      cameraPos: [...b.cameraPos] as [number, number, number],
+      cameraTarget: [...b.cameraTarget] as [number, number, number],
+      focusBlockKeys: [...b.focusBlockKeys],
+      focusTubeIds: [...b.focusTubeIds],
+    })),
+  }));
+  const visualById = new Map(mergedVisualStories.map((s, idx) => [s.id, idx]));
+  for (const vs of incoming.visualStories ?? []) {
+    const idx = visualById.get(vs.id);
+    if (idx !== undefined) {
+      mergedVisualStories[idx] = { ...vs, beats: vs.beats.map((b) => ({ ...b })) };
+    } else {
+      visualById.set(vs.id, mergedVisualStories.length);
+      mergedVisualStories.push({ ...vs, beats: vs.beats.map((b) => ({ ...b })) });
+    }
+  }
+
   const nextName =
     incoming.name && incoming.name.trim() && !/^untitled\b/i.test(incoming.name.trim())
       ? incoming.name.trim()
@@ -338,6 +360,7 @@ export function mergeUmlModelAdditive(
     classes: mergedClasses,
     relations: mergedRels,
     userStories: mergedStories,
+    ...(mergedVisualStories.length > 0 ? { visualStories: mergedVisualStories } : {}),
   };
 }
 
@@ -711,6 +734,14 @@ export function snapshotCumulativeProjectState(opts: {
       })),
       relations: opts.uml.relations.map((r) => ({ ...r })),
       userStories: (opts.uml.userStories ?? []).map((s) => ({ ...s })),
+      ...(opts.uml.visualStories?.length
+        ? {
+            visualStories: opts.uml.visualStories.map((vs) => ({
+              ...vs,
+              beats: vs.beats.map((b) => ({ ...b })),
+            })),
+          }
+        : {}),
     },
     spec: {
       version: opts.spec.version,

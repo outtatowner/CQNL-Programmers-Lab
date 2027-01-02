@@ -34,7 +34,8 @@ import { compileLispToAsm } from '../engine/lisp';
 import { assemble, createInitialVMState, runVM } from '../engine/vm';
 import type { QtLispHandler } from '../engine/lisp_handlers';
 import type { QtCanvasWidget } from '../engine/qt_wysiwyg';
-import { requestMc5dAiAssist } from '../engine/mc5d_ai_client';
+import { requestMc5dAiStream } from '../engine/mc5d_ai_client';
+import { invokeLlmWithInterposer } from '../engine/llm_interposer';
 import type { SelectedBlockAiContext } from '../engine/uml_spec_doc';
 import {
   classifyVoxelBlock,
@@ -318,18 +319,67 @@ export function BlockInternalsModal({
     setAiBusy(true);
     setAiMsg(null);
     try {
-      const resp = await requestMc5dAiAssist('lisp_loop', q, {
+      const wrapped = await invokeLlmWithInterposer({
+        capability: 'lisp_loop',
+        prompt: q,
         appName,
         chip: config.chip,
         profile: config.profile,
-        widgets,
-        activeBlock: meta.short,
-        selectedBlock: selectedBlockContext,
-        specDigest,
-        currentLisp: lispDraft,
-        atomCount: disk6nf?.atoms.length ?? 0,
+        context: {
+          appName,
+          chip: config.chip,
+          profile: config.profile,
+          widgets,
+          activeBlock: meta.short,
+          selectedBlock: selectedBlockContext,
+          specDigest,
+          currentLisp: lispDraft,
+          atomCount: disk6nf?.atoms.length ?? 0,
+        },
+        execute: async ({ ticket, member, signal, onStreamEvent }) => {
+          if (!ticket.llmPresent) {
+            return {
+              lispCode: lispDraft.trim() && lispDraft.trim() !== '()' ? lispDraft : `(define v 0)\n(emit v)`,
+              explanation: `Offline deterministic Lisp loop (no LLM present).`,
+            };
+          }
+          const resp = await requestMc5dAiStream(
+            'lisp_loop',
+            ticket.effectivePrompt,
+            {
+              appName,
+              chip: config.chip,
+              profile: config.profile,
+              widgets,
+              activeBlock: meta.short,
+              selectedBlock: selectedBlockContext,
+              specDigest,
+              currentLisp: lispDraft,
+              atomCount: disk6nf?.atoms.length ?? 0,
+              stepNotes: member.notes,
+            },
+            {
+              signal,
+              modelOverride: member.effectiveModel,
+              enableThinking: member.enableThinking,
+              enableWebSearch: member.enableWebSearch,
+              memberDatasetBlock: member.datasetPrompt,
+              onEvent: onStreamEvent,
+            }
+          );
+          return (resp.data ?? {}) as { lispCode?: string; explanation?: string };
+        },
+        onSummary: (d) => d?.explanation || 'Generated runnable CQNL Lisp loop.',
       });
-      const data = resp.data as { lispCode?: string; explanation?: string };
+      if (wrapped.cancelled) {
+        setAiMsg({ ok: false, text: 'Cancelled at quorum gate.' });
+        return;
+      }
+      if (wrapped.error) {
+        setAiMsg({ ok: false, text: wrapped.error });
+        return;
+      }
+      const data = wrapped.value;
       if (data?.lispCode) {
         setLispDraft(data.lispCode);
         onChangeLispCode?.(data.lispCode);
@@ -347,19 +397,70 @@ export function BlockInternalsModal({
     setAiBusy(true);
     setAiMsg(null);
     try {
-      const resp = await requestMc5dAiAssist('handler', q, {
+      const wrapped = await invokeLlmWithInterposer({
+        capability: 'handler',
+        prompt: q,
         appName,
         chip: config.chip,
         profile: config.profile,
-        widgets,
-        activeBlock: meta.short,
-        selectedBlock: selectedBlockContext,
-        specDigest,
-        currentLisp: lispDraft,
+        context: {
+          appName,
+          chip: config.chip,
+          profile: config.profile,
+          widgets,
+          activeBlock: meta.short,
+          selectedBlock: selectedBlockContext,
+          specDigest,
+          currentLisp: lispDraft,
+        },
+        execute: async ({ ticket, member, signal, onStreamEvent }) => {
+          if (!ticket.llmPresent) {
+            return {
+              label: q.split(/\s+/).slice(0, 3).join(' ') || 'Action',
+              event: 'onClick',
+              fromState: 'IDLE',
+              targetState: 'ACTIVE',
+              rawExpr: '(emit 1)',
+              explanation: 'Offline deterministic handler (no LLM present).',
+            };
+          }
+          const resp = await requestMc5dAiStream(
+            'handler',
+            ticket.effectivePrompt,
+            {
+              appName,
+              chip: config.chip,
+              profile: config.profile,
+              widgets,
+              activeBlock: meta.short,
+              selectedBlock: selectedBlockContext,
+              specDigest,
+              currentLisp: lispDraft,
+              stepNotes: member.notes,
+            },
+            {
+              signal,
+              modelOverride: member.effectiveModel,
+              enableThinking: member.enableThinking,
+              enableWebSearch: member.enableWebSearch,
+              memberDatasetBlock: member.datasetPrompt,
+              onEvent: onStreamEvent,
+            }
+          );
+          return (resp.data ?? {}) as Record<string, unknown>;
+        },
       });
-      const handler = normalizeAiSingleHandler(resp.data, widgets);
+      if (wrapped.cancelled) {
+        setAiMsg({ ok: false, text: 'Cancelled at quorum gate.' });
+        return;
+      }
+      if (wrapped.error) {
+        setAiMsg({ ok: false, text: wrapped.error });
+        return;
+      }
+      const handler = normalizeAiSingleHandler(wrapped.value, widgets);
       onAddHandler(handler);
-      const data = resp.data as { explanation?: string };
+      const data = wrapped.value as { explanation?: string } | undefined;
       setAiMsg({
         ok: true,
         text: `Added handler "${handler.label}" (${handler.widgetId}.${handler.event}). ${data?.explanation ?? ''}`.trim(),
@@ -377,17 +478,67 @@ export function BlockInternalsModal({
     setAiBusy(true);
     setAiMsg(null);
     try {
-      const resp = await requestMc5dAiAssist('6nf', q, {
+      const wrapped = await invokeLlmWithInterposer({
+        capability: '6nf',
+        prompt: q,
         appName,
         chip: config.chip,
         profile: config.profile,
-        widgets,
-        activeBlock: meta.short,
-        selectedBlock: selectedBlockContext,
-        specDigest,
-        atomCount: disk6nf?.atoms.length ?? 0,
+        context: {
+          appName,
+          chip: config.chip,
+          profile: config.profile,
+          widgets,
+          activeBlock: meta.short,
+          selectedBlock: selectedBlockContext,
+          specDigest,
+          atomCount: disk6nf?.atoms.length ?? 0,
+        },
+        execute: async ({ ticket, member, signal, onStreamEvent }) => {
+          if (!ticket.llmPresent) {
+            return {
+              atoms: [
+                { entityType: 'boot_state', entityId: 'virgin', attr: 'setup_location', value: 'nvs:/cqnl/virgin_boot', valueType: 'text' },
+                { entityType: 'boot_state', entityId: 'virgin', attr: 'initialized', value: 'false', valueType: 'bool' },
+              ],
+              explanation: 'Offline deterministic 6NF boot atoms (no LLM present).',
+            };
+          }
+          const resp = await requestMc5dAiStream(
+            '6nf',
+            ticket.effectivePrompt,
+            {
+              appName,
+              chip: config.chip,
+              profile: config.profile,
+              widgets,
+              activeBlock: meta.short,
+              selectedBlock: selectedBlockContext,
+              specDigest,
+              atomCount: disk6nf?.atoms.length ?? 0,
+              stepNotes: member.notes,
+            },
+            {
+              signal,
+              modelOverride: member.effectiveModel,
+              enableThinking: member.enableThinking,
+              enableWebSearch: member.enableWebSearch,
+              memberDatasetBlock: member.datasetPrompt,
+              onEvent: onStreamEvent,
+            }
+          );
+          return (resp.data ?? {}) as { atoms?: unknown; explanation?: string };
+        },
       });
-      const data = resp.data as { atoms?: unknown; explanation?: string };
+      if (wrapped.cancelled) {
+        setAiMsg({ ok: false, text: 'Cancelled at quorum gate.' });
+        return;
+      }
+      if (wrapped.error) {
+        setAiMsg({ ok: false, text: wrapped.error });
+        return;
+      }
+      const data = wrapped.value;
       const atoms = normalizeAiAtoms(data?.atoms);
       atoms.forEach((a) => onPutAtom(a));
       setAiMsg({

@@ -21,6 +21,8 @@ export const ALLOWED_AI_MODES = new Set<AiAssistMode>([
   'multimedia_architect',
   'edge_compute_architect',
   'spec_review',
+  'quorum_interposer',
+  'explain',
 ]);
 
 export const SYSTEM_BASE =
@@ -55,6 +57,16 @@ const LISP_LOOP_SCHEMA_HINT = `{
 const ATOMS_6NF_SCHEMA_HINT = `{
   "atoms": [{ "entityType": "", "entityId": "", "attr": "", "value": "", "valueType": "int|q16|text|bool" }],
   "explanation": ""
+}`;
+
+const QUORUM_INTERPOSER_SCHEMA_HINT = `{
+  "approved": true,
+  "confidence": 85,
+  "capability": "idea|handler|lisp_loop|6nf|explain|uml_draft|...",
+  "rationale": "concise reason why generation is safe to proceed or why it must pause for human review",
+  "rewrittenPrompt": "refined CQNL-grounded instruction for the attached specialist",
+  "constraints": ["invariant or pin safety rule to enforce"],
+  "risks": []
 }`;
 
 const UML_DRAFT_SCHEMA_HINT = `{
@@ -153,6 +165,23 @@ const EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT = `{
   "wirelessNote": "integrated Wi-Fi/BLE or ESP32-C6 SDIO companion note",
   "pinLockoutWarnings": ["reserved GPIO reminder if applicable"],
   "recommendations": ["concise actionable engineering note"]
+}`;
+
+const EXPLAIN_STORY_SCHEMA_HINT = `{
+  "title": "Concise 5D Walk Title (4-8 words)",
+  "summary": "One sentence summarizing what this walked story explains inside ()",
+  "beats": [{
+    "title": "Step title (3-6 words)",
+    "caption": "Clear, concise on-canvas commentary explaining this step, signal flow, or invariant (1-2 sentences)",
+    "durationMs": 3600,
+    "epochT": 0,
+    "focusBlockKeys": ["t0:x1:y0:z1"],
+    "focusTubeIds": ["tube_id_if_relevant"],
+    "sensorNote": "Optional hardware/sensor pin, bus, or partId integration note",
+    "timingNote": "Optional deterministic cycle, debounce, sample period, or epoch timing note",
+    "injectPulse": { "tubeId": "optional_tube_id", "value": "42" },
+    "codePeek": { "kind": "lisp|asm|6nf|none", "snippet": "short 1-4 line snippet" }
+  }]
 }`;
 
 export function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Record<string, unknown>): string {
@@ -326,6 +355,31 @@ export function buildAiUserPrompt(mode: AiAssistMode, prompt: string, ctx: Recor
       `You are the EPOC & Edge Compute Architect allocating 44:16:4 specialist bus slots, core assignments (Core0/Core1 or HP0/HP1/LP0), PSRAM arenas, and pinout lockouts for: "${prompt}".\n` +
       `Context: ${ctxSummary}\n` +
       `Respond with JSON only matching this shape:\n${EDGE_COMPUTE_ARCHITECT_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'quorum_interposer') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `You are the CQNL LLM Quorum Interposer gating a generative step BEFORE execution.\n` +
+      `Axiom: self := student. You are * (carrier). You never unilaterally seal or overwrite user work — you co-sign or raise risks so Human-AI quorum decides.\n` +
+      `Target Capability: ${String(ctx.targetSpecialist ?? ctx.activeBlock ?? 'generative_step')}.\n` +
+      `Attached Team Member: ${String(ctx.targetScope ?? 'specialist')}.\n` +
+      `Proposed User Prompt: "${prompt}".\n` +
+      `Inspect scope, closed CqnlPrimitiveT invariants, ESP32 pin lockouts (GPIO33-37 on N32R16V, GPIO35-37 on N16R8, no built-in Wi-Fi on P4), and whether the prompt is clear and safe to execute.\n` +
+      `Set approved=true and confidence>=60 when the request can safely proceed; set approved=false with concrete risks[] if ambiguous, destructive, or violating invariants.\n` +
+      `Context: ${ctxSummary}\n` +
+      `Respond with JSON only matching this shape:\n${QUORUM_INTERPOSER_SCHEMA_HINT}`
+    );
+  }
+  if (mode === 'explain') {
+    return (
+      `${groundingPrefix ? `${groundingPrefix}\n\n` : ''}` +
+      `You are the Studio 5D Walk Narrator synthesizing an interactive step-by-step 3D Visual Story inside () to answer: "${prompt}".\n` +
+      `Active Scope: ${String(ctx.scopeLabel ?? 'Whole App in ()')}.\n` +
+      `Ground every beat in the real 3D blocks (focusBlockKeys), signal tubes (focusTubeIds), hardware sensors/pins, timing budgets, and code snippets provided below.\n` +
+      `Produce 3 to 6 crisp, pedagogical beats that walk the user visually through the scope and directly answer the question, with clear on-canvas captions plus sensorNote and timingNote whenever sensors or timing are relevant.\n` +
+      `Scene & Model Context: ${ctxSummary}\n` +
+      `Respond with JSON only matching this shape:\n${EXPLAIN_STORY_SCHEMA_HINT}`
     );
   }
   return (

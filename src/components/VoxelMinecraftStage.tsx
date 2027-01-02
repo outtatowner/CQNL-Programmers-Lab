@@ -397,30 +397,52 @@ function makeVoxelTexture(
   return tex;
 }
 
-function makeLabelTexture(text: string, sub: string, isDark: boolean, accentHex: string): THREE.CanvasTexture {
+function fitCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  const ellipsis = '…';
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = `${text.slice(0, mid)}${ellipsis}`;
+    if (ctx.measureText(candidate).width <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? `${text.slice(0, lo)}${ellipsis}` : ellipsis;
+}
+
+function makeLabelTexture(
+  text: string,
+  sub: string,
+  isDark: boolean,
+  accentHex: string,
+  maxAniso = 4
+): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 72;
+  c.width = 512;
+  c.height = 128;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = isDark ? 'rgba(11, 17, 30, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+  ctx.fillStyle = isDark ? 'rgba(11, 17, 30, 0.94)' : 'rgba(255, 255, 255, 0.96)';
   ctx.beginPath();
-  ctx.roundRect(3, 3, 250, 66, 12);
+  ctx.roundRect(6, 6, 500, 116, 20);
   ctx.fill();
   ctx.strokeStyle = accentHex;
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 6;
   ctx.stroke();
 
+  const innerW = 452;
   ctx.fillStyle = isDark ? '#F8FAFC' : '#0F172A';
-  ctx.font = '700 26px "JetBrains Mono", ui-monospace, monospace';
+  ctx.font = '700 44px "JetBrains Mono", ui-monospace, monospace';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, 18, 28);
+  ctx.fillText(fitCanvasText(ctx, text, innerW), 30, 48);
 
   ctx.fillStyle = isDark ? '#94A3B8' : '#475569';
-  ctx.font = '600 17px "DM Sans", system-ui, sans-serif';
-  ctx.fillText(sub, 18, 52);
+  ctx.font = '600 30px "DM Sans", system-ui, sans-serif';
+  ctx.fillText(fitCanvasText(ctx, sub, innerW), 30, 92);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, Math.max(1, maxAniso));
   tex.needsUpdate = true;
   return tex;
 }
@@ -778,6 +800,8 @@ export function VoxelMinecraftStage({
     liveAsmSnippet,
     world,
     theme,
+    physicalReport,
+    tautReport,
   });
   propsRef.current = {
     selectedTool,
@@ -807,6 +831,8 @@ export function VoxelMinecraftStage({
     liveAsmSnippet,
     world,
     theme,
+    physicalReport,
+    tautReport,
   };
 
   const [isDragOver, setIsDragOver] = useState(false);
@@ -1321,14 +1347,32 @@ export function VoxelMinecraftStage({
           : '#0EA5E9';
         if (ud.kind === 'block' && ud.blockId && ud.blockId > 0) {
           const holon = getHolonAt(propsRef.current.world, ud.t, ud.x, ud.y, ud.z);
+          const physRep = propsRef.current.physicalReport;
+          const tRep = propsRef.current.tautReport;
+          const isFloating = physRep.floatingCoords.some(
+            (c) => c.t === ud.t && c.x === ud.x && c.y === ud.y && c.z === ud.z
+          );
+          const conflictCount = tRep.conflictPairs.filter(
+            (p) =>
+              (p.a.t === ud.t && p.a.x === ud.x && p.a.y === ud.y && p.a.z === ud.z) ||
+              (p.b.t === ud.t && p.b.x === ud.x && p.b.y === ud.y && p.b.z === ud.z)
+          ).length;
           const rows: Array<{ k: string; v: string }> = [
             { k: 'Coord', v: `t=${ud.t} (${QUADBIT_PLANE_NAMES[ud.t]}) · (${ud.x},${ud.y},${ud.z})` },
+            {
+              k: 'Physics',
+              v: isFloating ? 'FLOATING (needs support)' : 'GROUNDED (supported)',
+            },
           ];
+          if (conflictCount > 0) {
+            rows.push({ k: 'Tautology', v: `${conflictCount} contradiction${conflictCount === 1 ? '' : 's'}` });
+          }
           if (holon) {
             rows.push({ k: 'Purpose', v: holon.selfState.purpose });
             rows.push({ k: 'self.state', v: `${holon.selfState.lastOutput} (${holon.selfState.status})` });
             rows.push({ k: 'Shape', v: `${holon.morphShape.replace('_', ' ')} · ${holon.selfState.signature}` });
             rows.push({ k: 'onChange', v: `#${holon.selfState.onChangeCount} · ${holon.selfState.prevValue}→${holon.selfState.value}` });
+            if (holon.linkedWidgetId) rows.push({ k: 'Qt<T> Link', v: holon.linkedWidgetId });
           }
           if (spec) {
             rows.push({
@@ -1343,7 +1387,7 @@ export function VoxelMinecraftStage({
             y: relY,
             badge: holon ? `${holon.group.toUpperCase()} HOLON · ${holon.selfState.status}` : `BLOCK · t=${ud.t}`,
             title: holon ? holon.selfState.holonName : BLOCK_NAMES[ud.blockId],
-            accentHex: holon ? holon.selfState.accentHex : laneAccent,
+            accentHex: conflictCount > 0 ? '#F59E0B' : holon ? holon.selfState.accentHex : laneAccent,
             rows,
           });
         } else if (spec) {
@@ -1354,6 +1398,7 @@ export function VoxelMinecraftStage({
             title: spec.name,
             accentHex: laneAccent,
             rows: [
+              { k: 'Cell', v: `t=${ud.t} (${QUADBIT_PLANE_NAMES[ud.t]}) · (${ud.x},${ud.z})` },
               { k: 'Entry', v: `${spec.entrySymbol} (core ${spec.core})` },
               { k: 'Role', v: spec.role },
               { k: 'Caps', v: spec.capabilities.join(', ') || '—' },
@@ -1361,7 +1406,25 @@ export function VoxelMinecraftStage({
             ],
           });
         } else {
-          setHoverTip(null);
+          setHoverTip({
+            x: relX,
+            y: relY,
+            badge: `CELL · t=${ud.t}`,
+            title: `${QUADBIT_PLANE_NAMES[ud.t]} (${ud.x}, 0, ${ud.z})`,
+            accentHex: '#38BDF8',
+            rows: [
+              { k: 'Slot', v: `x=${ud.x} · z=${ud.z} (layer y=0)` },
+              {
+                k: 'Mode',
+                v:
+                  mode === 'build'
+                    ? tool === 0
+                      ? 'Erase mode (click block to remove)'
+                      : `Build mode · click to place ${BLOCK_NAMES[tool]}`
+                    : 'Select mode · drag blocks from drawer or switch to Build',
+              },
+            ],
+          });
         }
       }
       scheduleRender();
@@ -1872,8 +1935,22 @@ export function VoxelMinecraftStage({
             const cap = new THREE.Mesh(capGeo, capMat);
             cap.position.set(ox - railDeckWidth / 2 - (showAllLabels ? 1.15 : 0.68), oy + (showAllLabels ? 0.34 : 0.16), wz);
             cap.rotation.y = viewMode === 'fold5d' ? 0.35 : 0.12;
-            cap.userData = { ownsGeo: true, ownsMat: true };
+            cap.userData = {
+              ownsGeo: true,
+              ownsMat: true,
+              tip: {
+                badge: `SPECIALIST s${laneSpec.threadSlot} · ${laneSpec.enabled ? laneSpec.status : 'OFF'}`,
+                title: laneSpec.name,
+                accentHex: laneAccent,
+                rows: [
+                  { k: 'Entry', v: `${laneSpec.entrySymbol} (core ${laneSpec.core})` },
+                  { k: 'Role', v: laneSpec.role },
+                  { k: 'Isolation', v: 'Air-gapped :44 private workspace' },
+                ],
+              },
+            };
             ctx.worldGroup.add(cap);
+            ctx.inspectables.push(cap);
           }
         }
 
@@ -1921,21 +1998,35 @@ export function VoxelMinecraftStage({
           const stripMat = new THREE.MeshStandardMaterial({
             color: laneAccent,
             emissive: laneSpec.enabled ? laneAccent : '#000000',
-            emissiveIntensity: laneSpec.enabled ? 0.6 : 0,
+            emissiveIntensity: laneSpec.enabled ? 0.5 : 0,
             roughness: 0.35,
             metalness: 0.5,
           });
           const strip = new THREE.Mesh(stripGeo, stripMat);
           strip.position.set(ox, oy - 0.01, wz + 0.52);
-          strip.userData = { ownsGeo: true, ownsMat: true };
+          strip.userData = {
+            ownsGeo: true,
+            ownsMat: true,
+            tip: {
+              badge: `LANE s${laneSpec.threadSlot} · ${laneSpec.enabled ? laneSpec.status : 'OFF'}`,
+              title: laneSpec.name,
+              accentHex: laneAccent,
+              rows: [
+                { k: 'Entry', v: `${laneSpec.entrySymbol} (core ${laneSpec.core})` },
+                { k: 'Role', v: laneSpec.role },
+              ],
+            },
+          };
           ctx.worldGroup.add(strip);
+          ctx.inspectables.push(strip);
 
           if (showAllLabels) {
             const badgeTex = makeLabelTexture(
               `${laneSpec.name} · s${z}`,
               laneSpec.enabled ? `core:${laneSpec.core} · ${laneSpec.status}` : 'UNBOUND · OFF',
               isDark,
-              laneAccent
+              laneAccent,
+              ctx.renderer.capabilities.getMaxAnisotropy()
             );
             const badgeGeo = new THREE.PlaneGeometry(1.75, 0.48);
             const badgeMat = new THREE.MeshBasicMaterial({
@@ -1948,8 +2039,21 @@ export function VoxelMinecraftStage({
             const badge = new THREE.Mesh(badgeGeo, badgeMat);
             badge.position.set(ox - HALF_EXTENT - 1.55, oy + 0.38, wz);
             badge.rotation.y = viewMode === 'fold5d' ? 0.35 : 0.18;
-            badge.userData = { ownsGeo: true, ownsMat: true };
+            badge.userData = {
+              ownsGeo: true,
+              ownsMat: true,
+              tip: {
+                badge: `LANE BADGE s${laneSpec.threadSlot}`,
+                title: laneSpec.name,
+                accentHex: laneAccent,
+                rows: [
+                  { k: 'Core', v: `${laneSpec.core} · ${laneSpec.status}` },
+                  { k: 'Role', v: laneSpec.role },
+                ],
+              },
+            };
             ctx.worldGroup.add(badge);
+            ctx.inspectables.push(badge);
           }
         }
       }
@@ -1960,7 +2064,7 @@ export function VoxelMinecraftStage({
         const frameMat = new THREE.MeshStandardMaterial({
           color: isFocused ? '#0EA5E9' : '#64748B',
           emissive: isFocused ? '#0284C7' : '#000000',
-          emissiveIntensity: isFocused ? 0.55 : 0,
+          emissiveIntensity: isFocused ? 0.45 : 0,
           roughness: 0.35,
           metalness: 0.7,
         });
@@ -1972,11 +2076,20 @@ export function VoxelMinecraftStage({
 
       // Epoch signage in 4D Strata / 5D Fold modes (compact in hover-label mode so scene breathes)
       if (viewMode !== 'edit3dt') {
+        let epochBlockCount = 0;
+        for (let ez = 0; ez < 4; ez += 1) {
+          for (let ey = 0; ey < 4; ey += 1) {
+            for (let ex = 0; ex < 4; ex += 1) {
+              if (getVoxel(world, t, ex, ey, ez) !== 0) epochBlockCount += 1;
+            }
+          }
+        }
         const lblTex = makeLabelTexture(
           `t=${t} · ${QUADBIT_PLANE_NAMES[t]}`,
-          isFocused ? 'Active epoch' : 'Click to focus',
+          isFocused ? `Active · ${epochBlockCount} blocks` : `${epochBlockCount} blocks · Click tab`,
           isDark,
-          isFocused ? '#0EA5E9' : '#64748B'
+          isFocused ? '#0EA5E9' : '#64748B',
+          ctx.renderer.capabilities.getMaxAnisotropy()
         );
         const lblGeo = new THREE.PlaneGeometry(viewMode === 'fold5d' ? 3.2 : 2.6, viewMode === 'fold5d' ? 0.88 : 0.72);
         const lblMat = new THREE.MeshBasicMaterial({ map: lblTex, transparent: true, side: THREE.DoubleSide, fog: false });
@@ -1987,8 +2100,21 @@ export function VoxelMinecraftStage({
           lbl.position.set(ox - 4.4, oy + 1.6, oz + 0.4);
           lbl.rotation.y = 0.5;
         }
-        lbl.userData = { ownsGeo: true, ownsMat: true };
+        lbl.userData = {
+          ownsGeo: true,
+          ownsMat: true,
+          tip: {
+            badge: `EPOCH t=${t}`,
+            title: QUADBIT_PLANE_NAMES[t],
+            accentHex: isFocused ? '#0EA5E9' : '#64748B',
+            rows: [
+              { k: 'Blocks', v: `${epochBlockCount} active morphisms` },
+              { k: 'Status', v: isFocused ? 'Focused epoch' : 'Inactive (select epoch in toolbar)' },
+            ],
+          },
+        };
         ctx.worldGroup.add(lbl);
+        ctx.inspectables.push(lbl);
       }
 
       // Render every solid voxel block in this epoch (bounded morph + unique self.state face for holons)
@@ -2117,7 +2243,7 @@ export function VoxelMinecraftStage({
         }
       }
 
-      // Tautological contradiction connector bars
+      // Tautological contradiction connector bars (slim + translucent with hover inspection)
       if (showOverlays) {
         for (const pair of tautReport.conflictPairs) {
           if (pair.a.t !== t) continue;
@@ -2125,26 +2251,43 @@ export function VoxelMinecraftStage({
           const b = new THREE.Vector3(...localToWorld(pair.b.x, pair.b.y, pair.b.z, ox, oy, oz, hasMultiRails));
           const mid = a.clone().add(b).multiplyScalar(0.5);
           const dir = b.clone().sub(a);
-          const barGeo = new THREE.CylinderGeometry(0.11, 0.11, dir.length() + 0.15, 8);
+          const barGeo = new THREE.CylinderGeometry(0.052, 0.052, dir.length() + 0.12, 8);
           const barMat = new THREE.MeshStandardMaterial({
             color: '#F59E0B',
             emissive: '#D97706',
-            emissiveIntensity: 1.2,
+            emissiveIntensity: 0.78,
+            transparent: true,
+            opacity: 0.68,
+            depthWrite: false,
           });
           const bar = new THREE.Mesh(barGeo, barMat);
           bar.position.copy(mid);
           bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-          bar.userData = { ownsGeo: true, ownsMat: true };
+          bar.userData = {
+            ownsGeo: true,
+            ownsMat: true,
+            highlightable: true,
+            tip: {
+              badge: `TAUTOLOGY CONFLICT · t=${t}`,
+              title: `(${pair.a.x},${pair.a.y},${pair.a.z}) ↔ (${pair.b.x},${pair.b.y},${pair.b.z})`,
+              accentHex: '#F59E0B',
+              rows: [
+                { k: 'Reason', v: 'Contradictory adjacent polarity/state' },
+                { k: 'Action', v: 'Seal or edit one block to restore TAUT status' },
+              ],
+            },
+          };
           ctx.worldGroup.add(bar);
+          ctx.inspectables.push(bar);
         }
       }
     }
 
-    // 4D temporal ghost echoes (t-1 and t+1) in Edit 3D+t mode
+    // 4D temporal ghost echoes (t-1 and t+1) in Edit 3D+t mode (with hover inspection)
     if (viewMode === 'edit3dt' && showGhosts) {
-      const neighbors: Array<{ t: number; color: string }> = [
-        { t: activeT - 1, color: '#38BDF8' },
-        { t: activeT + 1, color: '#F59E0B' },
+      const neighbors: Array<{ t: number; color: string; delta: string }> = [
+        { t: activeT - 1, color: '#38BDF8', delta: 't-1' },
+        { t: activeT + 1, color: '#F59E0B', delta: 't+1' },
       ];
       for (const n of neighbors) {
         if (n.t < 0 || n.t >= VOXEL_EPOCHS) continue;
@@ -2157,12 +2300,27 @@ export function VoxelMinecraftStage({
         for (let z = 0; z < 4; z += 1) {
           for (let y = 0; y < 4; y += 1) {
             for (let x = 0; x < 4; x += 1) {
-              if (getVoxel(world, n.t, x, y, z) === 0) continue;
+              const gId = getVoxel(world, n.t, x, y, z);
+              if (gId === 0) continue;
               if (getVoxel(world, activeT, x, y, z) !== 0) continue;
+              const gHolon = getHolonAt(world, n.t, x, y, z);
               const g = new THREE.Mesh(ctx.sharedBoxGeo, gMat);
               g.position.set(...localToWorld(x, y, z, 0, 0, 0, hasMultiRails));
-              g.userData = { ownsMat: false };
+              g.userData = {
+                ownsMat: false,
+                tip: {
+                  badge: `4D GHOST · ${n.delta} (t=${n.t})`,
+                  title: gHolon?.holonName || BLOCK_NAMES[gId],
+                  accentHex: n.color,
+                  rows: [
+                    { k: 'Plane', v: QUADBIT_PLANE_NAMES[n.t] },
+                    { k: 'Coord', v: `(${x},${y},${z})` },
+                    { k: 'Hint', v: `Switch to t=${n.t} to edit this neighbor block` },
+                  ],
+                },
+              };
               ctx.worldGroup.add(g);
+              ctx.inspectables.push(g);
             }
           }
         }
@@ -2173,7 +2331,7 @@ export function VoxelMinecraftStage({
       }
     }
 
-    // Connection tubes between NON-TOUCHING connected blocks (logic, wiring, taut, conflict)
+    // Connection tubes between NON-TOUCHING connected blocks (slim & translucent so morphisms breathe)
     if (showTubes) {
       const tubeColorMap: Record<VoxelFlowEdgeKind, { color: string; emissive: string }> = {
         wiring: { color: '#38BDF8', emissive: '#0284C7' },
@@ -2183,7 +2341,7 @@ export function VoxelMinecraftStage({
       };
       const allFlowEdges = computeVoxelFlowEdges(world);
       const visibleEpochSet = new Set<number>(visibleEpochs);
-      const collarGeo = new THREE.SphereGeometry(0.11, 8, 8);
+      const collarGeo = new THREE.SphereGeometry(0.06, 8, 8);
       let usedCollar = false;
 
       for (const edge of allFlowEdges) {
@@ -2192,7 +2350,7 @@ export function VoxelMinecraftStage({
         const start = new THREE.Vector3(...localToWorld(edge.from.x, edge.from.y, edge.from.z, ox, oy, oz, hasMultiRails));
         const end = new THREE.Vector3(...localToWorld(edge.to.x, edge.to.y, edge.to.z, ox, oy, oz, hasMultiRails));
         const mid = start.clone().add(end).multiplyScalar(0.5);
-        mid.y += Math.min(1.15, 0.34 + edge.manhattanDist * 0.14);
+        mid.y += Math.min(1.1, 0.32 + edge.manhattanDist * 0.13);
 
         const curve = new THREE.CatmullRomCurve3([start, mid, end]);
         ctx.tubeCurves.set(edge.id, curve);
@@ -2202,7 +2360,7 @@ export function VoxelMinecraftStage({
         const isInHighlight = hasHighlightSet && highlightedTubeIds!.includes(edge.id);
         const isDimTube = hasHighlightSet && !isInHighlight && !isSelTube;
 
-        const baseRadius = edge.kind === 'conflict' ? 0.085 : 0.062;
+        const baseRadius = edge.kind === 'conflict' ? 0.048 : 0.036;
         const radius = isSelTube ? baseRadius * 1.45 : isInHighlight ? baseRadius * 1.2 : baseRadius;
         const pipeGeo = new THREE.TubeGeometry(curve, 18, radius, 8, false);
         const palette = tubeColorMap[edge.kind];
@@ -2210,25 +2368,26 @@ export function VoxelMinecraftStage({
           color: isSelTube ? '#FFFFFF' : palette.color,
           emissive: isSelTube ? '#38BDF8' : palette.emissive,
           emissiveIntensity: isSelTube
-            ? 1.75
+            ? 1.5
             : isInHighlight
-              ? 1.25
+              ? 1.05
               : isDimTube
-                ? 0.12
+                ? 0.08
                 : edge.kind === 'conflict'
-                  ? 1.15
-                  : 0.65,
-          roughness: 0.25,
-          metalness: 0.6,
-          transparent: isDimTube,
-          opacity: isDimTube ? 0.22 : 1.0,
+                  ? 0.72
+                  : 0.36,
+          roughness: 0.28,
+          metalness: 0.55,
+          transparent: true,
+          opacity: isSelTube ? 0.92 : isInHighlight ? 0.8 : isDimTube ? 0.14 : 0.5,
+          depthWrite: isSelTube || isInHighlight,
         });
         const pipe = new THREE.Mesh(pipeGeo, pipeMat);
         pipe.userData = { ownsGeo: true, ownsMat: true };
         ctx.worldGroup.add(pipe);
 
-        // Generous invisible collider tube (radius = 0.22) so thin tubes are easy to hover & click
-        const hitGeo = new THREE.TubeGeometry(curve, 14, 0.22, 6, false);
+        // Generous invisible collider tube (radius = 0.20) so slim translucent tubes remain easy to hover & click
+        const hitGeo = new THREE.TubeGeometry(curve, 14, 0.2, 6, false);
         const hitMat = new THREE.MeshBasicMaterial({ visible: false });
         const hitPipe = new THREE.Mesh(hitGeo, hitMat);
         const srcHolon = getHolonAt(world, edge.from.t, edge.from.x, edge.from.y, edge.from.z);
@@ -2274,24 +2433,43 @@ export function VoxelMinecraftStage({
       }
     }
 
-    // 5D resolution spines connecting epochs across t=0..3 in 4D Strata & 5D Fold modes
+    // 5D resolution spines connecting epochs across t=0..3 (slim & translucent with hover inspection)
     if (viewMode !== 'edit3dt') {
       const pts = [0, 1, 2, 3].map((t) => {
         const [ox, oy, oz] = getEpochOrigin(viewMode, t);
         return new THREE.Vector3(ox, oy + 0.1, oz);
       });
       const curve = new THREE.CatmullRomCurve3(pts);
-      const tubeGeo = new THREE.TubeGeometry(curve, 36, viewMode === 'fold5d' ? 0.14 : 0.08, 8, false);
+      const tubeGeo = new THREE.TubeGeometry(curve, 36, viewMode === 'fold5d' ? 0.072 : 0.046, 8, false);
+      const spineColor = tautReport.status === 'TAUT' ? '#10B981' : '#F59E0B';
       const tubeMat = new THREE.MeshStandardMaterial({
-        color: tautReport.status === 'TAUT' ? '#10B981' : '#F59E0B',
+        color: spineColor,
         emissive: tautReport.status === 'TAUT' ? '#059669' : '#D97706',
-        emissiveIntensity: 0.75,
-        roughness: 0.25,
-        metalness: 0.65,
+        emissiveIntensity: 0.45,
+        roughness: 0.28,
+        metalness: 0.58,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
       });
       const tube = new THREE.Mesh(tubeGeo, tubeMat);
-      tube.userData = { ownsGeo: true, ownsMat: true };
+      tube.userData = {
+        ownsGeo: true,
+        ownsMat: true,
+        highlightable: true,
+        tip: {
+          badge: `5D SPINE · ${tautReport.status}`,
+          title: 'Temporal Epoch Spine (t=0..3)',
+          accentHex: spineColor,
+          rows: [
+            { k: 'Physics', v: `${physicalReport.status} (${physicalReport.floatingCoords.length} floating)` },
+            { k: 'Tautology', v: `${tautReport.conflictPairs.length} conflict(s)` },
+            { k: 'Mode', v: viewMode === 'fold5d' ? '5D Folded' : '4D Strata' },
+          ],
+        },
+      };
       ctx.worldGroup.add(tube);
+      ctx.inspectables.push(tube);
     }
 
     // EPOC Planet Boundary Floor Perimeter + In-Between-Specialists 44:16:4 Bus Messaging Tubes
@@ -2328,25 +2506,37 @@ export function VoxelMinecraftStage({
       const railMat = new THREE.MeshStandardMaterial({
         color: boundaryColor,
         emissive: boundaryColor,
-        emissiveIntensity: 0.52,
+        emissiveIntensity: 0.42,
         roughness: 0.3,
         metalness: 0.65,
       });
       const hRailGeo = new THREE.BoxGeometry(bW + railT, railH, railT);
       const vRailGeo = new THREE.BoxGeometry(railT, railH, bD);
+      const planetTip = {
+        badge: `PLANET QUORUM · ${quorum.status}`,
+        title: epocPlanet.name,
+        accentHex: boundaryColor,
+        rows: [
+          { k: 'Bind :4', v: quorum.bindMaskBin },
+          { k: 'Bound', v: `${quorum.enabledCount}/${epocPlanet.specialists.length} specialists` },
+          { k: 'Votes :16', v: `${quorum.votesFor}/${quorum.requiredVotes} required` },
+          { k: 'Policy', v: epocPlanet.quorumPolicy },
+        ],
+      };
       const frontRail = new THREE.Mesh(hRailGeo, railMat);
       frontRail.position.set(0, railY, bD / 2);
-      frontRail.userData = { ownsGeo: true, ownsMat: true };
+      frontRail.userData = { ownsGeo: true, ownsMat: true, tip: planetTip };
       const backRail = new THREE.Mesh(hRailGeo, railMat);
       backRail.position.set(0, railY, -bD / 2);
-      backRail.userData = { ownsGeo: false, ownsMat: false };
+      backRail.userData = { ownsGeo: false, ownsMat: false, tip: planetTip };
       const leftRail = new THREE.Mesh(vRailGeo, railMat);
       leftRail.position.set(-bW / 2, railY, 0);
-      leftRail.userData = { ownsGeo: true, ownsMat: false };
+      leftRail.userData = { ownsGeo: true, ownsMat: false, tip: planetTip };
       const rightRail = new THREE.Mesh(vRailGeo, railMat);
       rightRail.position.set(bW / 2, railY, 0);
-      rightRail.userData = { ownsGeo: false, ownsMat: false };
+      rightRail.userData = { ownsGeo: false, ownsMat: false, tip: planetTip };
       ctx.worldGroup.add(frontRail, backRail, leftRail, rightRail);
+      ctx.inspectables.push(frontRail);
 
       // Front Planet Boundary plaque resting flush on the outer perimeter rail
       const pTitle = `PLANET: ${epocPlanet.name}`;
@@ -2364,12 +2554,13 @@ export function VoxelMinecraftStage({
       pCtx.font = '700 30px "JetBrains Mono", ui-monospace, monospace';
       pCtx.textBaseline = 'middle';
       pCtx.textAlign = 'center';
-      pCtx.fillText(pTitle, 512, 34);
+      pCtx.fillText(fitCanvasText(pCtx, pTitle, 960), 512, 34);
       pCtx.fillStyle = boundaryColor;
       pCtx.font = '700 22px "JetBrains Mono", ui-monospace, monospace';
-      pCtx.fillText(pSub, 512, 68);
+      pCtx.fillText(fitCanvasText(pCtx, pSub, 960), 512, 68);
       const plaqueTex = new THREE.CanvasTexture(plaqueCanvas);
       plaqueTex.colorSpace = THREE.SRGBColorSpace;
+      plaqueTex.anisotropy = Math.min(8, ctx.renderer.capabilities.getMaxAnisotropy());
       plaqueTex.needsUpdate = true;
 
       const plaqueGeo = new THREE.PlaneGeometry(viewMode === 'strata4d' ? 11.4 : 6.8, 0.92);
@@ -2377,25 +2568,28 @@ export function VoxelMinecraftStage({
       const plaque = new THREE.Mesh(plaqueGeo, plaqueMat);
       plaque.rotation.x = -Math.PI / 2;
       plaque.position.set(0, -0.26, bD / 2 - 0.65);
-      plaque.userData = { ownsGeo: true, ownsMat: true };
+      plaque.userData = { ownsGeo: true, ownsMat: true, tip: planetTip };
       ctx.worldGroup.add(plaque);
+      ctx.inspectables.push(plaque);
 
-      // Inter-specialist 44:16:4 bus messaging tubes visibly leaping across the open air gaps between disconnected rails!
+      // Inter-specialist 44:16:4 bus messaging tubes visibly leaping across air gaps (slim & translucent)
       if (showTubes) {
         const msgEdges = computeSpecialistMessages(epocPlanet);
         if (msgEdges.length > 0) {
           const [hubOx, hubOy, hubOz] = getEpochOrigin(viewMode, activeT);
-          const nodeGeo = new THREE.SphereGeometry(0.16, 12, 12);
+          const nodeGeo = new THREE.SphereGeometry(0.09, 10, 10);
           let addedBusGeo = false;
 
           // Central 44:16:4 Quorum Hub Ring suspended cleanly beside the active epoch's separated specialist rails
-          const hubRingGeo = new THREE.TorusGeometry(0.62, 0.07, 10, 28);
+          const hubRingGeo = new THREE.TorusGeometry(0.56, 0.042, 10, 28);
           const hubRingMat = new THREE.MeshStandardMaterial({
             color: boundaryColor,
             emissive: boundaryColor,
-            emissiveIntensity: 0.72,
+            emissiveIntensity: 0.56,
             roughness: 0.25,
-            metalness: 0.7,
+            metalness: 0.68,
+            transparent: true,
+            opacity: 0.72,
           });
           const hubRing = new THREE.Mesh(hubRingGeo, hubRingMat);
           hubRing.rotation.x = Math.PI / 2;
@@ -2434,16 +2628,19 @@ export function VoxelMinecraftStage({
             const busGeo = new THREE.TubeGeometry(
               busCurve,
               24,
-              me.lane === 'fault_alert' ? 0.1 : 0.075,
-              10,
+              me.lane === 'fault_alert' ? 0.052 : 0.038,
+              8,
               false
             );
             const busMat = new THREE.MeshStandardMaterial({
               color: me.colorHex,
               emissive: me.colorHex,
-              emissiveIntensity: me.lane === 'fault_alert' ? 1.1 : 0.58,
-              roughness: 0.22,
-              metalness: 0.68,
+              emissiveIntensity: me.lane === 'fault_alert' ? 0.78 : 0.4,
+              roughness: 0.25,
+              metalness: 0.6,
+              transparent: true,
+              opacity: me.lane === 'fault_alert' ? 0.76 : 0.5,
+              depthWrite: false,
             });
             const busMesh = new THREE.Mesh(busGeo, busMat);
             busMesh.userData = {

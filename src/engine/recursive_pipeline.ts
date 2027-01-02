@@ -134,6 +134,11 @@ import {
   type StepStateDiff,
 } from './pipeline_state';
 import type { ThinkingCaptureStatus } from './thinking_extract';
+import {
+  evaluateGenerationQuorum,
+  type QuorumDecision,
+  type QuorumInterposerState,
+} from './llm_interposer';
 
 export type PipelineStageId =
   | 'init'
@@ -195,6 +200,8 @@ export interface RecursivePipelineOptions {
   onHandoff?: (handoff: SpecialistHandoff) => void;
   onDebugLog?: (entry: PipelineDebugLogEntry) => void;
   onStepTuning?: (record: StepTuningRecord) => void;
+  onQuorumState?: (state: QuorumInterposerState, awaiting: boolean) => void;
+  waitForQuorumDecision?: (state: QuorumInterposerState) => Promise<QuorumDecision>;
 }
 
 export interface RecursivePipelineResult {
@@ -1019,6 +1026,119 @@ export async function runRecursiveAppPipeline(
       detail: `artifacts=[${artifacts.join(', ')}]${h.stateDiffSummary ? ` · ${h.stateDiffSummary}` : ''} · ${summary}`,
     });
   };
+
+  // Stage 0.25: Quorum Interposer Gate (required whenever an LLM is present)
+  if (useLlm && !aborted && !signal?.aborted) {
+    let quorumDone = false;
+    while (!quorumDone && !aborted) {
+      const qStart = Date.now();
+      emit({
+        slotId: '__quorum__',
+        slotIndex: -2,
+        stage: 'spec_review',
+        label: 'Quorum Interposer Gate',
+        state: 'running',
+        step: 1,
+        totalSteps: 1,
+        model: savedCfg?.model,
+        detail: 'Checking LLM presence & requesting quorum before pipeline execution…',
+      });
+      const qTicket = await evaluateGenerationQuorum({
+        capability: 'uml_draft',
+        prompt: trimmedIdea,
+        appName: existingSpec?.title || trimmedIdea.slice(0, 48),
+        context: {
+          chip: config.chip,
+          profile: config.profile,
+          appName: existingSpec?.title,
+        },
+        signal,
+        streamThinking,
+        onStreamEvent: (evt) => onStreamEvent?.('spec_review', 0, evt),
+      });
+      if (qTicket.proceedAllowed) {
+        opts.onQuorumState?.(qTicket.quorumState, false);
+        emit({
+          slotId: '__quorum__',
+          slotIndex: -2,
+          stage: 'spec_review',
+          label: 'Quorum Interposer Gate',
+          state: qTicket.llmPresent ? 'done' : 'fallback',
+          step: 1,
+          totalSteps: 1,
+          model: qTicket.quorumState.model,
+          durationMs: Date.now() - qStart,
+          detail: qTicket.llmPresent
+            ? `Quorum reached (${qTicket.quorumState.confidence ?? 80}%) · ${qTicket.interposerMember.memberLabel}`
+            : 'Offline bypass (no LLM present) — deterministic pipeline.',
+        });
+        logDebug('out', 'quorum_interposer', qTicket.quorumState.rationale, {
+          slotId: '__quorum__',
+          model: qTicket.quorumState.model,
+        });
+        quorumDone = true;
+      } else if (opts.waitForQuorumDecision) {
+        opts.onQuorumState?.(qTicket.quorumState, true);
+        emit({
+          slotId: '__quorum__',
+          slotIndex: -2,
+          stage: 'spec_review',
+          label: 'Quorum Interposer Gate',
+          state: 'fallback',
+          step: 1,
+          totalSteps: 1,
+          model: qTicket.quorumState.model,
+          durationMs: Date.now() - qStart,
+          detail: 'Awaiting human quorum decision (Approve / Retry / Cancel).',
+        });
+        const decision = await opts.waitForQuorumDecision(qTicket.quorumState);
+        if (decision === 'approve') {
+          opts.onQuorumState?.({ ...qTicket.quorumState, status: 'human_override', humanApproved: true }, false);
+          emit({
+            slotId: '__quorum__',
+            slotIndex: -2,
+            stage: 'spec_review',
+            label: 'Quorum Interposer Gate',
+            state: 'done',
+            step: 1,
+            totalSteps: 1,
+            model: qTicket.quorumState.model,
+            durationMs: Date.now() - qStart,
+            detail: 'Human co-signed quorum override.',
+          });
+          quorumDone = true;
+        } else if (decision === 'retry') {
+          continue;
+        } else {
+          opts.onQuorumState?.({ ...qTicket.quorumState, status: 'cancelled' }, false);
+          aborted = true;
+          emit({
+            slotId: '__quorum__',
+            slotIndex: -2,
+            stage: 'spec_review',
+            label: 'Quorum Interposer Gate',
+            state: 'aborted',
+            step: 1,
+            totalSteps: 1,
+            detail: 'Pipeline cancelled at quorum gate.',
+          });
+        }
+      } else {
+        opts.onQuorumState?.({ ...qTicket.quorumState, status: 'denied' }, false);
+        aborted = true;
+        emit({
+          slotId: '__quorum__',
+          slotIndex: -2,
+          stage: 'spec_review',
+          label: 'Quorum Interposer Gate',
+          state: 'aborted',
+          step: 1,
+          totalSteps: 1,
+          detail: `Quorum not reached: ${qTicket.quorumState.rationale}`,
+        });
+      }
+    }
+  }
 
   // Stage 0.5: Front-door Spec Review & Human→CQNL Query Rewrite (when revising an existing spec)
   if (existingSpec && !aborted) {

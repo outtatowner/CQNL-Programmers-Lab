@@ -184,30 +184,36 @@ export interface SecondaryDropdownGroup {
 export const SECONDARY_IDE_GROUPS: ReadonlyArray<SecondaryDropdownGroup> = [
   {
     id: 'learn',
-    label: '1 · Learn & Explore',
+    label: '1 · Learn & Reference',
     items: [
       { id: 'guide', label: 'Labs', desc: '8-session guided classroom labs' },
-      { id: 'kit', label: 'Lab Kit', desc: 'ESP32-S3 sensor & actuator lab kit' },
+      { id: 'kit', label: 'Lab Kit', desc: 'ESP32-S3 / P4 sensor & actuator lab kit' },
+    ],
+  },
+  {
+    id: 'ai_arch',
+    label: '2 · AI & Architecture',
+    items: [
+      { id: 'idea', label: 'Idea', desc: 'Blueprint brainstorm & starter seeds' },
+      { id: 'sketch', label: 'Napkin', desc: 'Sketch-to-firmware concept studio' },
       { id: 'voxel', label: 'Voxel 5D · IDE', desc: '4D block-world spatial IDE lens' },
       { id: 'tensor', label: '5D 3D', desc: '3D code-paths tensor graph' },
     ],
   },
   {
-    id: 'ai_build',
-    label: '2 · AI-Assisted Build',
+    id: 'design_code',
+    label: '3 · Libraries & Framebuffer',
     items: [
-      { id: 'idea', label: 'Idea', desc: 'Blueprint brainstorm & starter seeds' },
-      { id: 'sketch', label: 'Napkin', desc: 'Sketch-to-firmware concept studio' },
       { id: 'library', label: 'QT<T> Lib', desc: 'Header-only ESP32_CQNL_QT<T> library' },
+      { id: 'http', label: 'HTTP', desc: '/dev/fb0 + /dev/fb1 web mirror' },
     ],
   },
   {
-    id: 'manual_build',
-    label: '3 · Manual Build & Debug',
+    id: 'verify_hw',
+    label: '4 · Simulate, Verify & Hardware',
     items: [
       { id: 'debug', label: 'VM', desc: 'Interactive Lisp/ASM register debugger' },
       { id: 'trace', label: 'Sim', desc: 'ESP32 pinout & SPI logic analyzer' },
-      { id: 'http', label: 'HTTP', desc: '/dev/fb0 + /dev/fb1 web mirror' },
       { id: 'cqnlnet', label: 'CQNL_NET A|B', desc: 'Dual-node Wi-Fi/BLE mesh lab' },
       { id: 'package', label: 'ZIP', desc: 'PlatformIO & ESP-IDF flash bundle' },
     ],

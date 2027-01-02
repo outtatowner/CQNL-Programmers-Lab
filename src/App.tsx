@@ -16,6 +16,7 @@ import { MachinePane } from './components/MachinePane';
 import { SourcePane } from './components/SourcePane';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { LlmInterposerHost } from './components/LlmInterposerHost';
 import type { RecursivePipelineResult } from './engine/recursive_pipeline';
 
 const BookView = lazy(() => import('./components/BookView').then((m) => ({ default: m.BookView })));
@@ -419,13 +420,16 @@ export default function App() {
 
   if (activeTab === 'landing') {
     return (
-      <Suspense fallback={<ViewFallback label="Overview" />}>
-        <SelfLandingView
-          onNavigate={(tab) => setActiveTab(tab)}
-          onLoadInWorkbench={handleLoadInWorkbench}
-          onLaunchGeneratedApp={handleLaunchGeneratedApp}
-        />
-      </Suspense>
+      <>
+        <Suspense fallback={<ViewFallback label="Overview" />}>
+          <SelfLandingView
+            onNavigate={(tab) => setActiveTab(tab)}
+            onLoadInWorkbench={handleLoadInWorkbench}
+            onLaunchGeneratedApp={handleLaunchGeneratedApp}
+          />
+        </Suspense>
+        <LlmInterposerHost />
+      </>
     );
   }
 
@@ -451,6 +455,7 @@ export default function App() {
           />
         </Suspense>
         <OfflineIndicator />
+        <LlmInterposerHost />
       </>
     );
   }
@@ -678,6 +683,7 @@ export default function App() {
         </main>
       )}
       <OfflineIndicator />
+      <LlmInterposerHost />
     </div>
   );
 }

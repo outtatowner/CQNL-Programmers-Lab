@@ -33,6 +33,7 @@ import {
 import { assemble, createInitialVMState, runVM } from './vm';
 
 import type { Datastore6nfDiskState } from './datastore_6nf';
+import type { Studio5dStory } from './studio5d_story';
 
 export type UmlStereotype =
   | 'specialist'
@@ -110,6 +111,8 @@ export interface UmlModel {
   relations: UmlRelation[];
   /** Optional user-story annotation superset (datum / factum / qualia). */
   userStories?: UmlUserStoryAnnotation[];
+  /** Walked 5D Visual Stories inside () stored directly alongside UML (useful for sensor & timing verification). */
+  visualStories?: Studio5dStory[];
 }
 
 export interface UmlContractAudit {
@@ -1784,6 +1787,7 @@ export function deriveUmlModelFromLiveProject(input: LiveProjectUmlInput): UmlMo
       classes: [],
       relations: [],
       ...(existing?.userStories?.length ? { userStories: existing.userStories } : {}),
+      ...(existing?.visualStories?.length ? { visualStories: existing.visualStories } : {}),
     };
   }
 
@@ -2088,6 +2092,7 @@ export function deriveUmlModelFromLiveProject(input: LiveProjectUmlInput): UmlMo
     classes,
     relations,
     ...(existing?.userStories?.length ? { userStories: existing.userStories } : {}),
+    ...(existing?.visualStories?.length ? { visualStories: existing.visualStories } : {}),
   };
 }
 

@@ -110,7 +110,13 @@ export interface PipelineStepSlot {
   enableWebSearch?: boolean;
   /** Request thinking/reasoning buffer capture for this agent (defaults to true). */
   enableThinking?: boolean;
+  /** Specific LLM capability this team member serves (covers all CqnlAiMode actions). */
+  capability?: CqnlAiMode;
+  /** Whether this slot runs automatically inside the full ()→UML→5D pipeline (default true). */
+  pipelineAutoRun?: boolean;
 }
+
+export type QuorumPolicy = 'auto_when_llm_present' | 'strict_confirm';
 
 export type StudioTeamId = 'research' | 'ux' | 'dev_test';
 
@@ -173,12 +179,53 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
       {
         id: 'team_research_critique_1',
         stage: 'uml_critique',
+        capability: 'uml_critique',
+        pipelineAutoRun: true,
         enabled: true,
         label: 'Spec Ratification',
         notes: 'Stress-test invariants, edge cases, open questions, and Human-AI ratification readiness. Cross-check domain definitions via web search when uncertain.',
         iterations: 2,
         knowledgeDomains: ['cqnl', 'ebbe', 'lisp', 'epoc'],
         enableWebSearch: true,
+        enableThinking: true,
+      },
+      {
+        id: 'team_research_interposer_1',
+        stage: 'uml_critique',
+        capability: 'quorum_interposer',
+        pipelineAutoRun: false,
+        enabled: true,
+        label: 'Quorum Interposer',
+        notes: 'Interpose every generative step when an LLM is present. Verify scope clarity, closed CqnlPrimitiveT invariants, ESP32 pin lockouts, and Human-AI quorum readiness before generation proceeds.',
+        iterations: 1,
+        knowledgeDomains: ['cqnl', 'ebbe', '4dos', 'epoc'],
+        enableWebSearch: false,
+        enableThinking: true,
+      },
+      {
+        id: 'team_research_spec_review_1',
+        stage: 'uml_critique',
+        capability: 'spec_review',
+        pipelineAutoRun: false,
+        enabled: true,
+        label: 'Spec Query Rewriter',
+        notes: 'Review existing SpecificationDocument invariants, bindings, and open questions to rewrite human queries into grounded CQNL specialist instructions.',
+        iterations: 1,
+        knowledgeDomains: ['cqnl', 'ebbe', '4dos', 'qt_t', 'lisp', 'epoc'],
+        enableWebSearch: true,
+        enableThinking: true,
+      },
+      {
+        id: 'team_research_explain_1',
+        stage: 'uml_draft',
+        capability: 'explain',
+        pipelineAutoRun: false,
+        enabled: true,
+        label: '5D Story Explainer',
+        notes: 'Synthesize step-by-step walked 3D visual stories anchored to real blocks, tubes, sensors, timing budgets, and code peeks for Explain mode and UML storage.',
+        iterations: 1,
+        knowledgeDomains: ['cqnl', 'qt_t', 'lisp', '4dos', 'epoc'],
+        enableWebSearch: false,
         enableThinking: true,
       },
     ],
@@ -224,8 +271,23 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
         enableThinking: true,
       },
       {
+        id: 'team_ux_multimedia_1',
+        stage: 'multimedia_architect',
+        capability: 'multimedia_architect',
+        pipelineAutoRun: false,
+        enabled: true,
+        label: 'Multimedia Arch (P4)',
+        notes: 'Design ESP32-P4 MIPI-DSI/CSI, ISP, PPA 2D-DMA double-buffered /dev/fb1, H.264/JPEG codec, and PSRAM bandwidth plans.',
+        iterations: 1,
+        knowledgeDomains: ['4dos', 'qt_t', 'epoc', 'cqnl'],
+        enableWebSearch: true,
+        enableThinking: true,
+      },
+      {
         id: 'team_ux_verify_1',
         stage: 'visual_verify',
+        capability: 'visual_verify',
+        pipelineAutoRun: true,
         enabled: true,
         label: 'Visual Check (/dev/fb)',
         notes: 'Inspect the /dev/fb1 snapshot for missing grids, overlapping controls, or truncated text.',
@@ -266,8 +328,23 @@ export const DEFAULT_STUDIO_TEAMS: ReadonlyArray<StudioTeam> = [
         enableThinking: true,
       },
       {
+        id: 'team_dev_edge_1',
+        stage: 'edge_compute_architect',
+        capability: 'edge_compute_architect',
+        pipelineAutoRun: false,
+        enabled: true,
+        label: 'Edge & EPOC Arch (P4)',
+        notes: 'Partition HP0/HP1/LP0 cores, 8-slot EPOC 44:16:4 bus, PIE SIMD workloads, PSRAM arenas, and ESP32-C6 SDIO companion wireless links.',
+        iterations: 1,
+        knowledgeDomains: ['epoc', 'ebbe', 'asm', 'cqnl', '4dos'],
+        enableWebSearch: true,
+        enableThinking: true,
+      },
+      {
         id: 'team_dev_verify_1',
         stage: 'visual_verify',
+        capability: 'visual_verify',
+        pipelineAutoRun: true,
         enabled: true,
         label: 'End-to-End Verify',
         notes: 'Verify end-to-end framebuffer output, state transitions, and fail-closed safety.',
@@ -457,6 +534,12 @@ export function normalizePipelineSteps(
         ? obj.enableWebSearch
         : getDefaultWebSearchForStage(stage);
     const enableThinking = typeof obj.enableThinking === 'boolean' ? obj.enableThinking : true;
+    const capability =
+      typeof obj.capability === 'string' && obj.capability.trim()
+        ? (obj.capability.trim() as CqnlAiMode)
+        : undefined;
+    const pipelineAutoRun =
+      typeof obj.pipelineAutoRun === 'boolean' ? obj.pipelineAutoRun : undefined;
     out.push({
       id,
       stage,
@@ -469,6 +552,8 @@ export function normalizePipelineSteps(
       ...(customDataset ? { customDataset } : {}),
       enableWebSearch,
       enableThinking,
+      ...(capability ? { capability } : {}),
+      ...(pipelineAutoRun !== undefined ? { pipelineAutoRun } : {}),
     });
   }
   return out.length > 0
@@ -519,10 +604,32 @@ export function normalizeStudioTeams(raw?: unknown): StudioTeam[] {
   }
   return DEFAULT_STUDIO_TEAMS.map((def) => {
     const custom = byId.get(def.id);
-    const steps =
+    const baseSteps =
       custom && Array.isArray(custom.steps) && custom.steps.length > 0
         ? normalizePipelineSteps(custom.steps)
         : def.steps.map((s) => ({ ...s }));
+    // Backfill newly introduced on-demand capability specialists into saved teams
+    // without overwriting or removing any user-customized steps.
+    const steps = [...baseSteps];
+    if (custom && Array.isArray(custom.steps) && custom.steps.length > 0) {
+      const existingCaps = new Set(steps.map((s) => s.capability).filter(Boolean));
+      const existingIds = new Set(steps.map((s) => s.id));
+      for (const defStep of def.steps) {
+        if (
+          defStep.capability &&
+          defStep.pipelineAutoRun === false &&
+          !existingCaps.has(defStep.capability) &&
+          !existingIds.has(defStep.id)
+        ) {
+          steps.push({
+            ...defStep,
+            knowledgeDomains: defStep.knowledgeDomains
+              ? [...defStep.knowledgeDomains]
+              : getDefaultDomainsForStage(defStep.stage),
+          });
+        }
+      }
+    }
     return {
       id: def.id,
       name:
@@ -602,9 +709,11 @@ export function resolveTeamPipelineSteps(
     selection === 'all'
       ? STUDIO_TEAM_ORDER.flatMap((id) => {
           const team = normalized.find((t) => t.id === id);
-          return team ? team.steps.filter((s) => s.enabled !== false) : [];
+          return team ? team.steps.filter((s) => s.enabled !== false && s.pipelineAutoRun !== false) : [];
         })
-      : (normalized.find((t) => t.id === selection)?.steps ?? []).filter((s) => s.enabled !== false);
+      : (normalized.find((t) => t.id === selection)?.steps ?? []).filter(
+          (s) => s.enabled !== false && s.pipelineAutoRun !== false
+        );
   const expanded = expandStepsByIterations(rawSteps);
   if (expanded.length > 0) return expanded;
   return DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s }));
@@ -693,6 +802,10 @@ export interface OllamaStudioConfig {
   teams?: StudioTeam[];
   /** Attached team for each single AI action button (Build, Handler, Lisp, 6NF). */
   actionTeamMap?: ActionTeamMap;
+  /** Optional per-capability team override for extended LLM actions (Explain, Quorum Interposer, Spec Review, P4). */
+  capabilityTeamMap?: Partial<Record<CqnlAiMode, StudioTeamId>>;
+  /** Quorum enforcement policy when a live LLM is detected. */
+  quorumPolicy?: QuorumPolicy;
   /** Default team selection for `() → UML Spec → 5D Pipeline` ('all' or single team). */
   activePipelineTeam?: PipelineTeamSelection;
   keepAlive: string;
@@ -718,6 +831,8 @@ export const DEFAULT_OLLAMA_CONFIG: OllamaStudioConfig = {
   pipelineSteps: DEFAULT_PIPELINE_STEPS.map((s) => ({ ...s })),
   teams: cloneDefaultStudioTeams(),
   actionTeamMap: { ...DEFAULT_ACTION_TEAM_MAP },
+  capabilityTeamMap: {},
+  quorumPolicy: 'auto_when_llm_present',
   activePipelineTeam: 'all',
   keepAlive: '24h',
   numPredict: 4096,
@@ -789,6 +904,12 @@ export function loadOllamaConfig(): OllamaStudioConfig {
       pipelineSteps,
       teams,
       actionTeamMap,
+      capabilityTeamMap:
+        parsed.capabilityTeamMap && typeof parsed.capabilityTeamMap === 'object'
+          ? (parsed.capabilityTeamMap as Partial<Record<CqnlAiMode, StudioTeamId>>)
+          : {},
+      quorumPolicy:
+        parsed.quorumPolicy === 'strict_confirm' ? 'strict_confirm' : 'auto_when_llm_present',
       activePipelineTeam,
       keepAlive:
         typeof parsed.keepAlive === 'string' && parsed.keepAlive.trim()
@@ -844,6 +965,9 @@ export function saveOllamaConfig(cfg: OllamaStudioConfig): void {
         customContextBlock: sanitizeCustomContextBlock(cfg.customContextBlock),
         teams,
         actionTeamMap,
+        capabilityTeamMap: cfg.capabilityTeamMap ?? {},
+        quorumPolicy:
+          cfg.quorumPolicy === 'strict_confirm' ? 'strict_confirm' : 'auto_when_llm_present',
         activePipelineTeam,
         pipelineSteps,
         stageSteps,
